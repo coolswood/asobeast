@@ -1,3 +1,5 @@
+import { formatRating } from "./format";
+
 export const GRADES = ["strong", "fair", "weak", "poor"] as const;
 export type Grade = (typeof GRADES)[number];
 
@@ -16,6 +18,7 @@ export const GRADE_SCALES = {
   coverage: { polarity: "higher-is-better", cuts: [80, 50, 25] },
   rating: { polarity: "higher-is-better", cuts: [4.5, 4, 3.5] },
   audit: { polarity: "higher-is-better", cuts: [70, 55, 40] },
+  relevance: { polarity: "higher-is-better", cuts: [80, 60, 40] },
 } as const satisfies Record<string, GradeScale>;
 
 export type GradeMetric = keyof typeof GRADE_SCALES;
@@ -23,10 +26,11 @@ export type GradeMetric = keyof typeof GRADE_SCALES;
 export function grade(metric: GradeMetric, value: number | null): Grade | null {
   if (value === null) return null;
   const { polarity, cuts } = GRADE_SCALES[metric];
+  const shown = metric === "rating" ? Number(formatRating(value)) : value;
   const index =
     polarity === "higher-is-better"
-      ? cuts.findIndex((cut) => value >= cut)
-      : cuts.findIndex((cut) => value <= cut);
+      ? cuts.findIndex((cut) => shown >= cut)
+      : cuts.findIndex((cut) => shown <= cut);
   return index === -1 ? "poor" : GRADES[index];
 }
 

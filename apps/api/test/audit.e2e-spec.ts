@@ -8,8 +8,9 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { testDb } from './helpers/test-db';
 import { ownerAgent, useCookies } from './helpers/session';
-import { AiClient, OPENAI_CLIENT } from '../src/ai/openai.client';
+import { OPENAI_CLIENT } from '../src/ai/openai.client';
 import { aiCompletion } from '../src/ai/ai-completion.fixture';
+import { stubAiClient } from '../src/ai/ai-client.fixture';
 
 import { obliterateQueues, settleBootRegistration } from './obliterate-queues';
 import { asWorkspace } from './helpers/tenancy';
@@ -45,10 +46,10 @@ const AI_RESPONSE = {
   consistentStyle: true,
 };
 
-const fakeAiClient: AiClient = {
-  model: 'gpt-4o',
-  structured: jest.fn().mockResolvedValue(aiCompletion(AI_RESPONSE)),
-};
+const fakeAiClient = stubAiClient(
+  jest.fn().mockResolvedValue(aiCompletion(AI_RESPONSE)),
+  'gpt-4o',
+);
 
 describe('AuditController (e2e)', () => {
   let app: INestApplication<App>;
@@ -120,6 +121,32 @@ describe('AuditController (e2e)', () => {
           icon: 'https://cdn.example.com/icon.png',
           screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
           releaseNotes: 'Bug fixes and improvements.',
+          pageExtract: {
+            previewVideoUrls: [
+              'https://video.example.com/preview-1.mp4',
+              'https://video.example.com/preview-2.mp4',
+            ],
+            appEvents: [
+              {
+                appEventId: '6822418007',
+                title: 'Habit Streak Challenge',
+                kind: 'SPECIAL EVENT',
+                badge: 'happening',
+                startsAt: '2026-11-14T15:00:00.000Z',
+                endsAt: '2999-01-01T00:00:00.000Z',
+              },
+            ],
+            featuredStories: [
+              {
+                storyId: 'story1523947211',
+                heading: 'Today',
+                title: 'Apps we love this week',
+              },
+            ],
+            editorsChoice: { showsBadge: true, notes: 'Editors Choice' },
+            accessibilityStatement:
+              'The developer has not yet indicated which accessibility features this app supports. Learn More',
+          },
         },
         capturedAt: D0,
       },
@@ -265,6 +292,40 @@ describe('AuditController (e2e)', () => {
     expect(result.benchmarks).toBeNull();
   });
 
+  it('proposes no title keyword whose words the listing already holds', async () => {
+    const id = await seed();
+    await prisma.trackedKeyword.updateMany({
+      where: { appId: id, keyword: { text: 'daily goals' } },
+      data: { active: false },
+    });
+    const split = await prisma.keyword.create({
+      data: { text: 'daily habit', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: {
+        appId: id,
+        keywordId: split.id,
+        source: 'MANUAL',
+        active: true,
+      },
+    });
+    await prisma.keywordMetric.create({
+      data: { keywordId: split.id, date: D0, traffic: 7, difficulty: 2 },
+    });
+
+    const result = (await api.get(`/apps/${id}/audit`).expect(200))
+      .body as AppAuditResult;
+    const titleLength = [
+      ...result.recommendations.quickWins,
+      ...result.recommendations.highImpact,
+      ...result.recommendations.strategic,
+    ].find((item) => item.checkId === 'title-length');
+
+    expect(titleLength?.fix).toBe(
+      'Titles under 27 characters leave indexed space unused.',
+    );
+  });
+
   it('carries a fix, an effort, an impact, a lift and a target on every recommendation', async () => {
     const id = await seed();
 
@@ -299,7 +360,7 @@ describe('AuditController (e2e)', () => {
     const response = await api.get(`/apps/${id}/audit`).expect(200);
     const result = response.body as AppAuditResult;
 
-    expect(result.rubricVersion).toBe('v2');
+    expect(result.rubricVersion).toBe('v3');
     expect(result.grade).not.toBeNull();
     expect(result.confidence).toBeGreaterThan(0);
     expect(result.confidence).toBeLessThanOrEqual(1);
@@ -314,7 +375,7 @@ describe('AuditController (e2e)', () => {
           item.availability !== undefined,
       ),
     ).toBe(true);
-    expect(result.limitations?.map((item) => item.id)).toContain(
+    expect(result.limitations?.map((item) => item.id)).not.toContain(
       'preview-video',
     );
     expect(result.unlocks?.map((item) => item.kind)).toContain('ai-analysis');
@@ -337,6 +398,511 @@ describe('AuditController (e2e)', () => {
     ).toBe(true);
   });
 
+  it('scores the App Store preview video from the page extract', async () => {
+    const id = await seed();
+
+    const result = (await api.get(`/apps/${id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(
+      result.factors.find((item) => item.id === 'previewVideo'),
+    ).toMatchObject({
+      availability: 'measured',
+      score: 10,
+      checks: [
+        expect.objectContaining({
+          id: 'preview-video-present',
+          label: 'Preview video present',
+          status: 'pass',
+          detail: 'The store page shows 2 preview videos.',
+        }),
+      ],
+    });
+  });
+
+  it('fails the App Store preview video when the extract holds none', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '2234567890',
+        country: 'us',
+        name: 'No Preview',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: app.id,
+        title: 'No Preview',
+        description: 'Build better habits every single day.',
+        raw: {
+          screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+          pageExtract: {
+            previewVideoUrls: [],
+            appEvents: [],
+            featuredStories: [],
+            editorsChoice: null,
+            accessibilityStatement: null,
+          },
+        },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(
+      result.factors.find((item) => item.id === 'previewVideo'),
+    ).toMatchObject({
+      availability: 'measured',
+      score: 0,
+      checks: [
+        expect.objectContaining({
+          id: 'preview-video-present',
+          status: 'fail',
+        }),
+      ],
+    });
+  });
+
+  it('shows the App previews limitation when the extract read no media shelf', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '4234567890',
+        country: 'us',
+        name: 'No Media Shelf',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: app.id,
+        title: 'No Media Shelf',
+        description: 'Build better habits every single day.',
+        raw: {
+          screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+          pageExtract: {
+            previewVideoUrls: null,
+            appEvents: [],
+            featuredStories: [],
+            editorsChoice: null,
+            accessibilityStatement: null,
+          },
+        },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(
+      result.factors.find((item) => item.id === 'previewVideo'),
+    ).toMatchObject({
+      checks: [],
+      availability: 'not-measurable',
+      score: null,
+    });
+    expect(result.limitations?.map((item) => item.id)).toContain(
+      'preview-video-page',
+    );
+  });
+
+  it('leaves the App Store preview video not measurable without a page extract', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '3234567890',
+        country: 'us',
+        name: 'Legacy Snapshot',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: app.id,
+        title: 'Legacy Snapshot',
+        description: 'Build better habits every single day.',
+        raw: {
+          screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+        },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(
+      result.factors.find((item) => item.id === 'previewVideo'),
+    ).toMatchObject({
+      checks: [],
+      availability: 'not-measurable',
+      score: null,
+    });
+    expect(result.limitations?.map((item) => item.id)).toContain(
+      'preview-video-page',
+    );
+    expect(result.limitations?.map((item) => item.id)).not.toContain(
+      'preview-video',
+    );
+  });
+
+  it('answers the featuring readiness rows from the page extract, the graded checks and the console reads', async () => {
+    const id = await seed();
+    await prisma.storeConnection.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        issuerId: 'audit-issuer',
+        keyId: 'ABCDEFGHIJ',
+        keyFingerprint: '0123456789abcdef',
+        credentialCiphertext: 'v1.audit.sealed',
+      },
+    });
+    await prisma.featuringSync.create({
+      data: {
+        appId: id,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        submittedNominations: 1,
+        submittedDate: new Date('2026-10-05T09:30:00.000Z'),
+        publishStartDate: new Date('2026-11-19T00:00:00.000Z'),
+        publishEndDate: new Date('2999-12-19T00:00:00.000Z'),
+        promoFilled: 2,
+        promoTotal: 3,
+        readAt: new Date(),
+      },
+    });
+
+    const result = (await api.get(`/apps/${id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness?.items.map((item) => item.id)).toEqual([
+      'preview-video',
+      'in-app-events',
+      'nominations',
+      'promotional-text',
+      'rating',
+      'update-recency',
+      'localizations',
+      'screenshots',
+    ]);
+    expect(result.readiness?.items.map((item) => item.status)).toEqual([
+      'pass',
+      'pass',
+      'pass',
+      'warn',
+      'pass',
+      'pass',
+      'unmeasurable',
+      'pass',
+    ]);
+    expect(result.readiness?.items[2]).toMatchObject({
+      label: 'Nominations',
+      detail: 'Submitted 45 days before the publish window.',
+      link: null,
+    });
+    expect(result.readiness?.items[3]).toMatchObject({
+      label: 'Promotional text',
+      detail: 'Promotional text is set for 2 of 3 localizations.',
+      link: null,
+    });
+    expect(result.readiness?.items[0]).toMatchObject({
+      label: 'Preview video',
+      detail: 'The store page shows 2 preview videos.',
+      link: {
+        href: '#factors-conversion',
+        label: 'Where the audit scores it',
+      },
+    });
+    expect(result.readiness?.items[1]).toMatchObject({
+      label: 'In-app events',
+      detail: 'The store page lists 1 in-app event.',
+      link: {
+        href: 'https://developer.apple.com/app-store/in-app-events/',
+        label: 'About in-app events',
+      },
+    });
+    expect(result.readiness?.editorial).toEqual({
+      stories: 1,
+      editorsChoiceBadge: true,
+    });
+    expect(result.readiness?.extractAsOf).toBe(D0.toISOString().slice(0, 10));
+  });
+
+  it('fails the featuring readiness rows the extract shows are missing', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '6234567890',
+        country: 'us',
+        name: 'Bare Extract',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: app.id,
+        title: 'Bare Extract',
+        description: 'Build better habits every single day.',
+        ratingAvg: 4.2,
+        ratingCount: 40,
+        storeUpdatedAt: new Date(),
+        raw: {
+          screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+          pageExtract: {
+            previewVideoUrls: [],
+            appEvents: [],
+            featuredStories: [],
+            editorsChoice: null,
+            accessibilityStatement: null,
+          },
+        },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness?.items.map((item) => item.status)).toEqual([
+      'fail',
+      'fail',
+      'unmeasurable',
+      'unmeasurable',
+      'warn',
+      'pass',
+      'unmeasurable',
+      'pass',
+    ]);
+    expect(result.readiness?.editorial).toEqual({
+      stories: 0,
+      editorsChoiceBadge: false,
+    });
+    expect(
+      result.readiness?.items.find((item) => item.id === 'rating')?.detail,
+    ).toBe('Average rating is 4.20.');
+  });
+
+  it('falls back to the newest home snapshot with an extract for the extract rows', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '7234567890',
+        country: 'us',
+        name: 'Stale Extract',
+      },
+    });
+    await prisma.appSnapshot.createMany({
+      data: [
+        {
+          appId: app.id,
+          title: 'Stale Extract',
+          description: 'Build better habits every single day.',
+          ratingAvg: 4.6,
+          ratingCount: 5000,
+          storeUpdatedAt: new Date(),
+          raw: {
+            screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+            pageExtract: {
+              previewVideoUrls: ['https://video.example.com/preview-1.mp4'],
+              appEvents: [
+                {
+                  appEventId: '6822418007',
+                  title: 'Habit Streak Challenge',
+                  kind: 'SPECIAL EVENT',
+                  badge: 'happening',
+                  startsAt: null,
+                  endsAt: null,
+                },
+                {
+                  appEventId: '6822418008',
+                  title: 'Habit Streak Weekend',
+                  kind: 'SPECIAL EVENT',
+                  badge: null,
+                  startsAt: '2026-07-03T00:00:00.000Z',
+                  endsAt: '2026-07-05T00:00:00.000Z',
+                },
+              ],
+              featuredStories: [],
+              editorsChoice: null,
+              accessibilityStatement:
+                'The developer has not yet indicated which accessibility features this app supports. Learn More',
+            },
+          },
+          capturedAt: D0,
+        },
+        {
+          appId: app.id,
+          title: 'Stale Extract',
+          description: 'Build better habits every single day.',
+          ratingAvg: 4.6,
+          ratingCount: 5000,
+          storeUpdatedAt: new Date(),
+          raw: {
+            screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+          },
+          capturedAt: new Date(D0.getTime() + 86_400_000),
+        },
+        {
+          appId: app.id,
+          country: 'de',
+          title: 'Stale Extract',
+          description: 'Build better habits every single day.',
+          ratingAvg: 4.6,
+          ratingCount: 5000,
+          storeUpdatedAt: new Date(),
+          raw: {
+            screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+            pageExtract: {
+              previewVideoUrls: [],
+              appEvents: [
+                {
+                  appEventId: 'foreign-event',
+                  title: 'German sale',
+                  kind: null,
+                  badge: null,
+                  startsAt: null,
+                  endsAt: null,
+                },
+              ],
+              featuredStories: [
+                {
+                  storyId: 'story-foreign',
+                  heading: 'TODAY',
+                  title: 'A foreign feature',
+                },
+              ],
+              editorsChoice: { showsBadge: true, notes: null },
+              accessibilityStatement: 'VoiceOver labels on every screen.',
+            },
+          },
+          capturedAt: new Date(D0.getTime() + 2 * 86_400_000),
+        },
+      ],
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness?.extractAsOf).toBe(D0.toISOString().slice(0, 10));
+    expect(result.readiness?.items.map((item) => item.status)).toEqual([
+      'unmeasurable',
+      'pass',
+      'unmeasurable',
+      'unmeasurable',
+      'pass',
+      'pass',
+      'unmeasurable',
+      'pass',
+    ]);
+    expect(
+      result.readiness?.items.find((item) => item.id === 'in-app-events')
+        ?.detail,
+    ).toBe('The store page lists 1 in-app event.');
+    expect(result.readiness?.editorial).toEqual({
+      stories: 0,
+      editorsChoiceBadge: false,
+    });
+  });
+
+  it('leaves every readiness row unmeasurable for an app without snapshots', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '9234567890',
+        country: 'us',
+        name: 'Never Captured',
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness?.items.map((item) => item.status)).toEqual([
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+    ]);
+    expect(result.readiness?.editorial).toBeNull();
+    expect(result.readiness?.extractAsOf).toBeNull();
+  });
+
+  it('leaves every readiness row unmeasurable when no snapshot carries an extract', async () => {
+    const app = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: '8234567890',
+        country: 'us',
+        name: 'No Extract At All',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: app.id,
+        title: 'No Extract At All',
+        description: 'Build better habits every single day.',
+        raw: {
+          screenshots: Array.from({ length: 8 }, (_, i) => `s${i}.png`),
+        },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${app.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness?.items.map((item) => item.status)).toEqual([
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'unmeasurable',
+      'pass',
+    ]);
+    expect(result.readiness?.editorial).toBeNull();
+    expect(result.readiness?.extractAsOf).toBeNull();
+  });
+
+  it('omits readiness for a Google Play app', async () => {
+    const gplay = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.GOOGLE_PLAY,
+        storeAppId: 'com.example.readiness',
+        country: 'us',
+        name: 'Play Readiness',
+      },
+    });
+    await prisma.appSnapshot.create({
+      data: {
+        appId: gplay.id,
+        title: 'Play Readiness',
+        summary: 'Track daily habits and reach your goals',
+        description: 'Build better habits every single day.',
+        raw: { screenshots: Array.from({ length: 8 }, (_, i) => `p${i}.png`) },
+        capturedAt: D0,
+      },
+    });
+
+    const result = (await api.get(`/apps/${gplay.id}/audit`).expect(200))
+      .body as AppAuditResult;
+
+    expect(result.readiness).toBeUndefined();
+  });
+
   it('runs the AI audit, caches it, and raises the overall', async () => {
     const id = await seed();
 
@@ -347,10 +913,11 @@ describe('AuditController (e2e)', () => {
     const after = (await api.post(`/apps/${id}/audit/ai`).expect(201))
       .body as AppAuditResult;
 
-    expect(factor(after, 'previewVideo')?.availability).toBe('not-measurable');
+    expect(factor(after, 'previewVideo')?.availability).toBe('measured');
     expect(factor(after, 'icon')?.score).toBe(10);
     expect((after.overall as number) > (before.overall as number)).toBe(true);
     expect(after.ai.model).toBe('gpt-4o');
+    expect(after.ai.provider).toBe('openai');
     expect(after.ai.generatedAt).not.toBeNull();
     expect(after.creative?.screenshots).toHaveLength(6);
     expect(after.creative?.screenshots[0].keywordHits).toContain(
@@ -377,7 +944,7 @@ describe('AuditController (e2e)', () => {
 
     const rows = await prisma.auditScore.findMany({ where: { appId: id } });
     expect(rows).toHaveLength(1);
-    expect(rows[0].rubricVersion).toBe('v2');
+    expect(rows[0].rubricVersion).toBe('v3');
   });
 
   it('returns 404 when running the AI audit for an unknown app', async () => {
@@ -468,7 +1035,7 @@ describe('AuditController (e2e)', () => {
     expect(rows[0].coveredWeight).toBeGreaterThan(0);
     expect(rows[0].totalWeight).toBe(110);
     expect(Array.isArray(rows[0].factors)).toBe(true);
-    expect(rows[0].rubricVersion).toBe('v2');
+    expect(rows[0].rubricVersion).toBe('v3');
     expect(rows[0].confidence).toBeGreaterThan(0);
   });
 
@@ -693,6 +1260,7 @@ describe('AuditController without an AI key (e2e)', () => {
       .body as AppAuditResult;
     expect(audit.ai.configured).toBe(false);
     expect(audit.ai.model).toBeNull();
+    expect(audit.ai.provider).toBeNull();
 
     await api.post(`/apps/${created.id}/audit/ai`).expect(409);
   });

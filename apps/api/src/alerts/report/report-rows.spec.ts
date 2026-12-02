@@ -7,6 +7,7 @@ import {
   improved,
   metadata,
   negative,
+  newReview,
 } from '../email-fixtures.fixture';
 import { firstRanking, milestone, overtake } from '../rank-events.fixture';
 import {
@@ -21,6 +22,8 @@ import {
   rankCell,
   rankRow,
   reviewRow,
+  reviewsTone,
+  reviewTone,
 } from './report-rows';
 import type { ReportRow } from './report';
 
@@ -34,6 +37,11 @@ describe('rankCell', () => {
   it('prints a rank with a hash and an unranked check against its depth', () => {
     expect(rankCell(24, RANK_DEPTH)).toBe('#24');
     expect(rankCell(null, 100)).toBe('>100');
+  });
+
+  it('prints the no apps label for a zero count and the depth otherwise', () => {
+    expect(rankCell(null, 100, 0)).toBe('No apps');
+    expect(rankCell(null, 100, 12)).toBe('>100');
   });
 });
 
@@ -92,6 +100,22 @@ describe('rank rows', () => {
 
   it('prints a drop out against its depth', () => {
     expect(rankRow(droppedOut, 'us')).toMatchObject({ from: '#3', to: '>100' });
+  });
+
+  it('prints the no apps label on the side whose search listed nothing', () => {
+    expect(rankRow({ ...droppedOut, toResultCount: 0 }, 'us')).toMatchObject({
+      from: '#3',
+      to: 'No apps',
+    });
+    expect(
+      milestoneRow(
+        milestone({ direction: 'left', to: null, toResultCount: 0 }),
+        'us',
+      ),
+    ).toMatchObject({ from: '#14', to: 'No apps' });
+    expect(
+      milestoneRow(milestone({ direction: 'left', to: null }), 'us'),
+    ).toMatchObject({ from: '#14', to: '>200' });
   });
 
   it('keeps the market of an improvement in another storefront', () => {
@@ -196,6 +220,9 @@ describe('changeRows', () => {
       'Screenshot captions',
       'Icon changed',
       "What's new",
+      'In-app events',
+      'Featuring',
+      "Editors' Choice",
     ]);
     expect(rows[7]).toEqual({
       kind: 'text',
@@ -245,6 +272,42 @@ describe('reviewRow', () => {
         review: { ...negative.review, text: '  ', version: null },
       }),
     ).toMatchObject({ text: '★☆☆☆☆ no written review' });
+  });
+
+  it('names the author of a new review between the quote and the version', () => {
+    expect(reviewRow(newReview)).toMatchObject({
+      text: '★★★★★ "Best habit tracker I have used" · Alex · v2.0.0',
+    });
+  });
+
+  it('prints only the quote of a new review without author and version', () => {
+    expect(
+      reviewRow({
+        ...newReview,
+        review: { ...newReview.review, author: null, version: null },
+      }),
+    ).toMatchObject({ text: '★★★★★ "Best habit tracker I have used"' });
+  });
+});
+
+describe('review tones', () => {
+  it.each([
+    [1, 'down'],
+    [2, 'down'],
+    [3, 'neutral'],
+    [4, 'up'],
+    [5, 'up'],
+  ] as const)('tones a %i star review %s', (score, tone) => {
+    expect(reviewTone(score)).toBe(tone);
+  });
+
+  it.each([
+    [[5, 4], 'up'],
+    [[1, 2], 'down'],
+    [[5, 1], 'neutral'],
+    [[], 'neutral'],
+  ] as const)('tones the scores %j %s', (scores, tone) => {
+    expect(reviewsTone(scores)).toBe(tone);
   });
 });
 

@@ -169,6 +169,7 @@ export interface KeywordDefendEvidence {
   entrants: ActionSerpEntrant[];
   entrantsAtOrAbove: number;
   volume: number | null;
+  competitorBrand?: true;
 }
 
 export interface KeywordPruneEvidence {
@@ -479,6 +480,7 @@ export const ACTION_TREND_METRICS = [
   'rating',
   'updateAge',
   'conversion',
+  'lintErrors',
 ] as const;
 export type ActionTrendMetric = (typeof ACTION_TREND_METRICS)[number];
 

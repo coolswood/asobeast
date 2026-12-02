@@ -1,4 +1,6 @@
 import { Store } from '../index';
+import type { ChangeDetail } from './changes';
+import type { AppStoreLocalization } from '../storefronts/app-store-localizations';
 
 export interface AppSnapshotSummary {
   id: string;
@@ -13,6 +15,18 @@ export interface AppSnapshotSummary {
   version: string | null;
   capturedAt: string;
   country?: string;
+  genre?: string | null;
+  genreName?: string | null;
+  developer?: string | null;
+  developerId?: string | null;
+  contentRating?: string | null;
+  releasedAt?: string | null;
+  storeUpdatedAt?: string | null;
+}
+
+export interface AppSnapshotDetail extends AppSnapshotSummary {
+  description?: string;
+  releaseNotes?: string | null;
 }
 
 export interface ListingMarket {
@@ -21,6 +35,8 @@ export interface ListingMarket {
   capturedAt: string | null;
   tracked?: boolean;
   localizations?: string[];
+  ratingAvg?: number | null;
+  ratingCount?: number | null;
 }
 
 export interface CompetitorItem {
@@ -55,10 +71,11 @@ export interface AppDetail {
   iconUrl: string | null;
   createdAt: string;
   searchable: boolean;
-  latestSnapshot: AppSnapshotSummary | null;
+  latestSnapshot: AppSnapshotDetail | null;
   competitors: CompetitorItem[];
   group: AppGroupSummary | null;
   localization?: string;
+  defaultLocalization?: AppStoreLocalization;
   isCompetitor?: boolean;
   delistedAt?: string | null;
 }
@@ -95,6 +112,7 @@ export interface SnapshotChange {
   before: string | number | null;
   after: string | number | null;
   localization?: string;
+  detail?: ChangeDetail | null;
 }
 
 export interface SnapshotDiffResult {

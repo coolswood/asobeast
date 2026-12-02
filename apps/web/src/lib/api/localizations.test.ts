@@ -6,10 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addAppLocalization,
   getAppLocalizations,
+  getListingTargets,
   getMarketKeywordFields,
   previewLocalizedKeywordField,
   removeAppLocalization,
+  saveListingTargets,
   saveLocalizedKeywordField,
+  startAppStoreImport,
+  stopAppStoreImport,
 } from "./localizations";
 
 interface Sent {
@@ -53,6 +57,9 @@ afterEach(() => {
 const LIST: AppLocalizationsResult = {
   home: "us",
   markets: ["us"],
+  storeManaged: false,
+  storeSync: null,
+  storeImport: "unavailable",
   localizations: [],
 };
 
@@ -83,6 +90,37 @@ describe("localization calls", () => {
     expect(sent[0]).toMatchObject({
       method: "PUT",
       body: { text: "temporizador", trackIn: ["us", "mx"] },
+    });
+  });
+
+  it("reads the targets of a localization", async () => {
+    const sent = stubFetch({ slots: [] });
+
+    await getListingTargets("app-1", "en-US");
+
+    expect(sent[0].url).toMatch(
+      /\/apps\/app-1\/localizations\/en-US\/targets$/,
+    );
+    expect(sent[0].method).toBeUndefined();
+  });
+
+  it("saves the targets of a localization", async () => {
+    const sent = stubFetch({ slots: [] });
+
+    await saveListingTargets("app-1", "en-US", {
+      slots: ["habit tracker", null, "focus timer"],
+      trackMissing: true,
+    });
+
+    expect(sent[0].url).toMatch(
+      /\/apps\/app-1\/localizations\/en-US\/targets$/,
+    );
+    expect(sent[0]).toMatchObject({
+      method: "PUT",
+      body: {
+        slots: ["habit tracker", null, "focus timer"],
+        trackMissing: true,
+      },
     });
   });
 
@@ -122,6 +160,25 @@ describe("localization calls", () => {
     ).resolves.toBeUndefined();
 
     expect(sent[0].url).toMatch(/\/apps\/app-1\/localizations\/es-MX$/);
+    expect(sent[0].method).toBe("DELETE");
+  });
+
+  it("W-ADD-09 posts to the import mark and reads the localizations back", async () => {
+    const sent = stubFetch(LIST);
+
+    await expect(startAppStoreImport("app-1")).resolves.toEqual(LIST);
+
+    expect(sent[0].url).toMatch(/\/apps\/app-1\/keyword-fields\/import$/);
+    expect(sent[0].method).toBe("POST");
+    expect(sent[0].body).toBeUndefined();
+  });
+
+  it("W-ADD-10 deletes the import mark and reads no body back", async () => {
+    const sent = stubNoContent();
+
+    await expect(stopAppStoreImport("app-1")).resolves.toBeUndefined();
+
+    expect(sent[0].url).toMatch(/\/apps\/app-1\/keyword-fields\/import$/);
     expect(sent[0].method).toBe("DELETE");
   });
 

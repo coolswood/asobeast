@@ -4,6 +4,7 @@ import {
   formatUtcDate,
   formatUtcDateRange,
   keywordLabel,
+  type ChartMovePayload,
   type DigestWeeklyPayload,
   type MetadataChangedPayload,
   type RankMilestonePayload,
@@ -12,15 +13,22 @@ import {
 } from '@asobeast/shared';
 import { summarizeActionEvidence } from '../action-lines';
 import type { ReportFact, ReportRow } from './report';
+import { chartLabel } from './report-chart-moves';
+import { availabilityFacts } from './report-availability';
+import { ratingDropFacts } from './report-rating-drop';
+import { reviewSpikeFacts } from './report-review-spike';
 import {
   EMPTY_VALUE,
   PRIORITY_WORDS,
   changeRows,
   milestonePhrase,
   rankCell,
+  reviewAuthor,
   stars,
+  type ReviewAlert,
 } from './report-rows';
 import { appName, plural, type GranularPayload } from './report-sentences';
+import { storefrontLabel } from './storefront';
 
 const DIGEST_APP_CAP = 10;
 
@@ -63,13 +71,13 @@ function digestAppValue(app: DigestWeeklyPayload['apps'][number]): string {
   const [up] = app.moversUp;
   if (up) {
     parts.push(
-      `↑ ${up.text} ${rankCell(up.from, up.fromDepth)} → ${rankCell(up.to, up.toDepth)}`,
+      `↑ ${up.text} ${rankCell(up.from, up.fromDepth, up.fromResultCount)} → ${rankCell(up.to, up.toDepth, up.toResultCount)}`,
     );
   }
   const [down] = app.moversDown;
   if (down) {
     parts.push(
-      `↓ ${down.text} ${rankCell(down.from, down.fromDepth)} → ${rankCell(down.to, down.toDepth)}`,
+      `↓ ${down.text} ${rankCell(down.from, down.fromDepth, down.fromResultCount)} → ${rankCell(down.to, down.toDepth, down.toResultCount)}`,
     );
   }
   parts.push(plural(app.changes, 'change'));
@@ -105,6 +113,32 @@ function digestFacts(alert: DigestWeeklyPayload): ReportFact[] {
   return facts;
 }
 
+function reviewFacts(payload: ReviewAlert): ReportFact[] {
+  const author = reviewAuthor(payload);
+  return [
+    fact('Rating', stars(payload.review.score)),
+    ...(author ? [fact('Author', author)] : []),
+    fact('Version', payload.review.version ?? EMPTY_VALUE),
+    fact('Title', payload.review.title ?? EMPTY_VALUE),
+    fact(
+      'Review',
+      payload.review.text.trim() ? payload.review.text : 'no written review',
+    ),
+  ];
+}
+
+function chartMoveFacts(alert: ChartMovePayload): ReportFact[] {
+  return [
+    fact('Chart', chartLabel(alert.chart)),
+    ...(alert.event === 'chart.milestone'
+      ? [fact('Milestone', milestonePhrase(alert.tier, alert.direction))]
+      : []),
+    fact('From', rankCell(alert.from, alert.depth)),
+    fact('To', rankCell(alert.to, alert.depth)),
+    fact('Date', formatUtcDate(alert.date)),
+  ];
+}
+
 function rankEventFacts(
   alert: RankMilestonePayload | RankFirstPayload | RankOvertakenPayload,
 ): ReportFact[] {
@@ -116,8 +150,11 @@ function rankEventFacts(
     return [
       keyword,
       fact('Milestone', milestonePhrase(alert.tier, alert.direction)),
-      fact('From', rankCell(alert.from, alert.fromDepth)),
-      fact('To', rankCell(alert.to, alert.toDepth)),
+      fact(
+        'From',
+        rankCell(alert.from, alert.fromDepth, alert.fromResultCount),
+      ),
+      fact('To', rankCell(alert.to, alert.toDepth, alert.toResultCount)),
     ];
   }
   return [
@@ -134,30 +171,45 @@ function rankEventFacts(
   ];
 }
 
-export function factsOf(payload: GranularPayload): ReportFact[] {
+export function factsOf(
+  payload: GranularPayload,
+  withFlag = true,
+): ReportFact[] {
   switch (payload.event) {
     case 'metadata.changed':
       return changeFacts(payload);
     case 'rank.dropped':
-    case 'rank.improved':
+    case 'rank.improved': {
+      const fromCount =
+        'fromResultCount' in payload ? payload.fromResultCount : undefined;
+      const toCount =
+        'toResultCount' in payload ? payload.toResultCount : undefined;
       return [
         fact('Keyword', keywordLabel(payload.keyword)),
-        fact('From', rankCell(payload.from, payload.fromDepth)),
-        fact('To', rankCell(payload.to, payload.toDepth)),
+        fact('From', rankCell(payload.from, payload.fromDepth, fromCount)),
+        fact('To', rankCell(payload.to, payload.toDepth, toCount)),
         fact('Alert threshold', `${payload.threshold}`),
       ];
+    }
     case 'review.negative':
-      return [
-        fact('Rating', stars(payload.review.score)),
-        fact('Version', payload.review.version ?? EMPTY_VALUE),
-        fact('Title', payload.review.title ?? EMPTY_VALUE),
-        fact(
-          'Review',
-          payload.review.text.trim()
-            ? payload.review.text
-            : 'no written review',
-        ),
-      ];
+    case 'review.new':
+      return reviewFacts(payload);
+    case 'rating.dropped':
+      return ratingDropFacts(
+        payload,
+        storefrontLabel(payload.country, withFlag),
+      );
+    case 'review.spike':
+      return reviewSpikeFacts(payload);
+    case 'app.delisted':
+    case 'app.unlisted_market':
+      return availabilityFacts(
+        payload,
+        storefrontLabel(payload.country, withFlag),
+        payload.event === 'app.unlisted_market'
+          ? storefrontLabel(payload.market, withFlag)
+          : '',
+      );
     case 'serp.entrant':
       return [
         fact('Keyword', keywordLabel(payload.keyword)),
@@ -191,6 +243,10 @@ export function factsOf(payload: GranularPayload): ReportFact[] {
       ];
     case 'digest.weekly':
       return digestFacts(payload);
+    case 'chart.entered':
+    case 'chart.left':
+    case 'chart.milestone':
+      return chartMoveFacts(payload);
     default:
       return rankEventFacts(payload);
   }

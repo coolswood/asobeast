@@ -1,22 +1,15 @@
 "use client";
 
-import { Suspense, useId, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { useSuspenseQuery } from "@tanstack/react-query";
+import { ChevronDown } from "lucide-react";
 import {
   KEYWORD_FIELD_CHAR_LIMIT,
   type MarketLocalizationRead,
 } from "@asobeast/shared";
 import { ReadRoleBadge } from "@/components/localizations/ReadRoleBadge";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { CollapsibleCard } from "@/components/layout/CollapsibleCard";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Meter } from "@/components/ui/meter";
 import {
@@ -26,9 +19,15 @@ import {
   uniqueWordCount,
   unshippedReads,
 } from "@/lib/app-localizations";
-import { formatNumber, pluralize } from "@/lib/format";
+import { formatList, formatNumber, pluralize } from "@/lib/format";
 import { localizationName } from "@/lib/localizations";
 import { marketKeywordFieldsOptions } from "@/lib/queries";
+import {
+  FOOTER_LINK,
+  SECTION_CHEVRON,
+} from "@/components/layout/panel-classes";
+import { KEYWORD_SECTION } from "./keyword-sections";
+import { cn } from "@/lib/utils";
 import { MarketWastedWords } from "./MarketWastedWords";
 import { MarketSearchReadsSkeleton } from "./skeletons";
 
@@ -41,17 +40,14 @@ function ReadsCard({
   aside?: ReactNode;
   children: ReactNode;
 }) {
-  const titleId = useId();
   return (
-    <Card role="region" aria-labelledby={titleId} className="min-w-0">
-      <CardHeader>
-        <CardTitle id={titleId}>
-          {`What ${market.toUpperCase()} search reads`}
-        </CardTitle>
-        {aside ? <CardAction>{aside}</CardAction> : null}
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">{children}</CardContent>
-    </Card>
+    <CollapsibleCard
+      section={KEYWORD_SECTION.reads}
+      title={`What ${market.toUpperCase()} search reads`}
+      actions={aside}
+    >
+      <div className="flex flex-col gap-4">{children}</div>
+    </CollapsibleCard>
   );
 }
 
@@ -67,22 +63,21 @@ function ReadRow({ id, read }: { id: string; read: MarketLocalizationRead }) {
         <Meter
           value={Math.min(read.charactersUsed, read.charactersLimit)}
           max={read.charactersLimit}
-          tone="health"
+          tone="neutral"
         />
-        <span className="numeric shrink-0 font-mono text-caption text-muted-foreground">
+        <span className="numeric shrink-0 text-caption text-muted-foreground">
           {read.phrases.length === 0
-            ? "Empty"
-            : `${read.charactersUsed}/${read.charactersLimit}`}
+            ? "Keyword field empty"
+            : `Keyword field ${read.charactersUsed}/${read.charactersLimit}`}
         </span>
       </span>
-      <Button asChild variant="link" size="sm" className="h-auto p-0">
-        <Link
-          href={editLocalizationHref(id, read.localization)}
-          aria-label={`Edit the ${name} keyword field`}
-        >
-          Edit
-        </Link>
-      </Button>
+      <Link
+        href={editLocalizationHref(id, read.localization)}
+        aria-label={`Edit the ${name} keyword field`}
+        className={FOOTER_LINK}
+      >
+        Edit
+      </Link>
     </li>
   );
 }
@@ -100,26 +95,28 @@ function UnshippedReads({
 }) {
   if (reads.length === 0) return null;
   return (
-    <details open={open} className="rounded-lg border border-border px-3 py-2">
-      <summary className="cursor-pointer text-body">
-        {market.toUpperCase()} also reads{" "}
-        {pluralize(reads.length, "localization")} you don&apos;t ship · up to{" "}
-        {formatNumber(reads.length * KEYWORD_FIELD_CHAR_LIMIT)} more characters
+    <details
+      open={open}
+      className="group/unshipped border-t border-border-subtle pt-3"
+    >
+      <summary className="flex list-none items-center gap-2 rounded-sm text-body outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <span>
+          {`${market.toUpperCase()} also reads ${pluralize(reads.length, "localization")} you don't ship · up to ${formatNumber(reads.length * KEYWORD_FIELD_CHAR_LIMIT)} more characters`}
+        </span>
+        <ChevronDown
+          aria-hidden
+          className={cn(SECTION_CHEVRON, "group-open/unshipped:rotate-180")}
+        />
       </summary>
-      <ul className="mt-3 flex flex-wrap gap-2">
-        {reads.map((read) => (
-          <li key={read.localization}>
-            <Badge variant="secondary">
-              {localizationName(read.localization)}
-            </Badge>
-          </li>
-        ))}
-      </ul>
-      <Button asChild variant="link" size="sm" className="mt-2 h-auto p-0">
-        <Link href={localizationsSectionHref(id)}>
-          Add one on the metadata page
-        </Link>
-      </Button>
+      <p className="mt-3 max-w-prose text-dense text-muted-foreground">
+        {formatList(reads.map((read) => localizationName(read.localization)))}
+      </p>
+      <Link
+        href={localizationsSectionHref(id)}
+        className={cn(FOOTER_LINK, "mt-2")}
+      >
+        Add one on the metadata page
+      </Link>
     </details>
   );
 }
@@ -133,8 +130,9 @@ function MarketReads({ id, market }: { id: string; market: string }) {
       market={market}
       aside={
         <span className="flex items-center gap-2 text-caption text-muted-foreground">
-          {pluralize(uniqueWordCount(data.localizations), "unique word")} ·{" "}
-          {pluralize(shipped.length, "localization")}
+          <span>
+            {`${pluralize(uniqueWordCount(data.localizations), "unique word")} · ${pluralize(shipped.length, "localization")}`}
+          </span>
           <InfoTip
             label="About market keyword fields"
             title="What a market reads"
@@ -145,7 +143,7 @@ function MarketReads({ id, market }: { id: string; market: string }) {
     >
       {shipped.length === 0 ? (
         <p className="text-body text-muted-foreground">
-          {market.toUpperCase()} reads none of the localizations this app ships.
+          {`${market.toUpperCase()} reads none of the localizations this app ships.`}
         </p>
       ) : (
         <ul className="flex flex-col gap-3">
@@ -182,8 +180,7 @@ export function MarketSearchReadsCard({
     return (
       <ReadsCard market={market}>
         <p className="text-body text-muted-foreground">
-          {market.toUpperCase()} is not an App Store storefront, so it has no
-          keyword field.
+          {`${market.toUpperCase()} is not an App Store storefront, so it has no keyword field.`}
         </p>
       </ReadsCard>
     );

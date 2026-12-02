@@ -26,7 +26,7 @@ export function importColumns(lines: readonly number[]) {
       id: "line",
       header: "Line",
       cell: ({ row }) => (
-        <span className="numeric font-mono text-muted-foreground">
+        <span className="numeric text-muted-foreground">
           {row.original.line}
         </span>
       ),
@@ -43,7 +43,7 @@ export function importColumns(lines: readonly number[]) {
     columnHelper.accessor("country", {
       id: "country",
       header: "Market",
-      cell: ({ row }) => row.original.country.toUpperCase(),
+      cell: ({ row }) => <span>{row.original.country.toUpperCase()}</span>,
     }),
     columnHelper.accessor("status", {
       id: "status",

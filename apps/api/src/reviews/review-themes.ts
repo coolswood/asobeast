@@ -6,7 +6,7 @@ import {
   tokenize,
 } from '@asobeast/shared';
 import { MinableReview, reviewPhrases } from '../keywords/review-mining';
-import { reviewLanguages } from './review-language';
+import { textLanguages } from '../common/text-language';
 
 export const REVIEW_THEMES_CAP = QUERY_BOUNDS.reviewsLimit.max;
 export const REVIEW_THEME_MIN_REVIEWS = 2;
@@ -43,6 +43,23 @@ export interface ThemeReview extends MinableReview {
   score: number;
 }
 
+export interface DatedThemeReview extends ThemeReview {
+  reviewedAt: Date | null;
+}
+
+const timeOf = (review: { reviewedAt?: Date | null }): number =>
+  review.reviewedAt?.getTime() ?? 0;
+
+export function newestFirst<T extends { reviewedAt?: Date | null }>(
+  stored: readonly T[],
+  pending: readonly T[],
+  take: number,
+): T[] {
+  return [...pending, ...stored]
+    .sort((left, right) => timeOf(right) - timeOf(left))
+    .slice(0, take);
+}
+
 export interface ThemeOptions {
   languages: readonly string[];
   negativeScoreMax: number;
@@ -73,7 +90,7 @@ function phraseReader(options: ThemeOptions): PhraseReader {
   return (review) => {
     const known = read.get(review.id);
     if (known) return known;
-    const detected = reviewLanguages(`${review.title ?? ''} ${review.text}`);
+    const detected = textLanguages(`${review.title ?? ''} ${review.text}`);
     const languages = [...new Set([...options.languages, ...detected])];
     const phrases = reviewPhrases(review, languages, {
       maxWords: THEME_MAX_WORDS,

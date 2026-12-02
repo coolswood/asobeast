@@ -1,8 +1,10 @@
 import {
   ACTION_RULE_TITLES,
   CHANGE_FIELD_LABELS,
+  NO_APPS_LABEL,
   countChars,
   isRanked,
+  listsNoApps,
   truncateChars,
   type ActionOpenedPayload,
   type ActionPriority,
@@ -16,12 +18,19 @@ import {
   type RankMilestoneTier,
   type RankOvertakenPayload,
   type ReviewNegativePayload,
+  type ReviewNewPayload,
   type SerpEntrantPayload,
 } from '@asobeast/shared';
 import { actionScopeLine } from '../action-lines';
-import type { ReportRow } from './report';
+import type { GroupTone, ReportRow } from './report';
+
+export type ReviewAlert = ReviewNegativePayload | ReviewNewPayload;
 
 const VALUE_MAX = 80;
+
+export function plural(count: number, singular: string): string {
+  return `${count} ${singular}${count === 1 ? '' : 's'}`;
+}
 export const EMPTY_VALUE = '—';
 const NO_REVIEW_TEXT = 'no written review';
 
@@ -46,8 +55,14 @@ interface KeywordText {
   country?: string;
 }
 
-export function rankCell(position: number | null, depth: number): string {
-  return isRanked(position) ? `#${position}` : `>${depth}`;
+export function rankCell(
+  position: number | null,
+  depth: number,
+  resultCount?: number | null,
+): string {
+  if (isRanked(position)) return `#${position}`;
+  if (listsNoApps(resultCount)) return NO_APPS_LABEL;
+  return `>${depth}`;
 }
 
 export function keywordCell(
@@ -93,11 +108,14 @@ export function rankRow(
   alert: RankDroppedPayload | RankImprovedPayload,
   appCountry: string | null,
 ): ReportRow {
+  const fromCount =
+    'fromResultCount' in alert ? alert.fromResultCount : undefined;
+  const toCount = 'toResultCount' in alert ? alert.toResultCount : undefined;
   return {
     kind: 'move',
     label: keywordCell(alert.keyword, appCountry),
-    from: rankCell(alert.from, alert.fromDepth),
-    to: rankCell(alert.to, alert.toDepth),
+    from: rankCell(alert.from, alert.fromDepth, fromCount),
+    to: rankCell(alert.to, alert.toDepth, toCount),
     note: null,
   };
 }
@@ -109,8 +127,8 @@ export function milestoneRow(
   return {
     kind: 'move',
     label: keywordCell(alert.keyword, appCountry),
-    from: rankCell(alert.from, alert.fromDepth),
-    to: rankCell(alert.to, alert.toDepth),
+    from: rankCell(alert.from, alert.fromDepth, alert.fromResultCount),
+    to: rankCell(alert.to, alert.toDepth, alert.toResultCount),
     note: milestonePhrase(alert.tier, alert.direction),
   };
 }
@@ -183,9 +201,28 @@ export function changeRows(alert: MetadataChangedPayload): ReportRow[] {
   });
 }
 
-export function reviewRow(alert: ReviewNegativePayload): ReportRow {
+export function reviewAuthor(alert: ReviewAlert): string | null {
+  const author =
+    alert.event === 'review.new' ? alert.review.author?.trim() : undefined;
+  return author ? clip(author) : null;
+}
+
+export function reviewTone(score: number): GroupTone {
+  if (score >= 4) return 'up';
+  if (score <= 2) return 'down';
+  return 'neutral';
+}
+
+export function reviewsTone(scores: readonly number[]): GroupTone {
+  const tones = new Set(scores.map(reviewTone));
+  return tones.size === 1 ? [...tones][0] : 'neutral';
+}
+
+export function reviewRow(alert: ReviewAlert): ReportRow {
   const { score, text, version } = alert.review;
+  const author = reviewAuthor(alert);
   const parts = [`${stars(score)} ${reviewQuote(text)}`];
+  if (author) parts.push(author);
   if (version) parts.push(`v${version}`);
   return textRow(parts.join(' · '));
 }

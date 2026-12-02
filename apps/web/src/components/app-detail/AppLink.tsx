@@ -37,7 +37,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ApiError, linkApp, unlinkApp } from "@/lib/api";
+import { linkApp, unlinkApp, apiErrorMessage } from "@/lib/api";
 import { appsOptions, invalidateLinkMutation } from "@/lib/queries";
 import { storeLabel } from "@/lib/format";
 import { useSingleFlight } from "@/lib/single-flight";
@@ -74,10 +74,7 @@ function LinkedControl({
       invalidateLinkMutation(queryClient, appId, counterpart.id);
       toast.success("Unlinked store listing");
     },
-    onError: (error) =>
-      toast.error(
-        error instanceof ApiError ? error.envelope.message : "Unlink failed",
-      ),
+    onError: (error) => toast.error(apiErrorMessage(error, "Unlink failed")),
   });
   const unlinkOnce = useSingleFlight(unlink);
 
@@ -85,11 +82,7 @@ function LinkedControl({
     <div className="flex items-center gap-1">
       <Button variant="outline" asChild>
         <Link href={`/apps/${counterpart.id}`}>
-          <AppIcon
-            src={counterpart.iconUrl}
-            name={counterpart.name}
-            size={20}
-          />
+          <AppIcon src={counterpart.iconUrl} size={20} />
           {storeLabel(counterpart.store)}
         </Link>
       </Button>
@@ -156,7 +149,7 @@ function LinkTrigger({ detail }: { detail: AppDetail }) {
         <DialogBody>
           <Suspense
             fallback={
-              <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+              <div className="flex items-center gap-2 py-6 text-dense text-muted-foreground">
                 <Loader2 className="animate-spin" />
                 Loading apps…
               </div>
@@ -191,16 +184,13 @@ function LinkCandidates({
       toast.success("Linked store listing");
       onLinked();
     },
-    onError: (error) =>
-      toast.error(
-        error instanceof ApiError ? error.envelope.message : "Link failed",
-      ),
+    onError: (error) => toast.error(apiErrorMessage(error, "Link failed")),
   });
   const linkOnce = useSingleFlight(mutation);
 
   if (candidates.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
+      <p className="text-dense text-muted-foreground">
         No unlinked {storeLabel(otherStore)} apps to link. Import one first.
       </p>
     );
@@ -216,12 +206,12 @@ function LinkCandidates({
             onClick={() => linkOnce(candidate.id)}
             className="flex w-full items-center gap-3 rounded-lg border p-2 text-left transition-colors hover:bg-accent disabled:opacity-50"
           >
-            <AppIcon src={candidate.iconUrl} name={candidate.name} size={36} />
+            <AppIcon src={candidate.iconUrl} size={36} />
             <span className="flex flex-col">
-              <span className="text-sm font-medium">
+              <span className="text-dense font-medium">
                 {candidate.name ?? "Untitled app"}
               </span>
-              <span className="text-xs text-muted-foreground">
+              <span className="text-caption text-muted-foreground">
                 {candidate.country.toUpperCase()}
               </span>
             </span>

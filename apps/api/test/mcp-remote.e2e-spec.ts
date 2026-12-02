@@ -3,14 +3,22 @@ import { execSync } from 'child_process';
 import { join } from 'path';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { PrismaClient, Store } from '@prisma/client';
+import { Prisma, PrismaClient, Store } from '@prisma/client';
 import cookieParser from 'cookie-parser';
 import { API_TOKEN_PREFIX } from '@asobeast/shared';
-import type { ApiErrorEnvelope } from '@asobeast/shared';
+import type {
+  AlertEventList,
+  ApiErrorEnvelope,
+  CompetitorAnalysis,
+  SerpSnapshot,
+} from '@asobeast/shared';
 import { MCP_TOOLS } from '@asobeast/mcp-tools';
 import request, { Response } from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { outboxRows } from '../src/alerts/outbox-rows';
+import { drop } from '../src/alerts/rank-events.fixture';
+import { sentenceOf } from '../src/alerts/report/report-sentences';
 import { DEFAULT_WORKSPACE_ID } from '../src/common/tenancy/default-workspace';
 import { sha256 } from '../src/auth/password-hash';
 import { RequestRateLimiter } from '../src/auth/rate-limit/request-rate.limiter';
@@ -450,6 +458,71 @@ describe('Remote MCP transport (e2e)', () => {
     );
   });
 
+  it('matches the rest api for the target keywords of a localization', async () => {
+    const appId = await fixtureAppId();
+
+    const [viaMcp, viaRest] = await Promise.all([
+      callTool('listing_targets', { appId, localization: 'en-US' }),
+      request(app.getHttpServer())
+        .get(`/apps/${appId}/localizations/en-US/targets`)
+        .set('Authorization', `Bearer ${TOKEN}`)
+        .expect(200),
+    ]);
+
+    expect(viaMcp?.isError).toBeUndefined();
+    expect(JSON.parse(viaMcp?.content?.[0].text ?? 'null')).toEqual(
+      viaRest.body,
+    );
+  });
+
+  it('matches the rest api for the keyword discoveries of an app', async () => {
+    const appId = await fixtureAppId();
+    const keyword = await prisma.keyword.upsert({
+      where: {
+        text_store_country: {
+          text: 'remote discovery',
+          store: Store.APP_STORE,
+          country: 'us',
+        },
+      },
+      update: {},
+      create: {
+        text: 'remote discovery',
+        store: Store.APP_STORE,
+        country: 'us',
+      },
+    });
+    await prisma.keywordDiscovery.upsert({
+      where: { appId_keywordId: { appId, keywordId: keyword.id } },
+      update: {},
+      create: {
+        appId,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        keywordId: keyword.id,
+        source: 'title',
+        relevance: 90,
+      },
+    });
+
+    const [viaMcp, viaRest] = await Promise.all([
+      callTool('keyword_discoveries', { appId, state: 'all' }),
+      request(app.getHttpServer())
+        .get(`/apps/${appId}/keyword-discoveries?state=all`)
+        .set('Authorization', `Bearer ${TOKEN}`)
+        .expect(200),
+    ]);
+
+    expect(viaMcp?.isError).toBeUndefined();
+    expect(JSON.parse(viaMcp?.content?.[0].text ?? 'null')).toEqual(
+      viaRest.body,
+    );
+    expect(
+      (viaRest.body as { items: { keywordId: string }[] }).items.map(
+        ({ keywordId }) => keywordId,
+      ),
+    ).toEqual([keyword.id]);
+  });
+
   it('matches the rest api for the market suggestions of an app', async () => {
     const appId = await fixtureAppId();
 
@@ -509,20 +582,28 @@ describe('Remote MCP transport (e2e)', () => {
     expect(result?.content?.[0].text).toContain('zz');
   });
 
-  it('analyses competitors and reports the three gap lists', async () => {
+  it('analyses competitors and reports every gap list with its coverage', async () => {
     const result = await callTool('competitor_analysis', {
       appId: await fixtureAppId(),
     });
 
     expect(result?.isError).toBeUndefined();
-    const analysis = JSON.parse(result?.content?.[0].text ?? '{}') as {
-      gaps: Record<string, unknown[]>;
-    };
+    const analysis = JSON.parse(
+      result?.content?.[0].text ?? '{}',
+    ) as CompetitorAnalysis;
     expect(Object.keys(analysis.gaps).sort()).toEqual([
+      'coverage',
+      'keywordGaps',
+      'lead',
       'outranked',
       'theyRankYouDont',
+      'threats',
+      'winnable',
       'youRankTheyDont',
     ]);
+    expect(analysis.gaps.coverage).toEqual(
+      expect.objectContaining({ delisted: 0 }),
+    );
   });
 
   it('compares keyword positions and honours onlyGaps', async () => {
@@ -596,6 +677,85 @@ describe('Remote MCP transport (e2e)', () => {
     expect(result?.content?.[0].text).not.toContain('2026-03-02');
   });
 
+  it('answers the icon and title match of a serp snapshot', async () => {
+    const fixture = await prisma.app.findFirstOrThrow({
+      where: { storeAppId: '555000111' },
+    });
+    const keyword = await prisma.keyword.upsert({
+      where: {
+        text_store_country: {
+          text: 'gif maker',
+          store: Store.APP_STORE,
+          country: 'us',
+        },
+      },
+      update: {},
+      create: { text: 'gif maker', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: { appId: fixture.id, keywordId: keyword.id, source: 'MANUAL' },
+    });
+    await prisma.serpEntry.deleteMany({ where: { keywordId: keyword.id } });
+    await prisma.serpEntry.create({
+      data: {
+        keywordId: keyword.id,
+        date: new Date('2026-07-01T00:00:00.000Z'),
+        position: 1,
+        storeAppId: 'gif-store',
+        title: 'GIF Maker Studio',
+        iconUrl: 'https://is1-ssl.mzstatic.com/image/thumb/g/100x100bb.jpg',
+      },
+    });
+
+    const result = await callTool('serp_snapshot', { keywordId: keyword.id });
+    const snapshot = JSON.parse(
+      result?.content?.[0].text ?? '{}',
+    ) as SerpSnapshot;
+
+    expect(result?.isError).toBeUndefined();
+    expect(snapshot.entries[0]).toMatchObject({
+      iconUrl: 'https://is1-ssl.mzstatic.com/image/thumb/g/100x100bb.jpg',
+      titleMatch: 'phrase',
+      titleSegments: [
+        { text: 'GIF', match: 'exact' },
+        { text: ' ', match: 'none' },
+        { text: 'Maker', match: 'exact' },
+        { text: ' Studio', match: 'none' },
+      ],
+    });
+  });
+
+  it('lists the recorded alert events through alert_events', async () => {
+    const appId = await fixtureAppId();
+    const payload = drop({ app: { id: appId, name: 'Fixture' } });
+    const [row] = outboxRows(payload);
+    const created = await prisma.alertEvent.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        event: row.event,
+        appId: row.appId,
+        keywordId: row.keywordId,
+        dedupeKey: row.dedupeKey,
+        payload: row.payload as unknown as Prisma.InputJsonValue,
+      },
+    });
+
+    const all = await callTool('alert_events', {});
+    const feed = JSON.parse(all?.content?.[0].text ?? '{}') as AlertEventList;
+    const charts = await callTool('alert_events', { type: ['chart.entered'] });
+    const chartFeed = JSON.parse(
+      charts?.content?.[0].text ?? '{}',
+    ) as AlertEventList;
+
+    expect(all?.isError).toBeUndefined();
+    expect(feed.events.find((event) => event.id === created.id)).toMatchObject({
+      event: 'rank.dropped',
+      sentence: sentenceOf(payload, false).text,
+      payload,
+    });
+    expect(chartFeed.events.map((event) => event.id)).not.toContain(created.id);
+  });
+
   it('answers keyword_breakdown through the remote endpoint', async () => {
     const appId = await fixtureAppId();
     const keyword = await prisma.keyword.upsert({
@@ -652,6 +812,7 @@ describe('Remote MCP transport (e2e)', () => {
     const shared = [
       { tool: 'list_apps', route: '/apps' },
       { tool: 'portfolio', route: '/portfolio' },
+      { tool: 'workspace_checklist', route: '/workspace/checklist' },
     ];
 
     for (const { tool, route } of shared) {

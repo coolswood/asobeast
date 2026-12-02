@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { Store } from '@prisma/client';
+import { Prisma, Store } from '@prisma/client';
 import type { ChangesService } from '../changes/changes.service';
 import type { KeywordsService } from '../keywords/keywords.service';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -8,16 +8,22 @@ import type { ScreenshotRecorder } from '../screenshots/screenshot-recorder';
 import type { ProxyEgress } from '../store-providers/egress/proxy-egress.service';
 import { StoreAppNotFoundError } from '../store-providers/errors';
 import type { StoreProviderRegistry } from '../store-providers/store-provider.registry';
+import type { ListingAlerts } from './listing-alerts.service';
 import { ListingCaptureService } from './listing-capture.service';
+import { LocalizedCaptureSettlement } from './localized-capture-settlement';
 import type { LocalizationDetection } from './localization-detection.service';
 import type { LocalizedListingCapture } from './localized-listing-capture.service';
 import type { MarketLocalizationRecorder } from './market-localization-recorder';
+import type { DefaultLocalizationRecorder } from './default-localization-recorder';
+import type { StoreReportQueue } from '../store-connect/store-report-queue';
 
 const APP = {
   id: 'app_1',
+  workspaceId: 'ws_1',
   store: Store.APP_STORE,
   storeAppId: '1234567890',
   country: 'us',
+  defaultLocalization: null,
   iconUrl: null,
   isCompetitor: false,
   unlistedMarkets: [] as string[],
@@ -53,45 +59,78 @@ const REORDERED = {
 const captured = (changes: unknown[]) => ({
   changes,
   listings: [],
+  failed: [],
   complete: true,
 });
 
+const notCapturedSince = (country: string | null) => ({
+  snapshots: {
+    none: {
+      country,
+      localization: null,
+      capturedAt: { gte: expect.any(Date) as Date },
+    },
+  },
+});
+
+type RawCall = [TemplateStringsArray, ...unknown[]];
+
+const statementOf = ([sql]: RawCall) => sql.join('?');
+
+const marketWrites = (tx: { $executeRaw: jest.Mock }) =>
+  (tx.$executeRaw.mock.calls as RawCall[]).filter((call) =>
+    statementOf(call).includes('unlistedMarkets'),
+  );
+
+const lockCalls = (tx: { $executeRaw: jest.Mock }) =>
+  (tx.$executeRaw.mock.calls as RawCall[])
+    .map((call, index) => ({ call, index }))
+    .filter(({ call }) => statementOf(call).includes('pg_advisory_xact_lock'));
+
 const build = (overrides: {
-  syncFromSnapshot?: jest.Mock;
+  syncFromLaterSnapshot?: jest.Mock;
   recordRefresh?: jest.Mock;
   recordMarketRefresh?: jest.Mock;
+  recordExtractChanges?: jest.Mock;
   localized?: unknown[];
   app?: typeof APP | null;
   previous?: typeof SNAPSHOT | null;
+  baseline?: typeof SNAPSHOT | null;
   detect?: jest.Mock;
   recordDefault?: jest.Mock;
+  recordHomeDefault?: jest.Mock;
   raw?: Record<string, unknown>;
   getApp?: jest.Mock;
+  fieldSyncRow?: unknown;
 }) => {
+  const updateMany = jest.fn().mockResolvedValue({ count: 1 });
   const tx = {
     appSnapshot: {
       create: jest
         .fn()
         .mockResolvedValue({ ...SNAPSHOT, raw: overrides.raw ?? SNAPSHOT.raw }),
+      findFirst: jest.fn().mockResolvedValue(overrides.baseline ?? null),
     },
-    app: { update: jest.fn().mockResolvedValue(APP) },
+    app: { update: jest.fn().mockResolvedValue(APP), updateMany },
     $executeRaw: jest.fn().mockResolvedValue(1),
   };
-  const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+  const withTransaction = jest.fn(
+    (work: (client: typeof tx) => unknown): unknown => work(tx),
+  );
   const prisma = {
     app: {
       findFirst: jest
         .fn()
         .mockResolvedValue(overrides.app === undefined ? APP : overrides.app),
-      updateMany,
     },
     appSnapshot: {
       findFirst: jest.fn().mockResolvedValue(overrides.previous ?? null),
     },
     trackedKeyword: { count: jest.fn().mockResolvedValue(1) },
-    withTransaction: jest.fn((work: (client: typeof tx) => unknown) =>
-      work(tx),
-    ),
+    keywordFieldSync: {
+      findFirst: jest.fn().mockResolvedValue(overrides.fieldSyncRow ?? null),
+    },
+    withTransaction,
   } as unknown as PrismaService;
   const registry = {
     get: () => ({
@@ -112,13 +151,15 @@ const build = (overrides: {
     through: (_store: Store, _country: string, work: () => unknown) => work(),
   } as unknown as ProxyEgress;
   const keywords = {
-    syncFromSnapshot:
-      overrides.syncFromSnapshot ?? jest.fn().mockResolvedValue(undefined),
+    syncFromLaterSnapshot:
+      overrides.syncFromLaterSnapshot ?? jest.fn().mockResolvedValue(undefined),
   } as unknown as KeywordsService;
   const changes = {
     recordRefresh: overrides.recordRefresh ?? jest.fn().mockResolvedValue([]),
     recordMarketRefresh:
       overrides.recordMarketRefresh ?? jest.fn().mockResolvedValue([]),
+    recordExtractChanges:
+      overrides.recordExtractChanges ?? jest.fn().mockResolvedValue(undefined),
   } as unknown as ChangesService;
   const record = jest.fn().mockResolvedValue(2);
   const screenshots = { record } as unknown as ScreenshotRecorder;
@@ -131,17 +172,29 @@ const build = (overrides: {
     jest.fn().mockResolvedValue({ queued: 0, candidates: [] });
   const recordDefault =
     overrides.recordDefault ?? jest.fn().mockResolvedValue(undefined);
+  const recordHomeDefault =
+    overrides.recordHomeDefault ?? jest.fn().mockResolvedValue(null);
+  const storeReports = { enqueue: jest.fn().mockResolvedValue({}) };
+  const recordRatingDrop = jest.fn().mockResolvedValue(undefined);
+  const recordLoss = jest.fn().mockResolvedValue(undefined);
+  const settlement = new LocalizedCaptureSettlement(
+    prisma,
+    keywords,
+    { record: recordDefault } as unknown as MarketLocalizationRecorder,
+    { record: recordHomeDefault } as unknown as DefaultLocalizationRecorder,
+    storeReports as unknown as StoreReportQueue,
+  );
   const service = new ListingCaptureService(
     prisma,
     registry,
     egress,
-    keywords,
     changes,
     screenshots,
     { request } as unknown as ScreenshotQueue,
     { capture } as unknown as LocalizedListingCapture,
     { request: detect } as unknown as LocalizationDetection,
-    { record: recordDefault } as unknown as MarketLocalizationRecorder,
+    settlement,
+    { recordRatingDrop, recordLoss } as unknown as ListingAlerts,
   );
   return {
     service,
@@ -150,8 +203,15 @@ const build = (overrides: {
     capture,
     detect,
     recordDefault,
+    recordHomeDefault,
+    storeReports,
+    recordRatingDrop,
+    recordLoss,
     tx,
     updateMany,
+    withTransaction,
+    findFirst: prisma.appSnapshot.findFirst,
+    txFindFirst: tx.appSnapshot.findFirst,
   };
 };
 
@@ -164,9 +224,78 @@ describe('ListingCaptureService.refresh', () => {
     expect(request).toHaveBeenCalledWith(APP.id, SNAPSHOT.id);
   });
 
+  it('enqueues the store sync when the home capture sees a new release of a following app', async () => {
+    const { service, storeReports } = build({
+      recordRefresh: jest
+        .fn()
+        .mockResolvedValue([{ field: 'version', before: '1.0', after: '2.0' }]),
+      fieldSyncRow: { syncedAt: new Date() },
+    });
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).toHaveBeenCalledWith('ws_1', Store.APP_STORE);
+  });
+
+  it('enqueues the store sync once when the home capture changes the home localization of a following app', async () => {
+    const { service, storeReports } = build({
+      recordHomeDefault: jest.fn().mockResolvedValue('en-US'),
+      recordRefresh: jest
+        .fn()
+        .mockResolvedValue([{ field: 'version', before: '1.0', after: '2.0' }]),
+      fieldSyncRow: { syncedAt: new Date() },
+    });
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).toHaveBeenCalledTimes(1);
+    expect(storeReports.enqueue).toHaveBeenCalledWith('ws_1', Store.APP_STORE);
+  });
+
+  it('enqueues the store sync when only the home localization changed', async () => {
+    const { service, storeReports } = build({
+      recordHomeDefault: jest.fn().mockResolvedValue('en-US'),
+      fieldSyncRow: { syncedAt: new Date() },
+    });
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).toHaveBeenCalledWith('ws_1', Store.APP_STORE);
+  });
+
+  it('enqueues nothing when the home localization changed for an app without an import mark', async () => {
+    const { service, storeReports } = build({
+      recordHomeDefault: jest.fn().mockResolvedValue('en-US'),
+    });
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('enqueues nothing for a home capture without an import mark', async () => {
+    const { service, storeReports } = build({});
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('leaves the store sync alone when no release was recorded', async () => {
+    const { service, storeReports } = build({
+      fieldSyncRow: { syncedAt: new Date() },
+    });
+
+    await service.refresh(APP.id);
+
+    expect(storeReports.enqueue).not.toHaveBeenCalled();
+  });
+
   it('queues the screenshot read even when the keyword sync fails', async () => {
     const { service, request } = build({
-      syncFromSnapshot: jest.fn().mockRejectedValue(new Error('sync failed')),
+      syncFromLaterSnapshot: jest
+        .fn()
+        .mockRejectedValue(new Error('sync failed')),
     });
 
     await expect(service.refresh(APP.id)).rejects.toThrow('sync failed');
@@ -199,13 +328,13 @@ describe('ListingCaptureService.refreshListing', () => {
   });
 
   it('captures nothing once the app was deleted', async () => {
-    const syncFromSnapshot = jest.fn();
-    const { service, record } = build({ app: null, syncFromSnapshot });
+    const syncFromLaterSnapshot = jest.fn();
+    const { service, record } = build({ app: null, syncFromLaterSnapshot });
 
     await expect(service.refreshListing(APP.id)).resolves.toBeNull();
     await expect(service.refreshListing(APP.id, 'de')).resolves.toBeNull();
     expect(record).not.toHaveBeenCalled();
-    expect(syncFromSnapshot).not.toHaveBeenCalled();
+    expect(syncFromLaterSnapshot).not.toHaveBeenCalled();
   });
 });
 
@@ -223,7 +352,11 @@ describe('ListingCaptureService delisted apps', () => {
     await expect(service.refreshListing(APP.id)).resolves.toBeNull();
 
     expect(updateMany).toHaveBeenCalledWith({
-      where: { id: APP.id, delistedAt: null },
+      where: {
+        id: APP.id,
+        delistedAt: null,
+        ...notCapturedSince(null),
+      },
       data: { delistedAt: expect.any(Date) as Date },
     });
     expect(record).not.toHaveBeenCalled();
@@ -246,7 +379,11 @@ describe('ListingCaptureService delisted apps', () => {
 
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith({
-      where: { id: APP.id, NOT: { unlistedMarkets: { has: 'cn' } } },
+      where: {
+        id: APP.id,
+        NOT: { unlistedMarkets: { has: 'cn' } },
+        ...notCapturedSince('cn'),
+      },
       data: { unlistedMarkets: { push: 'cn' } },
     });
   });
@@ -301,10 +438,9 @@ describe('ListingCaptureService delisted apps', () => {
 
     await service.refreshListing(APP.id, 'cn');
 
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
-    expect(tx.$executeRaw.mock.calls[0]).toEqual(
-      expect.arrayContaining(['cn', APP.id]),
-    );
+    const writes = marketWrites(tx);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual(expect.arrayContaining(['cn', APP.id]));
   });
 
   it('touches no market on a home capture', async () => {
@@ -312,7 +448,7 @@ describe('ListingCaptureService delisted apps', () => {
 
     await service.refreshListing(APP.id);
 
-    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(marketWrites(tx)).toEqual([]);
   });
 });
 
@@ -340,13 +476,7 @@ describe('ListingCaptureService refresh answer', () => {
 
     await expect(service.refresh(APP.id)).resolves.toEqual({
       snapshotId: SNAPSHOT.id,
-      changes: [
-        {
-          field: 'screenshotImages',
-          before: '3 screenshots',
-          after: '3 screenshots, reordered',
-        },
-      ],
+      changes: [REORDERED],
       country: 'us',
       currency: null,
     });
@@ -400,7 +530,7 @@ describe('ListingCaptureService localized listings', () => {
   it('captures the localizations before the keyword sync reads them', async () => {
     const order: string[] = [];
     const { service, capture } = build({
-      syncFromSnapshot: jest.fn(() => {
+      syncFromLaterSnapshot: jest.fn(() => {
         order.push('sync');
         return Promise.resolve();
       }),
@@ -449,6 +579,238 @@ describe('ListingCaptureService localized listings', () => {
     await service.refreshListing(APP.id, 'pl');
 
     expect(order).toEqual(['record', 'localizations']);
+  });
+});
+
+describe('ListingCaptureService extract changes', () => {
+  const extractOf = (eventIds: string[]): Record<string, unknown> => ({
+    pageExtract: {
+      previewVideoUrls: null,
+      appEvents: eventIds.map((appEventId) => ({
+        appEventId,
+        title: `Event ${appEventId}`,
+        kind: 'APP_STORE_EVENT',
+        badge: 'AVAILABLE',
+        startsAt: '2026-11-20T00:00:00.000Z',
+        endsAt: '2026-11-27T00:00:00.000Z',
+      })),
+      featuredStories: [],
+      editorsChoice: null,
+      accessibilityStatement: null,
+    },
+  });
+
+  const addedEvent = (appEventId: string) => ({
+    field: 'inAppEvents',
+    before: null,
+    after: null,
+    detail: {
+      kind: 'events',
+      added: [
+        {
+          appEventId,
+          title: `Event ${appEventId}`,
+          kind: 'APP_STORE_EVENT',
+          badge: 'AVAILABLE',
+          startsAt: '2026-11-20T00:00:00.000Z',
+          endsAt: '2026-11-27T00:00:00.000Z',
+        },
+      ],
+      removed: [],
+    },
+  });
+
+  it('records the extract changes of a home capture', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, tx } = build({
+      previous: { ...SNAPSHOT, raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+      recordExtractChanges,
+    });
+
+    await service.refresh(APP.id);
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: APP.country },
+      [addedEvent('e2')],
+    );
+  });
+
+  it('records the extract changes of a market capture in that market', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, tx } = build({
+      previous: { ...SNAPSHOT, raw: extractOf([]) },
+      raw: extractOf(['e1']),
+      recordExtractChanges,
+    });
+
+    await service.refreshListing(APP.id, 'de');
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: 'de' },
+      [addedEvent('e1')],
+    );
+  });
+
+  it('records nothing when neither raw carries a readable extract', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, tx } = build({
+      previous: SNAPSHOT,
+      raw: {},
+      recordExtractChanges,
+    });
+
+    await service.refresh(APP.id);
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: APP.country },
+      [],
+    );
+  });
+
+  it('records nothing when no earlier snapshot read an extract', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, tx } = build({
+      previous: { ...SNAPSHOT, raw: {} },
+      raw: extractOf(['e1']),
+      recordExtractChanges,
+    });
+
+    await service.refresh(APP.id);
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: APP.country },
+      [],
+    );
+  });
+
+  it('records the extract changes inside the snapshot transaction', async () => {
+    const recordExtractChanges = jest
+      .fn()
+      .mockRejectedValue(new Error('extract write failed'));
+    const { service, tx } = build({
+      previous: { ...SNAPSHOT, raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+      recordExtractChanges,
+    });
+
+    await expect(service.refresh(APP.id)).rejects.toThrow(
+      'extract write failed',
+    );
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: APP.country },
+      [addedEvent('e2')],
+    );
+    expect(tx.appSnapshot.create.mock.invocationCallOrder[0]).toBeLessThan(
+      recordExtractChanges.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('diffs across a failed read against the newest earlier extract', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, txFindFirst } = build({
+      previous: { ...SNAPSHOT, raw: {} },
+      baseline: { ...SNAPSHOT, id: 'snap_1', raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+      recordExtractChanges,
+    });
+
+    await service.refresh(APP.id);
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      expect.anything(),
+      APP.id,
+      { home: APP.country, market: APP.country },
+      [addedEvent('e2')],
+    );
+    expect(txFindFirst).toHaveBeenCalledWith({
+      where: {
+        appId: APP.id,
+        country: null,
+        localization: null,
+        capturedAt: { lt: SNAPSHOT.capturedAt },
+        raw: { path: ['pageExtract'], not: Prisma.AnyNull },
+      },
+      orderBy: { capturedAt: 'desc' },
+    });
+  });
+
+  it('never diffs the fallback against a snapshot the current one follows', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, txFindFirst } = build({
+      previous: { ...SNAPSHOT, raw: {} },
+      baseline: { ...SNAPSHOT, id: 'snap_1', raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+      recordExtractChanges,
+    });
+
+    await service.refresh(APP.id);
+
+    const [call] = txFindFirst.mock.calls[0] as [
+      { where: { capturedAt: { lt: Date } } },
+    ];
+    expect(call.where.capturedAt).toEqual({ lt: SNAPSHOT.capturedAt });
+  });
+
+  it('diffs a market capture against the newest earlier market extract', async () => {
+    const recordExtractChanges = jest.fn().mockResolvedValue(undefined);
+    const { service, tx } = build({
+      previous: { ...SNAPSHOT, raw: {} },
+      baseline: { ...SNAPSHOT, id: 'snap_1', raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+      recordExtractChanges,
+    });
+
+    await service.refreshListing(APP.id, 'de');
+
+    expect(recordExtractChanges).toHaveBeenCalledWith(
+      tx,
+      APP.id,
+      { home: APP.country, market: 'de' },
+      [addedEvent('e2')],
+    );
+  });
+
+  it('records the extract changes with the snapshot before the metadata changes', async () => {
+    const order: string[] = [];
+    const { service } = build({
+      recordRefresh: jest.fn(() => {
+        order.push('metadata');
+        return Promise.resolve([]);
+      }),
+      recordExtractChanges: jest.fn(() => {
+        order.push('extract');
+        return Promise.resolve(undefined);
+      }),
+      previous: { ...SNAPSHOT, raw: extractOf([]) },
+      raw: extractOf(['e1']),
+    });
+
+    await service.refresh(APP.id);
+
+    expect(order).toEqual(['extract', 'metadata']);
+  });
+
+  it('answers with the extract change the refresh recorded', async () => {
+    const { service } = build({
+      previous: { ...SNAPSHOT, raw: extractOf(['e1']) },
+      raw: extractOf(['e1', 'e2']),
+    });
+
+    await expect(service.refresh(APP.id)).resolves.toMatchObject({
+      changes: [{ field: 'inAppEvents', before: null, after: null }],
+    });
   });
 });
 
@@ -551,7 +913,12 @@ describe('ListingCaptureService localization detection', () => {
 describe('ListingCaptureService market default localization', () => {
   it('records the default localization of a market after the localized captures', async () => {
     const order: string[] = [];
-    const read = { changes: [], listings: [SNAPSHOT], complete: true };
+    const read = {
+      changes: [],
+      listings: [SNAPSHOT],
+      failed: [],
+      complete: true,
+    };
     const { service, capture, recordDefault } = build({
       recordDefault: jest.fn(() => {
         order.push('default');
@@ -580,5 +947,275 @@ describe('ListingCaptureService market default localization', () => {
     await service.refreshListing(APP.id, 'de');
 
     expect(recordDefault).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ListingCaptureService home default localization', () => {
+  it('records the default localization after the localized capture', async () => {
+    const order: string[] = [];
+    const read = {
+      changes: [],
+      listings: [],
+      probes: [{ localization: 'pl', echoed: true }],
+      failed: [],
+      complete: true,
+    };
+    const { service, capture, recordDefault, recordHomeDefault } = build({
+      recordDefault: jest.fn(() => {
+        order.push('market');
+        return Promise.resolve();
+      }),
+      recordHomeDefault: jest.fn(() => {
+        order.push('home');
+        return Promise.resolve();
+      }),
+    });
+    capture.mockResolvedValue(read);
+
+    await service.refreshListing(APP.id);
+
+    expect(order).toEqual(['market', 'home']);
+    expect(recordDefault).toHaveBeenCalledTimes(1);
+    expect(recordHomeDefault).toHaveBeenCalledTimes(1);
+    expect(recordHomeDefault).toHaveBeenCalledWith(
+      expect.objectContaining({ id: APP.id }),
+      APP.country,
+      { ...SNAPSHOT, subtitleUnavailable: false },
+      read,
+    );
+  });
+});
+
+describe('ListingCaptureService rating drop alerts', () => {
+  it('judges the rating of a home capture once, before the changes', async () => {
+    const recordRefresh = jest.fn().mockResolvedValue([]);
+    const { service, recordRatingDrop, tx } = build({ recordRefresh });
+
+    await service.refreshListing(APP.id);
+
+    expect(recordRatingDrop).toHaveBeenCalledTimes(1);
+    expect(recordRatingDrop).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ id: APP.id }),
+      SNAPSHOT.capturedAt,
+    );
+    expect(recordRatingDrop.mock.invocationCallOrder[0]).toBeLessThan(
+      recordRefresh.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('judges the rating inside the snapshot transaction, before it resolves', async () => {
+    const { service, recordRatingDrop, withTransaction, tx } = build({});
+    let settled = false;
+    withTransaction.mockImplementation(
+      async (work: (client: typeof tx) => unknown) => {
+        const created = await work(tx);
+        settled = true;
+        return created;
+      },
+    );
+    recordRatingDrop.mockImplementation(() => {
+      expect(settled).toBe(false);
+      return Promise.resolve();
+    });
+
+    await service.refreshListing(APP.id);
+
+    expect(recordRatingDrop).toHaveBeenCalledTimes(1);
+  });
+
+  it('judges no market capture and no competitor', async () => {
+    const market = build({});
+    await market.service.refreshListing(APP.id, 'de');
+    expect(market.recordRatingDrop).not.toHaveBeenCalled();
+
+    const rival = build({ app: { ...APP, isCompetitor: true } });
+    await rival.service.refreshListing(APP.id);
+    expect(rival.recordRatingDrop).not.toHaveBeenCalled();
+  });
+
+  it('judges nothing when the capture fails', async () => {
+    const { service, recordRatingDrop } = build({
+      getApp: jest.fn().mockRejectedValue(new Error('timeout')),
+    });
+
+    await expect(service.refreshListing(APP.id)).rejects.toThrow('timeout');
+    expect(recordRatingDrop).not.toHaveBeenCalled();
+  });
+});
+
+describe('ListingCaptureService listing loss alerts', () => {
+  const missing = () =>
+    jest
+      .fn()
+      .mockRejectedValue(
+        new StoreAppNotFoundError(Store.APP_STORE, APP.storeAppId),
+      );
+
+  it.each([
+    [undefined, 'us'],
+    ['de', 'de'],
+  ])(
+    'alerts once when the market %p just lost the listing',
+    async (country, market) => {
+      const { service, recordLoss, tx } = build({ getApp: missing() });
+
+      await expect(service.refreshListing(APP.id, country)).resolves.toBeNull();
+
+      expect(recordLoss).toHaveBeenCalledTimes(1);
+      expect(recordLoss).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ id: APP.id }),
+        market,
+        expect.any(Date),
+      );
+    },
+  );
+
+  it('dates the alert with the moment it records the loss', async () => {
+    const { service, recordLoss, updateMany, tx } = build({
+      getApp: missing(),
+    });
+
+    await service.refreshListing(APP.id);
+
+    const [{ data }] = updateMany.mock.calls[0] as [
+      { data: { delistedAt: Date } },
+    ];
+    expect(recordLoss).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ id: APP.id }),
+      'us',
+      data.delistedAt,
+    );
+  });
+
+  it('alerts nothing when the loss was already recorded', async () => {
+    const { service, recordLoss, updateMany } = build({ getApp: missing() });
+    updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.refreshListing(APP.id)).resolves.toBeNull();
+    await expect(service.refreshListing(APP.id, 'de')).resolves.toBeNull();
+
+    expect(recordLoss).not.toHaveBeenCalled();
+  });
+
+  it('still answers the store error when the loss was already recorded', async () => {
+    const { service, recordLoss, updateMany } = build({ getApp: missing() });
+    updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.refresh(APP.id)).rejects.toThrow(
+      StoreAppNotFoundError,
+    );
+    expect(recordLoss).not.toHaveBeenCalled();
+  });
+
+  it('still answers the store error on an on demand refresh', async () => {
+    const { service, recordLoss } = build({ getApp: missing() });
+
+    await expect(service.refresh(APP.id)).rejects.toThrow(
+      StoreAppNotFoundError,
+    );
+    expect(recordLoss).toHaveBeenCalledTimes(1);
+  });
+
+  it('alerts nothing for a capture that succeeds', async () => {
+    const { service, recordLoss } = build({});
+
+    await service.refreshListing(APP.id);
+
+    expect(recordLoss).not.toHaveBeenCalled();
+  });
+});
+
+describe('ListingCaptureService rating drop timing', () => {
+  it('judges the rating with the captured title before the changes are recorded', async () => {
+    const recordRefresh = jest
+      .fn()
+      .mockRejectedValue(new Error('changes down'));
+    const { service, recordRatingDrop } = build({ recordRefresh });
+
+    await expect(service.refreshListing(APP.id)).rejects.toThrow(
+      'changes down',
+    );
+
+    expect(recordRatingDrop).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        id: APP.id,
+        name: 'Fixture',
+        country: APP.country,
+        store: APP.store,
+        iconUrl: APP.iconUrl,
+      },
+      SNAPSHOT.capturedAt,
+    );
+  });
+});
+
+describe('ListingCaptureService listing order', () => {
+  const missing = () =>
+    jest
+      .fn()
+      .mockRejectedValue(
+        new StoreAppNotFoundError(Store.APP_STORE, APP.storeAppId),
+      );
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('takes the listing lock before the snapshot is written', async () => {
+    const { service, tx } = build({});
+
+    await service.refreshListing(APP.id, 'cn');
+
+    const [lock] = lockCalls(tx);
+    expect(lock.call).toContain(`${APP.id}~cn`);
+    expect(tx.$executeRaw.mock.invocationCallOrder[lock.index]).toBeLessThan(
+      tx.appSnapshot.create.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('takes the listing lock before a loss is written', async () => {
+    const { service, tx, updateMany } = build({ getApp: missing() });
+
+    await service.refreshListing(APP.id);
+
+    const [lock] = lockCalls(tx);
+    expect(lock.call).toContain(`${APP.id}~us`);
+    expect(tx.$executeRaw.mock.invocationCallOrder[lock.index]).toBeLessThan(
+      updateMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('compares the loss against the time the read started', async () => {
+    const started = new Date('2026-11-06T10:00:00.000Z');
+    const answered = new Date('2026-11-06T10:00:07.000Z');
+    jest.useFakeTimers({ now: started });
+    const getApp = jest.fn(() => {
+      jest.setSystemTime(answered);
+      return Promise.reject(
+        new StoreAppNotFoundError(Store.APP_STORE, APP.storeAppId),
+      );
+    });
+    const { service, updateMany } = build({ getApp });
+
+    await service.refreshListing(APP.id);
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: APP.id,
+        delistedAt: null,
+        snapshots: {
+          none: {
+            country: null,
+            localization: null,
+            capturedAt: { gte: started },
+          },
+        },
+      },
+      data: { delistedAt: answered },
+    });
   });
 });

@@ -1,24 +1,37 @@
 import { contrastRatio } from "@/lib/contrast";
 
 export const NEUTRAL_RAMP = [
-  "--neutral-50",
-  "--neutral-100",
-  "--neutral-200",
-  "--neutral-300",
-  "--neutral-400",
-  "--neutral-500",
-  "--neutral-600",
-  "--neutral-700",
-  "--neutral-800",
-  "--neutral-850",
-  "--neutral-900",
-  "--neutral-950",
   "--neutral-white",
+  "--neutral-page",
+  "--neutral-surface-2",
+  "--neutral-line-2",
+  "--neutral-line",
+  "--neutral-previous",
+  "--neutral-ink-3",
+  "--neutral-ink-2",
+  "--neutral-ink",
+  "--neutral-dark-page",
+  "--neutral-dark-surface",
+  "--neutral-dark-surface-2",
+  "--neutral-dark-line-2",
+  "--neutral-dark-line",
+  "--neutral-dark-previous",
+  "--neutral-dark-ink-3",
+  "--neutral-dark-ink-2",
+  "--neutral-dark-ink",
 ];
 
-export const BRAND_RAMP = ["--brand-500", "--brand-600", "--brand-700"];
+export const BRAND_RAMP = [
+  "--brand-500",
+  "--brand-600",
+  "--brand-700",
+  "--brand-ink",
+  "--brand-series",
+  "--brand-tint",
+  "--brand-dark-tint",
+];
 
-export const BLUE_RAMP = ["--blue-400", "--blue-700"];
+export const BLUE_RAMP = ["--blue-400", "--blue-600", "--blue-700"];
 
 export const SEMANTIC_SURFACES = [
   "--background",
@@ -30,14 +43,20 @@ export const SEMANTIC_SURFACES = [
   "--primary",
   "--primary-foreground",
   "--primary-hover",
+  "--primary-subtle",
+  "--brand-text",
+  "--brand-mark",
+  "--brand-subtle",
   "--secondary",
   "--secondary-foreground",
   "--muted",
   "--muted-foreground",
+  "--faint-foreground",
   "--accent",
   "--accent-foreground",
   "--destructive",
   "--border",
+  "--border-subtle",
   "--input",
   "--ring",
 ];
@@ -52,6 +71,7 @@ export const RESERVED_SIGNALS = [
   "--warning",
   "--warning-subtle",
   "--info",
+  "--info-subtle",
   "--priority-critical",
   "--priority-high",
   "--priority-medium",
@@ -88,6 +108,8 @@ export const CHART_SERIES = [
   "--chart-8",
 ];
 
+export const CHART_GUIDES = ["--chart-previous", "--chart-tint"];
+
 export const SIDEBAR_TOKENS = [
   "--sidebar",
   "--sidebar-foreground",
@@ -118,7 +140,6 @@ const STATUS_TEXT = [
   "--success",
   "--warning",
   "--destructive",
-  "--info",
   "--signal-up",
   "--signal-down",
   "--priority-critical",
@@ -136,7 +157,6 @@ const TINTED_TEXT = [
   { token: "--destructive", tint: 5 },
   { token: "--destructive", tint: 10 },
   { token: "--destructive", tint: 12 },
-  { token: "--info", tint: 10 },
   { token: "--priority-critical", tint: 10 },
   { token: "--priority-high", tint: 10 },
   { token: "--priority-medium", tint: 10 },
@@ -149,6 +169,24 @@ const textOn = (foreground: string, background: string): TextPair => ({
   background,
   floor: 4.5,
 });
+
+const markOn = (foreground: string, background: string): TextPair => ({
+  ...textOn(foreground, background),
+  floor: 3,
+});
+
+const BRAND_TEXT_SURFACES = [
+  "--background",
+  "--card",
+  "--muted",
+  "--popover",
+  "--sidebar",
+  "--brand-subtle",
+];
+
+const ON_BRAND_SUBTLE = ["--foreground", "--muted-foreground"];
+
+const BRAND_MARK_SURFACES = ["--background", "--card", "--muted", "--sidebar"];
 
 export const TEXT_PAIRS: TextPair[] = [
   {
@@ -181,6 +219,16 @@ export const TEXT_PAIRS: TextPair[] = [
     background: "--muted",
     floor: 4.5,
   },
+  ...["--background", "--card", "--muted", "--popover"].map((background) =>
+    textOn("--faint-foreground", background),
+  ),
+  textOn("--foreground", "--chart-tint"),
+  textOn("--muted-foreground", "--chart-tint"),
+  textOn("--signal-up", "--chart-tint"),
+  textOn("--signal-down", "--chart-tint"),
+  textOn("--foreground", "--secondary"),
+  textOn("--foreground", "--accent"),
+  textOn("--muted-foreground", "--accent"),
   {
     label: "primary-foreground on primary",
     foreground: "--primary-foreground",
@@ -236,6 +284,22 @@ export const TEXT_PAIRS: TextPair[] = [
   ...GAP_ROW_TEXT.map((token) => textOn(token, "--warning-subtle")),
   ...GRADE_TEXT.map((token) => textOn("--foreground", `${token}-subtle`)),
   textOn("--muted-foreground", "--success-subtle"),
+  ...["--foreground", "--muted-foreground"].map((token) =>
+    textOn(token, "--primary-subtle"),
+  ),
+  ...["--foreground", "--muted-foreground"].map((token) =>
+    textOn(token, "--info-subtle"),
+  ),
+  ...BRAND_TEXT_SURFACES.map((background) =>
+    textOn("--brand-text", background),
+  ),
+  ...ON_BRAND_SUBTLE.map((token) => textOn(token, "--brand-subtle")),
+  ...BRAND_MARK_SURFACES.map((background) =>
+    markOn("--brand-mark", background),
+  ),
+  ...["--background", "--card"].map((background) =>
+    markOn("--info", background),
+  ),
   ...TINTED_TEXT.flatMap(({ token, tint }) =>
     ["--card", "--background", "--popover"].map((background) => ({
       ...textOn(token, background),
@@ -243,12 +307,6 @@ export const TEXT_PAIRS: TextPair[] = [
       tint,
     })),
   ),
-  {
-    label: "info on background",
-    foreground: "--info",
-    background: "--background",
-    floor: 4.5,
-  },
   {
     label: "score-low on card",
     foreground: "--score-low",

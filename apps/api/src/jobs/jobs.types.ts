@@ -57,14 +57,19 @@ export const JOBS = {
   AUDIT_SNAPSHOT: 'audit-snapshot',
   REFRESH_APP: 'refresh-app',
   RESOLVE_SUBTITLE: 'resolve-subtitle',
+  CAPTURE_LOCALIZATIONS: 'capture-localizations',
   CHECK_KEYWORD: 'check-keyword',
   CHECK_CATEGORY: 'check-category',
   SCORE_KEYWORD: 'score-keyword',
+  INSPECT_KEYWORD: 'inspect-keyword',
   SPIDER_PROBE: 'spider-probe',
+  DISCOVER_KEYWORD: 'discover-keyword',
+  KEYWORD_DISCOVERY: 'keyword-discovery',
   DETECT_LOCALIZATION: 'detect-localization',
   SYNC_REVIEWS: 'sync-reviews',
   DELIVER_ALERT: 'deliver-alert',
   DELIVER_EMAIL: 'deliver-email',
+  RELAY_ALERTS: 'relay-alerts',
   DAILY_COMPLETE: 'daily-pipeline-complete',
   ACTIONS: 'generate-actions',
   AUDIT_CREATIVE: 'audit-creative',
@@ -120,6 +125,11 @@ export interface ResolveSubtitlePayload extends WorkspaceJobPayload {
   snapshotId: string;
 }
 
+export interface CaptureLocalizationsPayload extends WorkspaceJobPayload {
+  appId: string;
+  country: string;
+}
+
 export interface DeliverAlertPayload extends WorkspaceJobPayload {
   webhookId: string;
   payload: AlertPayload;
@@ -132,6 +142,14 @@ export interface DeliverEmailPayload extends WorkspaceJobPayload {
 
 export interface CheckKeywordPayload extends WorkspaceJobPayload {
   keywordId: string;
+}
+
+export interface InspectKeywordPayload extends WorkspaceJobPayload {
+  inspectionId: string;
+}
+
+export function inspectKeywordJobId(inspectionId: string): string {
+  return `inspect~${inspectionId}`;
 }
 
 export interface CheckCategoryPayload extends WorkspaceJobPayload {
@@ -210,6 +228,19 @@ export function isoWeekKey(date = new Date()): string {
   return `${day.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
+export interface DiscoverKeywordPayload extends WorkspaceJobPayload {
+  appId: string;
+  keywordId: string;
+}
+
+export function discoverKeywordJobId(
+  appId: string,
+  keywordId: string,
+  week: string,
+): string {
+  return ['discover', appId, keywordId, week].join('~');
+}
+
 export function scoreJobId(keywordId: string, bucket: string): string {
   return `score~${keywordId}~${bucket}`;
 }
@@ -243,6 +274,13 @@ export function reviewsBackfillJobId(appId: string): string {
 
 export function resolveSubtitleJobId(appId: string): string {
   return `subtitle~${appId}`;
+}
+
+export function captureLocalizationsJobId(
+  appId: string,
+  country: string,
+): string {
+  return `localizations~${appId}~${country}`;
 }
 
 export function categoryJobId(

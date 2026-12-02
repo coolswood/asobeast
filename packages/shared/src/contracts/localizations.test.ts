@@ -25,6 +25,12 @@ describe('the app localization vocabulary', () => {
 });
 
 describe('the app localization contract', () => {
+  it('answers an optional pending flag on the localization list', () => {
+    expectTypeOf<AppLocalizationsResult['pending']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+  });
+
   it('types a localization item with the closed vocabularies', () => {
     expectTypeOf<
       AppLocalizationItem['localization']
@@ -67,6 +73,9 @@ describe('the app localization contract', () => {
     const result: AppLocalizationsResult = {
       home: 'us',
       markets: ['us', 'mx'],
+      storeManaged: false,
+      storeSync: null,
+      storeImport: 'unavailable',
       localizations: [],
     };
 

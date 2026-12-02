@@ -1,4 +1,4 @@
-import { Store, UnknownStorefrontError } from '@asobeast/shared';
+import { RANK_DEPTH, Store, UnknownStorefrontError } from '@asobeast/shared';
 import { ProxyEgress } from '../store-providers/egress/proxy-egress.service';
 import { StoreProviderRegistry } from '../store-providers/store-provider.registry';
 import { SearchItem, StoreProvider } from '../store-providers/types';
@@ -13,15 +13,17 @@ const ITEMS: SearchItem[] = [
   { storeAppId: '3', title: 'Three' },
 ];
 
+const through = jest.fn(
+  (_store: Store, _country: string, work: () => Promise<unknown>) => work(),
+);
+
 function serviceWith(search: jest.Mock) {
   const registry = {
     get: () => ({ search }) as unknown as StoreProvider,
   } as unknown as StoreProviderRegistry;
-  const egress = {
-    through: (_store: Store, _country: string, work: () => Promise<unknown>) =>
-      work(),
-  } as unknown as ProxyEgress;
-  return new StoreSearchService(registry, egress);
+  return new StoreSearchService(registry, {
+    through,
+  } as unknown as ProxyEgress);
 }
 
 const QUERY = {
@@ -80,8 +82,31 @@ describe('StoreSearchService', () => {
     const results = await serviceWith(search).search(QUERY, spend);
 
     expect(order).toEqual(['spend', 'search']);
-    expect(search).toHaveBeenCalledWith('focus', 'us', 2);
+    expect(search).toHaveBeenCalledWith('focus', 'us', RANK_DEPTH, {
+      fromEdgeCache: true,
+    });
     expect(results.map((result) => result.storeAppId)).toEqual(['1', '2']);
+  });
+
+  it('asks google play for exactly the limit', async () => {
+    const search = jest.fn().mockResolvedValue(ITEMS);
+
+    await serviceWith(search).search({ ...QUERY, store: 'GOOGLE_PLAY' });
+
+    expect(search).toHaveBeenCalledWith('focus', 'us', 2, {
+      fromEdgeCache: true,
+    });
+  });
+
+  it('takes any free endpoint rather than wait for one in the storefront', async () => {
+    await serviceWith(jest.fn().mockResolvedValue(ITEMS)).search(QUERY);
+
+    expect(through).toHaveBeenCalledWith(
+      'APP_STORE',
+      'us',
+      expect.any(Function),
+      { waitForLocal: false },
+    );
   });
 
   it('refuses an unknown storefront before it spends', async () => {

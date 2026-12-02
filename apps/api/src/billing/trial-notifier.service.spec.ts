@@ -7,20 +7,36 @@ import { TrialNotifier } from './trial-notifier.service';
 
 const START = new Date('2026-08-01T00:00:00.000Z');
 const ENDS = new Date('2026-08-08T00:00:00.000Z');
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 interface Row {
   id: string;
+  plan: string;
   trialStartedAt: Date | null;
   trialEndsAt: Date | null;
   trialNoticeDay: number | null;
+  billingInterval: string | null;
+  cancelAtPeriodEnd: boolean;
+  subscriptionId: string | null;
+  subscriptionStatus: string | null;
+  firstPaidAt: Date | null;
+  planExpiresAt: Date | null;
+  dunningNotifiedAt: Date | null;
 }
 
 describe('TrialNotifier', () => {
-  const build = (billing: boolean, rows: Row[]) => {
+  const build = (
+    billing: boolean,
+    rows: Row[],
+    refused: { id: string }[] = [],
+  ) => {
     const notify = jest.fn().mockResolvedValue('delivered');
     const update = jest.fn().mockResolvedValue({});
-    const findMany = jest.fn().mockResolvedValue(rows);
+    const findMany = jest.fn(
+      (args: { where: { trialStartedAt?: unknown } }): Promise<unknown[]> =>
+        Promise.resolve(args.where.trialStartedAt ? rows : refused),
+    );
 
     const notifier = new TrialNotifier(
       { workspace: { findMany, update } } as unknown as PrismaService,
@@ -33,7 +49,9 @@ describe('TrialNotifier', () => {
       {
         notify,
       } as unknown as AccountNotifier,
-      { get: () => billing } as unknown as ConfigService<Env, true>,
+      {
+        get: (key: string) => (key === 'BILLING_ENABLED' ? billing : 7),
+      } as unknown as ConfigService<Env, true>,
     );
 
     return { notifier, notify, update, findMany };
@@ -41,11 +59,38 @@ describe('TrialNotifier', () => {
 
   const row = (over: Partial<Row> = {}): Row => ({
     id: 'ws_1',
+    plan: 'trial',
     trialStartedAt: START,
     trialEndsAt: ENDS,
     trialNoticeDay: null,
+    billingInterval: null,
+    cancelAtPeriodEnd: false,
+    subscriptionId: null,
+    subscriptionStatus: null,
+    firstPaidAt: null,
+    planExpiresAt: null,
+    dunningNotifiedAt: null,
     ...over,
   });
+
+  const cardTrial = (over: Partial<Row> = {}): Row =>
+    row({
+      plan: 'indie',
+      billingInterval: 'month',
+      subscriptionId: 'sub_1',
+      subscriptionStatus: 'trialing',
+      planExpiresAt: ENDS,
+      ...over,
+    });
+
+  const mailOf = (notify: jest.Mock) =>
+    notify.mock.calls[0] as [
+      string,
+      string,
+      { body: string[]; action?: { label: string } },
+    ];
+
+  const at = (days: number) => new Date(START.getTime() + days * DAY_MS);
 
   it('says nothing on a self hosted instance', async () => {
     const { notifier, findMany } = build(false, [row()]);
@@ -125,15 +170,209 @@ describe('TrialNotifier', () => {
     expect(mail.body.join(' ')).toContain('nothing has been deleted');
   });
 
-  it('asks only for trialing workspaces that never subscribed', async () => {
+  it('asks for legacy trials and card trials, never a plain purchase', async () => {
     const { notifier, findMany } = build(true, []);
 
     await notifier.sweep(START);
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { trialStartedAt: { not: null }, subscriptionId: null },
+        where: {
+          trialStartedAt: { not: null },
+          OR: [{ trialNoticeDay: null }, { trialNoticeDay: { lt: 8 } }],
+          AND: [
+            {
+              OR: [{ subscriptionId: null }, { trialClaimedAt: { not: null } }],
+            },
+          ],
+        },
       }) as Record<string, unknown>,
     );
+  });
+
+  it('notifies a card trial with its plan, its length and its price', async () => {
+    const { notifier, notify } = build(true, [cardTrial()]);
+
+    await notifier.sweep(START);
+
+    const [, event, mail] = mailOf(notify);
+    expect(event).toBe('trial.day0');
+    expect(mail.body[0]).toBe(
+      'Your 7 day trial of Indie runs until 2026-08-08.',
+    );
+    expect(mail.body.join(' ')).toContain(
+      'your card is charged $10 per month plus any VAT or sales tax, renewing monthly until you cancel',
+    );
+  });
+
+  it('notifies a legacy trial with the copy it started with', async () => {
+    const { notifier, notify } = build(true, [row()]);
+
+    await notifier.sweep(START);
+
+    expect(mailOf(notify)[2].body[0]).toBe(
+      'Your trial runs until 2026-08-08, with the full Indie limits.',
+    );
+  });
+
+  it('tells a cancelled card trial that nothing is charged', async () => {
+    const { notifier, notify } = build(true, [
+      cardTrial({ cancelAtPeriodEnd: true, trialNoticeDay: 3 }),
+    ]);
+
+    await notifier.sweep(new Date(ENDS.getTime() - 74 * HOUR_MS));
+
+    expect(mailOf(notify)[2].body.join(' ')).toContain('nothing is charged');
+  });
+
+  it('sends the charge reminder 74 hours ahead and states the time left', async () => {
+    const { notifier, notify, update } = build(true, [
+      cardTrial({ trialNoticeDay: 3 }),
+    ]);
+
+    await notifier.sweep(new Date(ENDS.getTime() - 74 * HOUR_MS));
+
+    const [, event, mail] = notify.mock.calls[0] as [
+      string,
+      string,
+      { subject: string; body: string[] },
+    ];
+    expect(event).toBe('trial.day5');
+    expect(mail.subject).toBe('3 days left on your asobeast trial');
+    expect(mail.body[0]).toContain('plus any VAT or sales tax');
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'ws_1' },
+      data: { trialNoticeDay: 5 },
+    });
+  });
+
+  it('waits for stripe to report the end of a trial that is still trialing', async () => {
+    const { notifier, notify, update } = build(true, [
+      cardTrial({ trialNoticeDay: 5 }),
+    ]);
+
+    await expect(notifier.sweep(at(7))).resolves.toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('emails a refused trial once and retries a failed send', async () => {
+    const { notifier, notify, update, findMany } = build(
+      true,
+      [],
+      [{ id: 'ws_refused' }],
+    );
+
+    await expect(notifier.sweep(START)).resolves.toBe(1);
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        trialRefusedSubscriptionId: { not: null },
+        trialNoticeDay: null,
+        subscriptionId: null,
+      },
+      select: { id: true },
+    });
+    expect(notify).toHaveBeenCalledWith(
+      'ws_refused',
+      'trial.refused',
+      expect.objectContaining({
+        subject: 'Your asobeast free trial could not start',
+      }) as Record<string, unknown>,
+    );
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'ws_refused' },
+      data: { trialNoticeDay: 8 },
+    });
+
+    update.mockClear();
+    notify.mockResolvedValue('failed');
+    await expect(notifier.sweep(START)).resolves.toBe(0);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('skips day 8 for a workspace that is still entitled and records it', async () => {
+    const { notifier, notify, update } = build(true, [
+      cardTrial({
+        subscriptionStatus: 'active',
+        planExpiresAt: at(40),
+        trialNoticeDay: 5,
+      }),
+    ]);
+
+    await expect(notifier.sweep(at(8))).resolves.toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'ws_1' },
+      data: { trialNoticeDay: 8 },
+    });
+  });
+
+  it('closes the notices of a trial that bought or converted early', async () => {
+    const { notifier, notify, update } = build(true, [
+      cardTrial({
+        subscriptionStatus: 'active',
+        planExpiresAt: at(40),
+        trialNoticeDay: 0,
+      }),
+    ]);
+
+    await notifier.sweep(at(3));
+
+    expect(notify).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'ws_1' },
+      data: { trialNoticeDay: 8 },
+    });
+  });
+
+  it('sends day 8 to a cancelled trial with a plan to choose', async () => {
+    const { notifier, notify } = build(true, [
+      cardTrial({
+        plan: 'free',
+        subscriptionStatus: 'canceled',
+        trialNoticeDay: 5,
+      }),
+    ]);
+
+    await notifier.sweep(at(8));
+
+    const [, event, mail] = mailOf(notify);
+    expect(event).toBe('trial.day8');
+    expect(mail.action?.label).toBe('Choose a plan');
+  });
+
+  it('sends the card variant of day 8 once the first charge was declined', async () => {
+    const { notifier, notify } = build(true, [
+      cardTrial({
+        plan: 'free',
+        subscriptionStatus: 'past_due',
+        trialNoticeDay: 5,
+      }),
+    ]);
+
+    await notifier.sweep(new Date(at(7).getTime() + 60 * 60 * 1000));
+
+    const [, event, mail] = mailOf(notify);
+    expect(event).toBe('trial.day8');
+    expect(mail.action?.label).toBe('Update your card');
+  });
+
+  it('records day 8 without a second email once the declined charge was mailed', async () => {
+    const { notifier, notify, update } = build(true, [
+      cardTrial({
+        plan: 'free',
+        subscriptionStatus: 'past_due',
+        trialNoticeDay: 5,
+        dunningNotifiedAt: at(7),
+      }),
+    ]);
+
+    await notifier.sweep(new Date(at(7).getTime() + 60 * 60 * 1000));
+
+    expect(notify).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'ws_1' },
+      data: { trialNoticeDay: 8 },
+    });
   });
 });

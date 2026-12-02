@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Dispatcher, ProxyAgent, fetch as undiciFetch } from 'undici';
+import { tunnelPoolFor } from './proxy-tunnel';
 
 export interface ProxyCredentials {
   username: string;
@@ -15,6 +16,7 @@ export type EgressAdmission = () => Promise<void>;
 
 export class EgressMeter {
   private observed = 0;
+  private lastSettledAt: number | null = null;
   private readonly refusals: unknown[] = [];
 
   constructor(
@@ -34,8 +36,16 @@ export class EgressMeter {
     return this.refusals;
   }
 
+  get lastRequestAt(): number | null {
+    return this.lastSettledAt;
+  }
+
   observe(): void {
     this.observed++;
+  }
+
+  settle(): void {
+    this.lastSettledAt = Date.now();
   }
 
   refuse(reason: unknown): void {
@@ -77,6 +87,8 @@ export const egressFetch = async (input: FetchInput, init?: FetchInit) => {
   } catch (error) {
     meter?.refuse(error);
     throw error;
+  } finally {
+    meter?.settle();
   }
 };
 
@@ -100,9 +112,10 @@ export function proxyDispatcher(
   origin: string,
   credentials?: ProxyCredentials,
 ): Dispatcher {
-  if (!credentials) return new ProxyAgent({ uri: origin });
+  const tunnel = { uri: origin, clientFactory: tunnelPoolFor };
+  if (!credentials) return new ProxyAgent(tunnel);
   const basic = Buffer.from(
     `${credentials.username}:${credentials.password}`,
   ).toString('base64');
-  return new ProxyAgent({ uri: origin, token: `Basic ${basic}` });
+  return new ProxyAgent({ ...tunnel, token: `Basic ${basic}` });
 }

@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { Store } from '@prisma/client';
-import type { StoreConnectionState } from '@asobeast/shared';
+import type {
+  AppAuditResult,
+  AppLocalizationsResult,
+  StoreConnectionState,
+  StoreFunnelReport,
+} from '@asobeast/shared';
 import { UnrecoverableError } from 'bullmq';
 import { DEFAULT_WORKSPACE_ID } from '../src/common/tenancy/default-workspace';
 import type { AscRequest } from '../src/store-connect/asc-transport';
@@ -18,6 +23,12 @@ import {
 } from '../src/store-connect/asc-report-sync.service';
 import { importedMonths } from '../src/store-connect/play/play-report-sync.service';
 import { StoreReportSyncService } from '../src/store-connect/store-report-sync.service';
+import { KEY_REFUSED } from '../src/store-connect/asc-http-errors';
+import {
+  FEATURING_ROLE_NEEDED,
+  PROMO_TEXT_ROLE_NEEDED,
+} from '../src/store-connect/asc-featuring-sync.service';
+import { PartialSyncRetryError } from '../src/store-connect/store-sync-summary';
 import { ownerAgent } from './helpers/session';
 import {
   answer,
@@ -32,10 +43,17 @@ import {
 } from './helpers/store-connect-harness';
 import { migrationSql } from './helpers/migration-sql';
 import { asWorkspace } from './helpers/tenancy';
-import { clearRateLimitCounters, obliterateQueues } from './obliterate-queues';
+import {
+  clearRateLimitCounters,
+  obliterateQueues,
+  pauseQueues,
+} from './obliterate-queues';
 
 const STORE_APP_ID = '1476097583';
 const SECOND_STORE_APP_ID = '839333328';
+const SECOND_LISTING = new RegExp(
+  `/analyticsReports/ongoing-${SECOND_STORE_APP_ID}-standard/instances`,
+);
 const OTHER_WORKSPACE = 'ws_store_reports_other';
 const FIXTURE = readFileSync(
   join(
@@ -52,6 +70,37 @@ const FIXTURE = readFileSync(
 const HELD_PAST_DEFAULT_TIMEOUT_MS = 5_500;
 const WAIT_ATTEMPTS = 250;
 const WAIT_INTERVAL_MS = 20;
+
+const LIVE_VERSION_PAGE = {
+  data: [
+    {
+      id: 'v1',
+      type: 'appStoreVersions',
+      attributes: {
+        appStoreState: 'READY_FOR_SALE',
+        versionString: '1.2.0',
+        createdDate: '2026-01-15T10:00:00.000Z',
+      },
+    },
+  ],
+  links: {},
+};
+
+const SUBMITTED_NOMINATION_PAGE = {
+  data: [
+    {
+      id: 'nom-1',
+      type: 'nominations',
+      attributes: {
+        state: 'SUBMITTED',
+        submittedDate: '2026-10-05T09:30:00.000Z',
+        publishStartDate: '2026-11-15T00:00:00.000Z',
+        publishEndDate: '2999-01-01T00:00:00.000Z',
+      },
+    },
+  ],
+  links: {},
+};
 
 const report = (requestId: string) => ({
   data: [
@@ -94,9 +143,9 @@ describe('Store report sync (e2e)', () => {
   let appId: string;
   const gz = gzipSync(FIXTURE);
 
-  const run = () =>
+  const run = (finalAttempt = true) =>
     asWorkspace(harness.app, () =>
-      harness.app.get(StoreReportSyncService).run('APP_STORE'),
+      harness.app.get(StoreReportSyncService).run('APP_STORE', finalAttempt),
     );
 
   const paths = (method: AscRequest['method']) =>
@@ -220,6 +269,24 @@ describe('Store report sync (e2e)', () => {
       .on('GET', /i-\d+\.csv\.gz$/, bytes(gz));
   };
 
+  const createSecondApp = () =>
+    harness.prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: SECOND_STORE_APP_ID,
+        country: 'us',
+        name: 'Drift',
+      },
+    });
+
+  const failSecondListing = () =>
+    harness.asc.on(
+      'GET',
+      SECOND_LISTING,
+      answer({ errors: [{ code: 'UNEXPECTED_ERROR', detail: 'down' }] }, 500),
+    );
+
   const funnelRows = () =>
     harness.prisma.storeFunnelDay.findMany({
       where: { appId },
@@ -228,6 +295,7 @@ describe('Store report sync (e2e)', () => {
 
   beforeAll(async () => {
     harness = await startStoreConnectApp();
+    await pauseQueues(harness.app);
     await harness.prisma.workspace.upsert({
       where: { id: OTHER_WORKSPACE },
       update: {},
@@ -321,6 +389,189 @@ describe('Store report sync (e2e)', () => {
         lastDate: '2026-09-11',
       },
     ]);
+  });
+
+  it('imports the keyword fields of a following app and hands dropped localizations back', async () => {
+    await harness.prisma.keywordFieldSync.create({
+      data: { appId, workspaceId: DEFAULT_WORKSPACE_ID },
+    });
+    await harness.prisma.appLocalization.create({
+      data: {
+        appId,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        localization: 'de',
+        origin: 'manual',
+      },
+    });
+    await harness.prisma.keywordField.create({
+      data: {
+        appId,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        localization: 'de',
+        phrases: ['fokus'],
+      },
+    });
+    harness.asc
+      .on('GET', /\/analyticsReportRequests\?/, () => answer({ data: [] }))
+      .on('GET', /\/appStoreVersions\?/, () =>
+        answer({
+          data: [
+            {
+              type: 'appStoreVersions',
+              id: 'v1',
+              attributes: {
+                versionString: '2.1',
+                createdDate: '2026-10-01T00:00:00.000Z',
+              },
+            },
+          ],
+        }),
+      )
+      .on('GET', /\/appStoreVersionLocalizations\?/, () =>
+        answer({
+          data: [
+            {
+              type: 'appStoreVersionLocalizations',
+              id: 'l1',
+              attributes: { locale: 'en-US', keywords: 'focus,timer' },
+            },
+          ],
+        }),
+      );
+
+    const summary = await run();
+
+    expect(summary).toMatchObject({ fields: 1, fieldsChanged: 2 });
+    const field = await harness.prisma.keywordField.findFirstOrThrow({
+      where: { localization: 'en-US' },
+    });
+    expect(field.phrases).toEqual(['focus', 'timer']);
+    const [sync] = await harness.prisma.keywordFieldSync.findMany();
+    expect(sync).toMatchObject({ version: '2.1', lastError: null });
+    await expect(
+      harness.prisma.keywordField.count({ where: { localization: 'de' } }),
+    ).resolves.toBe(0);
+    await expect(
+      harness.prisma.appLocalization.count({ where: { localization: 'de' } }),
+    ).resolves.toBe(0);
+    const read = await owner.get(`/apps/${appId}/localizations`).expect(200);
+    expect((read.body as AppLocalizationsResult).storeImport).toBe('following');
+    expect((read.body as AppLocalizationsResult).storeManaged).toBe(true);
+  });
+
+  describe('an answer apple sends that cannot be read', () => {
+    const UNREADABLE =
+      'App Store Connect answered with something AsoBeast could not read';
+
+    const localization = (locale: string, keywords: string) => ({
+      type: 'appStoreVersionLocalizations',
+      id: `l-${locale}`,
+      attributes: { locale, keywords },
+    });
+
+    const importFields = async () => {
+      await harness.prisma.keywordFieldSync.create({
+        data: { appId, workspaceId: DEFAULT_WORKSPACE_ID },
+      });
+      harness.asc
+        .on('GET', /\/analyticsReportRequests\?/, () => answer({ data: [] }))
+        .on('GET', /\/appStoreVersions\?/, () =>
+          answer({
+            data: [
+              {
+                type: 'appStoreVersions',
+                id: 'v1',
+                attributes: {
+                  versionString: '2.0.0',
+                  createdDate: '2026-10-01T00:00:00.000Z',
+                },
+              },
+            ],
+          }),
+        )
+        .on('GET', /\/appStoreVersionLocalizations\?/, () =>
+          answer({
+            data: [
+              localization('en-US', 'camera,raw photo'),
+              localization('de-DE', 'kamera'),
+            ],
+          }),
+        );
+      await run();
+      return storedImport();
+    };
+
+    const storedImport = async () => ({
+      fields: await harness.prisma.keywordField.findMany({
+        where: { appId },
+        select: { localization: true, phrases: true },
+        orderBy: { localization: 'asc' },
+      }),
+      localizations: await harness.prisma.appLocalization.findMany({
+        where: { appId },
+        select: { localization: true, origin: true },
+        orderBy: { localization: 'asc' },
+      }),
+      keywords: await harness.prisma.trackedKeyword.findMany({
+        where: { appId },
+        select: { active: true, keyword: { select: { text: true } } },
+        orderBy: { keyword: { text: 'asc' } },
+      }),
+      sync: await harness.prisma.keywordFieldSync.findFirstOrThrow({
+        where: { appId },
+        select: { version: true, syncedAt: true, lastError: true },
+      }),
+    });
+
+    it('keeps the imported fields when the localizations cannot be read', async () => {
+      const before = await importFields();
+      expect(before.fields).toHaveLength(2);
+      expect(before.keywords.map(({ active }) => active)).not.toContain(false);
+
+      harness.asc.on('GET', /\/appStoreVersionLocalizations\?/, answer(null));
+      const summary = await run();
+
+      expect(summary).toMatchObject({ fieldsChanged: 0 });
+      const after = await storedImport();
+      expect(after.fields).toEqual(before.fields);
+      expect(after.localizations).toEqual(before.localizations);
+      expect(after.keywords).toEqual(before.keywords);
+      expect(after.sync).toEqual({ ...before.sync, lastError: UNREADABLE });
+    });
+
+    it('says the versions could not be read instead of naming no live version', async () => {
+      const before = await importFields();
+
+      harness.asc.on('GET', /\/appStoreVersions\?/, answer(null));
+      await run();
+
+      const after = await storedImport();
+      expect(after.fields).toEqual(before.fields);
+      expect(after.sync).toEqual({ ...before.sync, lastError: UNREADABLE });
+    });
+
+    it('keeps an ongoing report request when the request listing cannot be read', async () => {
+      scriptApple();
+      await run();
+      const requested = await harness.prisma.storeReportRequest.findMany({
+        select: { accessType: true, state: true, remoteId: true },
+        orderBy: { accessType: 'asc' },
+      });
+      expect(requested.length).toBeGreaterThan(0);
+
+      const posted = paths('POST').length;
+      harness.asc.on('GET', /\/analyticsReportRequests\?/, answer(null));
+      await expect(run(false)).rejects.toBeInstanceOf(PartialSyncRetryError);
+
+      expect(paths('POST')).toHaveLength(posted);
+
+      await expect(
+        harness.prisma.storeReportRequest.findMany({
+          select: { accessType: true, state: true, remoteId: true },
+          orderBy: { accessType: 'asc' },
+        }),
+      ).resolves.toEqual(requested);
+    });
   });
 
   it('downloads nothing and changes no row on a run without a new instance', async () => {
@@ -463,23 +714,9 @@ describe('Store report sync (e2e)', () => {
   }, 60_000);
 
   it('downloads the other apps when apple fails the standard listing of one app, and says so', async () => {
-    const second = await harness.prisma.app.create({
-      data: {
-        workspaceId: DEFAULT_WORKSPACE_ID,
-        store: Store.APP_STORE,
-        storeAppId: SECOND_STORE_APP_ID,
-        country: 'us',
-        name: 'Drift',
-      },
-    });
+    const second = await createSecondApp();
     scriptTwoApps();
-    harness.asc.on(
-      'GET',
-      new RegExp(
-        `/analyticsReports/ongoing-${SECOND_STORE_APP_ID}-standard/instances`,
-      ),
-      answer({ errors: [{ code: 'UNEXPECTED_ERROR', detail: 'down' }] }, 500),
-    );
+    failSecondListing();
 
     const summary = await run();
 
@@ -496,6 +733,32 @@ describe('Store report sync (e2e)', () => {
       .body as StoreConnectionState;
     expect(state.connections[0].lastError).toBe(PARTIAL_SYNC);
     expect(state.connections[0].lastSyncedAt).not.toBeNull();
+  });
+
+  it('tries a passing apple error again before it warns about it', async () => {
+    const second = await createSecondApp();
+    scriptTwoApps();
+    failSecondListing();
+
+    await expect(run(false)).rejects.toBeInstanceOf(PartialSyncRetryError);
+    await expect(funnelRows()).resolves.toHaveLength(7);
+    const retrying = (await owner.get('/store-connections').expect(200))
+      .body as StoreConnectionState;
+    expect(retrying.connections[0].lastError).toBeNull();
+
+    harness.asc.on(
+      'GET',
+      SECOND_LISTING,
+      answer(instances([`i-${SECOND_STORE_APP_ID}`, '2026-09-12'])),
+    );
+    await expect(run()).resolves.toMatchObject({ instances: 1, failed: 0 });
+
+    await expect(
+      harness.prisma.storeFunnelDay.count({ where: { appId: second.id } }),
+    ).resolves.toBe(7);
+    const settled = (await owner.get('/store-connections').expect(200))
+      .body as StoreConnectionState;
+    expect(settled.connections[0].lastError).toBeNull();
   });
 
   it('places a request again after apple deleted it, and keeps syncing meanwhile', async () => {
@@ -595,6 +858,214 @@ describe('Store report sync (e2e)', () => {
     const connection = await harness.prisma.storeConnection.findFirstOrThrow();
     expect(connection.status).toBe('rejected');
     await expect(funnelRows()).resolves.toHaveLength(7);
+  });
+
+  it('creates no featuring row when the workspace disconnects mid sync', async () => {
+    let release: (() => void) | undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    harness.asc.on('GET', /\/appStoreVersions\?/, async () => {
+      await blocked;
+      return answer(LIVE_VERSION_PAGE);
+    });
+
+    const syncing = run();
+    for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt += 1) {
+      if (
+        harness.asc.requests.some((request) =>
+          /\/appStoreVersions\?/.test(request.absoluteUrl ?? request.path),
+        )
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, WAIT_INTERVAL_MS));
+    }
+    await owner.delete('/store-connections/APP_STORE').expect(204);
+    release?.();
+
+    await expect(syncing).resolves.toMatchObject({ nominations: 1 });
+    await expect(harness.prisma.featuringSync.count()).resolves.toBe(0);
+  });
+
+  const waitForBlockedBy = async (holder: number, fragment: string) => {
+    for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt += 1) {
+      const [{ waiting }] = await harness.prisma.$queryRaw<
+        { waiting: bigint }[]
+      >`
+        SELECT COUNT(*) AS waiting
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND query LIKE ${`%${fragment}%`}
+          AND wait_event IS NOT NULL
+      `;
+      if (waiting > 0n) return;
+      await new Promise((resolve) => setTimeout(resolve, WAIT_INTERVAL_MS));
+    }
+    throw new Error(`the ${fragment} statement never waited on the held row`);
+  };
+
+  it('leaves no featuring row when the write races the disconnect', async () => {
+    let release: (() => void) | undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    harness.asc
+      .on('GET', /\/appStoreVersions\?/, async () => {
+        await blocked;
+        return answer(LIVE_VERSION_PAGE);
+      })
+      .on(
+        'GET',
+        /appStoreVersionLocalizations\?/,
+        answer({
+          data: [
+            {
+              id: 'loc-1',
+              type: 'appStoreVersionLocalizations',
+              attributes: {
+                locale: 'en-US',
+                keywords: '',
+                promotionalText: 'Two weeks of focus.',
+              },
+            },
+          ],
+          links: {},
+        }),
+      )
+      .on('GET', /\/v1\/nominations\?/, answer(SUBMITTED_NOMINATION_PAGE));
+
+    const syncing = run();
+    for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt += 1) {
+      if (
+        harness.asc.requests.some((request) =>
+          /\/appStoreVersions\?/.test(request.absoluteUrl ?? request.path),
+        )
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, WAIT_INTERVAL_MS));
+    }
+
+    const { disconnecting } = await harness.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT id FROM "StoreConnection" WHERE store = 'APP_STORE' FOR UPDATE`;
+        const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pg_backend_pid() AS pid
+        `;
+        const route = owner.delete('/store-connections/APP_STORE').expect(204);
+        route.catch(() => undefined);
+        await waitForBlockedBy(pid, 'DELETE FROM "public"."StoreConnection"');
+        release?.();
+        await waitForBlockedBy(pid, 'FOR SHARE');
+        return { disconnecting: route };
+      },
+      { timeout: 30_000 },
+    );
+
+    await disconnecting;
+    await expect(syncing).resolves.toMatchObject({ nominations: 1 });
+    await expect(harness.prisma.featuringSync.count()).resolves.toBe(0);
+
+    const result = (await owner.get(`/apps/${appId}/audit`).expect(200))
+      .body as AppAuditResult;
+    const rowOf = (id: string) =>
+      result.readiness?.items.find((item) => item.id === id);
+    expect(rowOf('nominations')).toMatchObject({
+      status: 'unmeasurable',
+      detail: null,
+    });
+    expect(rowOf('promotional-text')).toMatchObject({
+      status: 'unmeasurable',
+      detail: null,
+    });
+  });
+
+  it('marks the connection rejected when apple refuses the key during the featuring reads', async () => {
+    scriptApple();
+    await run();
+    harness.asc.on(
+      'GET',
+      /\/appStoreVersions\?/,
+      refusal(403, 'NOT_AUTHORIZED'),
+    );
+
+    await expect(run()).rejects.toBeInstanceOf(UnrecoverableError);
+
+    const connection = await harness.prisma.storeConnection.findFirstOrThrow();
+    expect(connection.status).toBe('rejected');
+    expect(connection.lastError).toBe(KEY_REFUSED);
+  });
+
+  describe('a key whose role apple refuses for a featuring read', () => {
+    const readinessRow = async (id: string) => {
+      const result = (await owner.get(`/apps/${appId}/audit`).expect(200))
+        .body as AppAuditResult;
+      return result.readiness?.items.find((item) => item.id === id);
+    };
+
+    const expectConnectionKept = async () => {
+      const connection =
+        await harness.prisma.storeConnection.findFirstOrThrow();
+      expect(connection).toMatchObject({ status: 'active', lastError: null });
+      const funnel = (await owner.get(`/apps/${appId}/funnel`).expect(200))
+        .body as StoreFunnelReport;
+      expect(funnel.connected).toBe(true);
+      await expect(funnelRows()).resolves.toHaveLength(7);
+    };
+
+    it('keeps the connection and the funnel when apple refuses the localizations, as for a sales key', async () => {
+      scriptApple();
+      harness.asc
+        .on('GET', /\/appStoreVersions\?/, answer(LIVE_VERSION_PAGE))
+        .on(
+          'GET',
+          /appStoreVersionLocalizations\?/,
+          refusal(403, 'FORBIDDEN_ERROR'),
+        )
+        .on('GET', /\/v1\/nominations\?/, refusal(403, 'FORBIDDEN_ERROR'));
+
+      await expect(run()).resolves.toMatchObject({
+        nominations: 0,
+        promoText: 0,
+      });
+
+      await expectConnectionKept();
+      await expect(readinessRow('promotional-text')).resolves.toMatchObject({
+        status: 'unmeasurable',
+        detail: PROMO_TEXT_ROLE_NEEDED,
+      });
+      await expect(readinessRow('nominations')).resolves.toMatchObject({
+        status: 'unmeasurable',
+        detail: FEATURING_ROLE_NEEDED,
+      });
+    });
+
+    it('reads the nominations when apple refuses the version read', async () => {
+      scriptApple();
+      harness.asc
+        .on('GET', /\/appStoreVersions\?/, refusal(403, 'FORBIDDEN_ERROR'))
+        .on('GET', /\/v1\/nominations\?/, answer(SUBMITTED_NOMINATION_PAGE));
+
+      await expect(run()).resolves.toMatchObject({
+        nominations: 1,
+        promoText: 0,
+      });
+
+      await expectConnectionKept();
+      expect(
+        harness.asc.requests.some((request) =>
+          /appStoreVersionLocalizations/.test(request.path),
+        ),
+      ).toBe(false);
+      await expect(readinessRow('promotional-text')).resolves.toMatchObject({
+        status: 'unmeasurable',
+        detail: PROMO_TEXT_ROLE_NEEDED,
+      });
+      await expect(readinessRow('nominations')).resolves.toMatchObject({
+        status: 'pass',
+      });
+    });
   });
 
   it('keeps the rows of one workspace out of another', async () => {
@@ -780,6 +1251,7 @@ describe('Store report sync (e2e)', () => {
     });
     expect(terms.map((term) => [term.term, term.normalized])).toEqual([
       ['Habit  Tracker', 'habit tracker'],
+      ['daily habit app', 'daily habit app'],
       ['habit tracker', 'habit tracker'],
     ]);
     const instance = await harness.prisma.storeReportInstance.findFirstOrThrow({

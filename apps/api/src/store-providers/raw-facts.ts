@@ -6,6 +6,7 @@ import {
   releaseNotesText,
 } from '@asobeast/shared';
 import { Store } from '@prisma/client';
+import { asRecord } from './record';
 
 export interface RawAppFacts {
   screenshotCount: number | null;
@@ -18,6 +19,7 @@ export interface RawAppFacts {
   genreName: string | null;
   videoUrl: string | null;
   featureGraphicUrl: string | null;
+  previewVideoCount: number | null;
   supportsIpad: boolean;
   developerName: string | null;
   currentVersionScore: number | null;
@@ -38,6 +40,7 @@ const EMPTY_FACTS: RawAppFacts = {
   genreName: null,
   videoUrl: null,
   featureGraphicUrl: null,
+  previewVideoCount: null,
   supportsIpad: false,
   developerName: null,
   currentVersionScore: null,
@@ -46,11 +49,6 @@ const EMPTY_FACTS: RawAppFacts = {
   iconUrl: null,
   screenshotUrls: [],
 };
-
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  typeof value === 'object' && value !== null
-    ? (value as Record<string, unknown>)
-    : null;
 
 const arrayLength = (value: unknown): number | null =>
   Array.isArray(value) ? value.length : null;
@@ -118,6 +116,11 @@ const supportsIpad = (raw: unknown): boolean =>
     device.startsWith('iPad'),
   );
 
+export function previewVideoCount(raw: unknown): number | null {
+  const extract = asRecord(asRecord(raw)?.pageExtract);
+  return extract === null ? null : arrayLength(extract.previewVideoUrls);
+}
+
 export function screenshotsCount(raw: unknown): number | null {
   return arrayLength(asRecord(raw)?.screenshots);
 }
@@ -153,26 +156,37 @@ export function developerId(store: Store, raw: unknown): string | null {
   return id === null ? null : String(id);
 }
 
-export function ratingHistogram(
-  store: Store,
-  raw: unknown,
-): RatingCounts | null {
-  if (store !== Store.GOOGLE_PLAY) {
-    return null;
-  }
-  const histogram = asRecord(asRecord(raw)?.histogram);
+export function contentRatingOf(raw: unknown): string | null {
+  return nonEmptyString(asRecord(raw)?.contentRating);
+}
+
+export function storeDeveloperNameOf(raw: unknown): string | null {
+  return trimmedString(asRecord(raw)?.developer);
+}
+
+export function ratingCountsOf(value: unknown): RatingCounts | null {
+  const histogram = asRecord(value);
   if (!histogram) {
     return null;
   }
   const counts = {} as RatingCounts;
   for (const star of RATING_STARS) {
-    const value = countOf(histogram[star]);
-    if (value === null) {
+    const bucket = countOf(histogram[star]);
+    if (bucket === null) {
       return null;
     }
-    counts[star] = value;
+    counts[star] = bucket;
   }
   return counts;
+}
+
+export function ratingHistogram(
+  store: Store,
+  raw: unknown,
+): RatingCounts | null {
+  return store === Store.GOOGLE_PLAY
+    ? ratingCountsOf(asRecord(raw)?.histogram)
+    : null;
 }
 
 export function isPaid(raw: unknown): boolean {
@@ -216,13 +230,14 @@ export function extractAppStoreRawFacts(raw: unknown): RawAppFacts {
     genres: stringArray(record.genres),
     releaseNotes: nonEmptyString(record.releaseNotes),
     languages: stringArray(record.languages),
-    contentRating: nonEmptyString(record.contentRating),
+    contentRating: contentRatingOf(record),
     genreKey: primaryGenreKey(Store.APP_STORE, record),
     genreName: nonEmptyString(record.primaryGenre),
     videoUrl: null,
     featureGraphicUrl: null,
+    previewVideoCount: previewVideoCount(record),
     supportsIpad: supportsIpad(record),
-    developerName: trimmedString(record.developer),
+    developerName: storeDeveloperNameOf(record),
     currentVersionScore: numeric(record.currentVersionScore),
     currentVersionReviews: countOf(record.currentVersionReviewCount),
     privacyPolicyUrl: null,
@@ -242,13 +257,14 @@ export function extractGooglePlayRawFacts(raw: unknown): RawAppFacts {
     genres: categoryNames(record.categories),
     releaseNotes: playReleaseNotes(record),
     languages: [],
-    contentRating: nonEmptyString(record.contentRating),
+    contentRating: contentRatingOf(record),
     genreKey: nonEmptyString(record.genreId),
     genreName: nonEmptyString(record.genre),
     videoUrl: nonEmptyString(record.video),
     featureGraphicUrl: nonEmptyString(record.headerImage),
+    previewVideoCount: null,
     supportsIpad: false,
-    developerName: trimmedString(record.developer),
+    developerName: storeDeveloperNameOf(record),
     currentVersionScore: null,
     currentVersionReviews: null,
     privacyPolicyUrl: nonEmptyString(record.privacyPolicy),

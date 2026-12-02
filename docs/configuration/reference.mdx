@@ -1,7 +1,7 @@
 ---
 title: Configuration reference
 sidebarTitle: Reference
-description: "Every environment variable the asobeast API reads, with its default and its effect. AUTH_SECRET is required and must be at least 32 characters."
+description: "Every environment variable the AsoBeast API reads, with its default and its effect. AUTH_SECRET is required and must be at least 32 characters."
 icon: sliders
 keywords: ["environment variables","configuration","AUTH_SECRET","DATABASE_URL","cron","retention","SMTP","defaults"]
 boost: 3
@@ -34,7 +34,7 @@ Write a comment on its own line in these files. Compose reads `KEY=   # note` as
 | `DEFAULT_COUNTRY` | `us` | No | Home storefront used when an import URL carries no country segment |
 | `LOG_LEVEL` | `debug`, and `log` in the Compose stack | No | One of `error`, `warn`, `log`, `debug`, `verbose`. Logs are JSON in production and human readable in development, and every line inside a request or job carries its workspace and correlation id. Compose lowers it to `log` because `debug` records every request, and container logs rotate at 10 MB across 3 files |
 | `ACCOUNT_DELETION_GRACE_DAYS` | `7` | No | Days a scheduled workspace deletion stays reversible. The retention job erases the workspace on the first run after the grace period ends |
-| `ERROR_TRACKING_DSN` | Empty | No | Sentry dsn for scrubbed error reports. Ignored unless `NODE_ENV` is `production` **and** `BILLING_ENABLED` is `true`, so a self hosted deployment never reports its errors to anyone else. Reports carry the error type, a secret scrubbed message and stack, the workspace and correlation id, and the request method with identifiers masked out of the path. They never carry headers, cookies, query strings, request bodies or account details. See [Hosted observability](/operations/hosted-observability#error-reporting) |
+| `ERROR_TRACKING_DSN` | Empty | No | Sentry dsn for scrubbed error reports. Ignored unless `NODE_ENV` is `production` **and** `BILLING_ENABLED` is `true`, so a self-hosted deployment never reports its errors to anyone else. Reports carry the error type, a secret scrubbed message and stack, the workspace and correlation id, and the request method with identifiers masked out of the path. They never carry headers, cookies, query strings, request bodies or account details. See [Hosted observability](/operations/hosted-observability#error-reporting) |
 
 ## Scheduling
 
@@ -47,6 +47,7 @@ Every cron expression is evaluated in UTC. A `CRON_` value anywhere on this page
 | `CRON_RETENTION` | `0 5 * * *` | No | Prunes rows past their retention window |
 | `CRON_AUDIT` | `0 6 * * *` | No | Writes the daily audit score snapshot |
 | `CRON_LOCALIZATION_SWEEP` | `0 7 * * 1` | No | Probes the store once a week for the localizations every App Store app ships, so a localization added later is found and a removed one comes back only if the store still serves it. An empty value removes the schedule. See [Which localizations does an app ship?](/concepts/countries#which-localizations-does-an-app-ship) |
+| `CRON_DISCOVERY` | `30 7 * * 1` | No | Finds, once a week for every primary app, the keywords the app ranks for that it does not track yet, within a fixed number of store searches per app. An empty value removes the schedule |
 | `CRON_DIGEST` | `0 8 * * 1` | No | Sends the weekly digest webhook on Monday |
 | `CRON_PROXY_SYNC` | `0 2 * * *` | No | Reconciles the egress proxy pool against the provider. Never scheduled while `PROXY_PROVIDER` is `none` |
 | `CRON_STORE_CANARY` | `0 2,8,14,20 * * *` | No | Asks each store whether it still parses, one hour before the daily run so the day's first collection meets a known state. An empty value removes the schedule and switches the canary off. See [Recover from a broken store parser](/operations/scraper-breakage) |
@@ -62,7 +63,7 @@ Raising either value risks the host IP address being throttled by the store. See
 
 ## Egress proxy pool
 
-Optional. With `PROXY_PROVIDER` left at `none` every store request leaves from the host address, which is what a self hosted instance wants. Point it at a provider only when one address cannot carry the collection volume.
+Optional. With `PROXY_PROVIDER` left at `none` every store request leaves from the host address, which is what a self-hosted instance wants. Point it at a provider only when one address cannot carry the collection volume.
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
@@ -72,12 +73,15 @@ Optional. With `PROXY_PROVIDER` left at `none` every store request leaves from t
 | `PROXY_USERNAME` | Empty | No | Credentials shared across the pool. Leave empty for an IP authorized account |
 | `PROXY_PASSWORD` | Empty | No | Password for `PROXY_USERNAME` |
 | `PROXY_ENDPOINT_RPM` | `15` | No | Requests per minute allowed per pool endpoint. This is the limiter that replaces the single host budget once the pool is on |
-| `PROXY_ACQUIRE_TIMEOUT_MS` | `120000` | No | How long a job waits for a free endpoint. A saturated pool delays work rather than dropping it, and only fails once this budget runs out so the queue can retry with backoff. A shutdown ends the wait at once, so the budget never holds up a drain |
+| `PROXY_ACQUIRE_TIMEOUT_MS` | `120000` | No | How long a job waits for a free endpoint each time it asks. A saturated pool delays work rather than dropping it: once this budget runs out the job goes back to the queue, delayed by a few seconds, without spending one of its attempts, and only a job still waiting a day after it was queued fails. A shutdown ends the wait at once, so the budget never holds up a drain |
 | `PROXY_WORKER_MAX_CONCURRENCY` | `8` | No | Ceiling for store worker concurrency once the pool is on. Actual concurrency tracks the healthy endpoint count and falls back as endpoints cool down. Ignored while `PROXY_PROVIDER` is `none` |
+| `PROXY_INTERACTIVE_RESERVE` | `1` | No | Healthy endpoints per store that queued work leaves free, so an import, a refresh, a competitor add or a lookup someone waits for finds an endpoint while the daily run keeps the rest busy. Queued work runs on the remaining endpoints, and the worker count and the run projection count them, not the reserve. A pool with no more healthy endpoints than this ignores it. `0` lets queued work take every endpoint. Ignored while `PROXY_PROVIDER` is `none` |
 
-Google Play orders its search results by the country of the address a request comes from, so a Google Play request for a storefront waits for a healthy pool endpoint in that country instead of leaving through one abroad, and borrows another country's endpoint only while every endpoint in its own country is cooling down. The App Store answers the same from any address and takes whichever endpoint is free first. Google Play collection for a storefront is therefore bounded by the endpoints in that country: place them where your Google Play keywords are, because a request that finds its country's endpoints busy for longer than `PROXY_ACQUIRE_TIMEOUT_MS` fails and the queue retries it with backoff.
+A job holds its endpoint for its whole run, so two requests to the same store never leave through one address at once, unless a job outlives the five minute hold. When the job ends, the endpoint stays paced until the requests it made fit `PROXY_ENDPOINT_RPM`, counted from the moment the job took it, and never less than one request interval after the last request it sent. A job that failed is paced the same way.
 
-With `PROXY_PROVIDER` at `none` the store workers keep concurrency 1 behind `SCRAPE_ITUNES_RPM` and `SCRAPE_GPLAY_RPM`. Those two variables never change meaning: they describe the budget of a single egress address, which is exactly what a self hosted instance has.
+Google Play orders its search results by the country of the address a request comes from, so a queued Google Play job for a storefront waits for a healthy pool endpoint in that country instead of leaving through one abroad, and borrows another country's endpoint only while every endpoint in its own country is cooling down. Anything someone waits for takes a free endpoint abroad rather than wait for a busy one in its own country: a name search, the keyword and competitor suggestion lookups, an import, a new competitor, a listing refresh and a market check. A Google Play listing, its price and its availability follow the storefront AsoBeast asks for, not the address the request leaves from, so these answers are the same through any endpoint. Queued work also leaves `PROXY_INTERACTIVE_RESERVE` healthy endpoints free, so a request someone waits for finds one while the daily run keeps the rest busy, and it stops looking 8 seconds into its 20 second deadline, keeping the rest for the store. If none came free by then it answers `503` with `Retry-After` instead of waiting out the deadline. The App Store answers the same from any address and takes whichever endpoint is free first. Google Play collection for a storefront is therefore bounded by the endpoints in that country: place them where your Google Play keywords are, because a job that finds its country's endpoints busy for longer than `PROXY_ACQUIRE_TIMEOUT_MS` goes back to the queue and waits its turn again.
+
+With `PROXY_PROVIDER` at `none` the store workers keep concurrency 1 behind `SCRAPE_ITUNES_RPM` and `SCRAPE_GPLAY_RPM`. Those two variables never change meaning: they describe the budget of a single egress address, which is exactly what a self-hosted instance has.
 
 Credentials stay in configuration. The database records only which credential a pool endpoint uses, never the secret itself.
 
@@ -93,7 +97,7 @@ Datacenter addresses carry the traffic. A residential gateway is an emergency pa
 | `PROXY_RESIDENTIAL_MONTHLY_CAP_USD` | `0` | No | Hard monthly ceiling. Every residential request is claimed against it before it leaves, so a job that fans out to many requests stops at the ceiling rather than crossing it. At `0` every fallback is refused, so a broad block cannot turn into an unbounded bill |
 | `PROXY_RESIDENTIAL_COST_PER_GB` | `3` | No | Provider list price, used to price the cap |
 | `PROXY_RESIDENTIAL_MB_PER_REQUEST` | `1.2` | No | Measured average response size. With the price per gigabyte this estimates month to date spend |
-| `SIGNUP_CAPACITY_MAX_UTILIZATION` | `0` | No | `0` disables the gate. Above `0`, registration is refused with `503` once tracked collection passes this share of daily capacity. Applied only when `BILLING_ENABLED` is `true`, so a self hosted instance is never gated |
+| `SIGNUP_CAPACITY_MAX_UTILIZATION` | `0` | No | `0` disables the gate. Above `0`, registration is refused with `503` once tracked collection passes this share of daily capacity. Applied only when `BILLING_ENABLED` is `true`, so a self-hosted instance is never gated |
 
 ## Alerts
 
@@ -102,17 +106,17 @@ See [Send alerts](/guides/alerts).
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
 | `ALERT_DELIVERY` | `batched` | No | `batched` sends up to two scoped reports per channel after daily processing completes. `instant` sends one notification per event. Warns in production when `instant` has no SMTP configured. Webhook subscriptions live in the database, so configuration validation cannot see them |
-| `ALERT_RANK_DROP_THRESHOLD` | `5` | No | Positions a primary app must move before `rank.dropped` or `rank.improved` fires |
+| `ALERT_RANK_DROP_THRESHOLD` | `5` | No | Positions a primary app must move before `rank.dropped` or `rank.improved` fires for a channel that sets no value of its own. It is also the lowest value a channel can use: a channel's own value from 1 to 200, set in its rules, filters what that channel receives and counts as this value when it is smaller. The Action Center's rank rules always use this value |
 | `ALERT_REVIEW_SCORE_MAX` | `2` | No | Highest star rating treated as a negative review. Accepts 1 to 4 |
 | `ALERT_ACTIONS_MIN_PRIORITY` | `high` | No | Lowest priority that fires `action.opened`. One of `critical`, `high`, `medium`, `low` |
-| `WEBHOOK_ALLOW_PRIVATE_TARGETS` | `false` | No | `false` keeps alert webhooks on public addresses. Loopback, private, carrier grade NAT, link local and cloud metadata targets are refused when the webhook is registered and again when the connection is made, so a hostname that resolves to an internal address cannot reach it either. `true` opts a self hosted instance in to delivery on its own network, including a receiver named by a bare hostname such as a Compose service, or by `localhost`. Refuses to boot when `true` with `BILLING_ENABLED` set to `true`, because the url belongs to the customer, and warns in production otherwise |
+| `WEBHOOK_ALLOW_PRIVATE_TARGETS` | `false` | No | `false` keeps alert webhooks on public addresses. Loopback, private, carrier grade NAT, link local and cloud metadata targets are refused when the webhook is registered and again when the connection is made, so a hostname that resolves to an internal address cannot reach it either. `true` opts a self-hosted instance in to delivery on its own network, including a receiver named by a bare hostname such as a Compose service, or by `localhost`. Refuses to boot when `true` with `BILLING_ENABLED` set to `true`, because the url belongs to the customer, and warns in production otherwise |
 | `WEB_PUBLIC_URL` | Empty | No | Public web origin, `http` or `https` only, and any other scheme refuses to boot. Builds every link in an email (confirmation, password reset, invitation, the button back into the app, the logo and the unsubscribe link), deep links inside alert payloads and the Stripe return address, and is the single origin CORS allows. One click unsubscribe headers are added only when it is `https`. Unset leaves an alert link `null`, sends emails without buttons, logo or unsubscribe links, closes checkout, sends no CORS headers, refuses account recovery with `503` because its link would carry no host, and refuses to boot when `BILLING_ENABLED` is `true` with SMTP configured, because confirmation is mandatory there. A new email alert recipient always waits for confirmation, and without this no confirmation email can be sent, so the recipient never receives an alert. Warns in production when SMTP is configured and this is empty, or names this machine (`localhost`, `127.0.0.1` or `[::1]`), because no recipient elsewhere can open its links. The Compose stacks set it themselves, see [Compose only](#compose-only) |
 
 ## Email delivery
 
 Email stays disabled until both `SMTP_HOST` and `SMTP_FROM` are set.
 
-Email is optional on a self hosted instance and mandatory on a metered one. With `BILLING_ENABLED=true` in production and no mail path, the API warns at boot that it can confirm no address, warn nobody before a trial ends, and recover no forgotten password. See [Hosting behind TLS and a reverse proxy](/security/hosting).
+Email is optional on a self-hosted instance and mandatory on a metered one. With `BILLING_ENABLED=true` in production and no mail path, the API warns at boot that it can confirm no address, warn nobody before a trial ends, and recover no forgotten password. See [Hosting behind TLS and a reverse proxy](/security/hosting).
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
@@ -152,6 +156,7 @@ See [Read screenshot captions](/guides/screenshot-captions).
 | --- | --- | --- | --- |
 | `RETENTION_RANKINGS_DAYS` | `365` | No | Prunes keyword positions older than N days |
 | `RETENTION_SERP_DAYS` | `90` | No | Prunes SERP entries older than N days |
+| `RETENTION_SERP_DEEP_DAYS` | `30` | No | Prunes SERP entries below the top 10 older than N days; `0` keeps them as long as `RETENTION_SERP_DAYS` |
 | `RETENTION_SNAPSHOTS_DAYS` | `180` | No | Prunes app snapshots older than N days. The newest snapshot per app and market is always kept |
 | `RETENTION_CATEGORY_RANKS_DAYS` | `365` | No | Prunes category ranks older than N days |
 | `RETENTION_CHARTS_DAYS` | `365` | No | Prunes top chart captures older than N days. `0` keeps forever |
@@ -163,6 +168,7 @@ See [Read screenshot captions](/guides/screenshot-captions).
 | `RETENTION_AI_CALLS_DAYS` | `400` | No | Days the AI call ledger is kept. Never prunes the current month, which the monthly AI allowance still counts. `0` keeps forever |
 | `RETENTION_STORE_REPORTS_DAYS` | `35` | No | Days a downloaded store console report file is kept so it can be read again after a parser change. The funnel rows built from it are never pruned by age. `0` keeps forever, which is not recommended because the files grow with every app and day |
 | `RETENTION_BILLING_EVENTS_DAYS` | `90` | No | Days to keep stored Stripe webhook payloads, which carry customer billing details. `0` keeps them forever |
+| `RETENTION_KEYWORD_INSPECTIONS_DAYS` | `180` | No | Prunes keyword inspections requested more than N days ago. Each holds its search results and suggestions. `0` keeps them forever |
 
 ## Runtime
 
@@ -182,8 +188,9 @@ See [Authentication and accounts](/security/authentication).
 | `AUTH_ALLOW_REGISTRATION` | `false` | No | `true` keeps signups open. `false` closes registration once the first account exists. The first account always bootstraps as owner |
 | `AUTH_REGISTRATION_WORKSPACE` | `own` | No | Where a self registration lands. `own` gives every sign up a workspace of its own, so someone who registers never sees the apps, keywords and rankings already tracked on the instance. `shared` puts every sign up in the bootstrap workspace as a member, which suits an instance whose sign ups are all trusted with that data. Refuses to boot when `shared` and `BILLING_ENABLED` is `true`. Warns in production when `shared` and `AUTH_ALLOW_REGISTRATION` is `true`. See [Authentication and accounts](/security/authentication) |
 | `STRIPE_SECRET_KEY` | empty | No | Enables billing. Absent, every Stripe path is inert and the API boots normally. Never logged. Give every environment its own sandbox, because a sandbox shared with another stack posts that stack's events here. Warns in production when `BILLING_ENABLED=true` on a sandbox key (`sk_test_` or `rk_test_`) |
+| `STRIPE_PUBLISHABLE_KEY` | empty | No | The key the web app mounts Stripe's embedded Checkout with on the billing wall, branded after the page theme, answered on `GET /billing/catalog` while `STRIPE_SECRET_KEY` is set too. Empty keeps the hosted Checkout redirect, branded the same way. Refuses to boot when its mode (`pk_test_` or `pk_live_`) differs from the mode of `STRIPE_SECRET_KEY`, because the wall would open against another account |
 | `STRIPE_WEBHOOK_SECRET` | empty | No | Verifies [the webhook endpoint](/operations/billing#the-webhook-endpoint). Absent, the endpoint refuses every delivery, because an unverified endpoint hands out subscriptions, and checkout stays closed so nobody pays for access that could never be provisioned |
-| `STRIPE_PORTAL_RETURN_URL` | empty | No | Where the customer portal returns to. Falls back to `WEB_PUBLIC_URL` plus `/settings` |
+| `STRIPE_PORTAL_RETURN_URL` | empty | No | Where the customer portal and a purchase return to. Falls back to `WEB_PUBLIC_URL` plus `/settings`. A trial checkout returns to the web app's root instead, so the first thing a new customer sees is the portfolio |
 | `STRIPE_TAX_ENABLED` | `false` | No | Adds automatic tax to every checkout session. Needs Stripe Tax active with its registrations and prices that carry a tax behaviour, or Checkout refuses to open. Address and tax id are collected either way. Refuses to boot together with `STRIPE_MANAGED_PAYMENTS=true`. See [Billing](/operations/billing) |
 | `STRIPE_MANAGED_PAYMENTS` | `false` | No | Sells every checkout through Stripe Managed Payments, so Stripe is the merchant of record and calculates, collects and remits the tax. Needs Managed Payments activated in the Stripe dashboard. Refuses to boot together with `STRIPE_TAX_ENABLED=true`. Warns in production when `BILLING_ENABLED=true` runs on a live key with neither this nor `STRIPE_TAX_ENABLED`. See [Billing](/operations/billing) |
 | `STRIPE_PRICE_INDIE_MONTHLY` | empty | No | Price id for Indie monthly. Empty resolves it from the lookup key `asobeast_indie_month`, which `pnpm --filter api stripe:catalog` creates, at boot and before every reconciliation. Setting any of the four `STRIPE_PRICE_*` replaces the lookup key catalog with the ids they name, so set all four or none |
@@ -191,7 +198,7 @@ See [Authentication and accounts](/security/authentication).
 | `STRIPE_PRICE_ULTIMATE_MONTHLY` | empty | No | Price id for Ultimate monthly. Empty resolves it from `asobeast_ultimate_month` |
 | `STRIPE_PRICE_ULTIMATE_YEARLY` | empty | No | Price id for Ultimate annual. Empty resolves it from `asobeast_ultimate_year` |
 | `CRON_BILLING_RECONCILE` | `0 7 * * *` | No | Daily reconciliation of local subscription state against Stripe, UTC |
-| `CRON_TRIAL_NOTICES` | `0 9 * * *` | No | Daily sweep that sends the trial milestone emails, UTC |
+| `CRON_TRIAL_NOTICES` | `0 * * * *` | No | Hourly sweep that sends the trial emails, which name the plan, the first charge and how to cancel, so the reminder lands at least 72 hours before the charge. A daily value makes it late, UTC |
 | `AUTH_COOKIE_SECURE` | `false` | No | Marks the session cookie `Secure`. **Refuses to boot** when `false` and `NODE_ENV` is `production`. The Docker image sets `NODE_ENV=production`, so the Compose stack defaults this to `true` |
 | `TRUST_PROXY` | `0`, and `1` pinned in the Compose stack | No | How many proxies you control sit between the internet and the API, counting the web app as one. Compose pins it to `1` because the web app is always exactly one hop in front of the API there. `true` means 1 and `false` means 0. The API reads that many entries back from the right of `X-Forwarded-For`, so auth throttling keys on the real client address. Both apps warn at startup in production when `0`. See [Hosting](/security/hosting) |
 
@@ -199,8 +206,8 @@ See [Authentication and accounts](/security/authentication).
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
-| `BILLING_ENABLED` | `false` | No | `true` starts every new account on a trial and answers `402` once it lapses, until the plan is `indie` or `ultimate` |
-| `TRIAL_DAYS` | `7` | No | Trial length in days when `BILLING_ENABLED=true`. **Refuses to boot** at `0` with billing enabled, because every new account would be locked out immediately |
+| `BILLING_ENABLED` | `false` | No | `true` offers every new account a trial at checkout on a verified card, and answers `402` until it starts the trial or buys `indie` or `ultimate` |
+| `TRIAL_DAYS` | `7` | No | Length of the Stripe trial Checkout offers a new account, in days, at least 1, when `BILLING_ENABLED=true`. **Refuses to boot** at `0` with billing enabled, because Stripe refuses a trial shorter than a day |
 
 ## Published store status
 
@@ -219,13 +226,15 @@ See [Enable the optional AI features](/guides/ai-features).
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | Empty | No | Empty disables the AI audit, metadata drafts and action explanations |
-| `AI_MODEL` | `gpt-5.6-luna` | No | Must support vision and structured outputs, because the audit reads screenshots |
-| `AI_CALLS_PER_MONTH` | Empty | No | AI calls each workspace may make per calendar month (UTC) on a self hosted instance. Empty means unlimited and `0` turns AI calls off. Ignored when `BILLING_ENABLED` is true, where each plan sets its own allowance. Warns in production when empty while `OPENAI_API_KEY` is set and registration is open |
+| `OPENAI_API_KEY` | Empty | No | Empty disables every AI feature. With `OPENAI_BASE_URL` set, the key of that provider; any non empty value for a local server that checks none |
+| `OPENAI_BASE_URL` | Empty | No | Address of an OpenAI compatible API the AI features call instead of OpenAI, for example `https://openrouter.ai/api/v1`. Empty uses `https://api.openai.com/v1`. Refuses to boot when it is not an http or https URL, carries a user name or password, or holds a `#` fragment. See [Use an OpenAI compatible provider](/guides/ai-features#use-an-openai-compatible-provider) |
+| `AI_MODEL` | `gpt-5.6-luna` | No | The model name as the provider spells it. Must support vision and structured outputs, because the audit reads screenshots |
+| `AI_MAX_OUTPUT_TOKENS` | `16384` | No | The most tokens one AI answer may use, reasoning included, sent as `max_completion_tokens`. Lower it for a model or server whose limit is smaller, such as a vLLM `--max-model-len`. Refuses to boot below 1024 |
+| `AI_CALLS_PER_MONTH` | Empty | No | AI calls each workspace may make per calendar month (UTC) on a self-hosted instance. Empty means unlimited and `0` turns AI calls off. Ignored when `BILLING_ENABLED` is true, where each plan sets its own allowance. Warns in production when empty while `OPENAI_API_KEY` is set and registration is open |
 
 ## Apple search popularity
 
-Optional, off by default. With an Apple Ads API key, asobeast reads Apple's own weekly search popularity for the App Store terms it covers instead of estimating them. See [Keyword scoring](/concepts/scoring).
+Optional, off by default. With an Apple Ads API key, AsoBeast reads Apple's own weekly search popularity for the App Store terms it covers instead of estimating them. See [Keyword scoring](/concepts/scoring).
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
@@ -238,7 +247,7 @@ Optional, off by default. With an Apple Ads API key, asobeast reads Apple's own 
 
 ## Store consoles
 
-Optional, off by default. Owners connect their store consoles in Integrations; these keys protect what they paste. See [Read impressions and conversion from your console](/guides/store-funnel).
+Optional, off by default. Owners connect their store consoles in Integrations; these keys protect what they paste. The step by step guides are [Connect App Store Connect](/integrations/app-store-connect) and [Connect Google Play](/integrations/google-play), and what the numbers mean is in [Read impressions and conversion from your console](/guides/store-funnel).
 
 | Variable | Default | Required | Effect |
 | --- | --- | --- | --- |
@@ -246,6 +255,7 @@ Optional, off by default. Owners connect their store consoles in Integrations; t
 | `STORE_CONNECT_ENCRYPTION_KEY_PREVIOUS` | Empty | No | The key being rotated away from. A stored credential sealed with it is opened and resealed with the current key on first use. Refuses to boot when set without `STORE_CONNECT_ENCRYPTION_KEY` |
 | `GOOGLE_PLAY_OAUTH_CLIENT_ID` | Empty | No | Client ID of a Google Cloud OAuth client of type Web application whose authorized redirect URI is `WEB_PUBLIC_URL` followed by `/integrations/google-play`. With the secret and `WEB_PUBLIC_URL` it lets owners connect Google Play by signing in with Google instead of a service account key. Set both `GOOGLE_PLAY_OAUTH_` variables or neither; one alone refuses to boot |
 | `GOOGLE_PLAY_OAUTH_CLIENT_SECRET` | Empty | No | Client secret of that OAuth client. Publish its consent screen to production, or Google expires every sign in after seven days. Never logged |
+| `GOOGLE_PLAY_OAUTH_PUBLISHED` | `true` | No | Whether the consent screen of that OAuth client is published to production. `false` keeps the client for the Google sign ins already connected but no longer offers **Sign in with Google**, because Google expires every sign in of a client in testing after seven days |
 | `CRON_STORE_REPORTS` | `30 5 * * *` | No | When the daily download of the reports each connected console published runs, UTC. Never scheduled while `STORE_CONNECT_ENCRYPTION_KEY` is empty |
 
 ## Admin surfaces
@@ -268,7 +278,8 @@ These live in the root `.env` and are read by Compose, not by the API directly.
 | --- | --- | --- | --- |
 | `POSTGRES_PASSWORD` | None | Yes | Sets the PostgreSQL role password and is interpolated into `DATABASE_URL` |
 | `AUTH_SECRET` | None | Yes | Passed through to the API container |
-| `WEB_PUBLIC_URL` | `http://localhost:3001` | No | Passed to the API container in place of any value in `apps/api/.env`, which `pnpm dev` reads on port 3000. Set it to the origin a person would type when a proxy or another host serves the stack. The tunnel overlay replaces it with `https://` and `ASOBEAST_DOMAIN` |
+| `ASOBEAST_PORT` | `3001` | No | Host port number the web container's port 3000 is published on, such as `3002`. Change it when another service already uses 3001. It takes a port number only: an address such as `127.0.0.1:3002` makes the default `WEB_PUBLIC_URL` unreadable, and the API refuses to boot with a message that names `ASOBEAST_PORT`. The default `WEB_PUBLIC_URL` follows it. The tunnel overlay publishes no port, so it has no effect there |
+| `WEB_PUBLIC_URL` | `http://localhost:` and `ASOBEAST_PORT` | No | Passed to the API container in place of any value in `apps/api/.env`, which `pnpm dev` reads on port 3000. Unset, it follows `ASOBEAST_PORT`. Set it to the origin a person would type when a proxy or another host serves the stack. The tunnel overlay replaces it with `https://` and `ASOBEAST_DOMAIN` |
 | `TRUST_PROXY` | `0` | No | Hops you control in front of the web app. The tunnel overlay pins `1` for the web app whatever this file says, because the tunnel is always exactly one hop. Set it yourself when you run `cloudflared` on the host or bring your own proxy |
 | `TUNNEL_TOKEN` | None | With the tunnel overlay | Token of the Cloudflare Tunnel you created in the dashboard. Read only by `docker-compose.tunnel.yml` |
 | `ASOBEAST_DOMAIN` | None | With the tunnel overlay | Public hostname attached to that tunnel. Becomes `WEB_PUBLIC_URL` |

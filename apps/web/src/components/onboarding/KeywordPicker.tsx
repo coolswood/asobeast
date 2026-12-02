@@ -12,10 +12,16 @@ import {
   SuggestionList,
   suggestionListState,
 } from "@/components/keywords/SuggestionList";
+import {
+  NOTHING_TICKED,
+  TRACK_SELECTED_FAILED,
+  trackingSelectedMessage,
+  trackSelectedLabel,
+  withTick,
+} from "@/components/keywords/suggestion-selection";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsOption } from "@/components/ui/tabs";
 import { addKeywords, ApiError } from "@/lib/api";
-import { pluralize } from "@/lib/format";
 import {
   invalidateKeywordMutation,
   pickerSuggestionsOptions,
@@ -26,12 +32,9 @@ import {
   isPickerStrategy,
   PICKER_LABELS,
   PICKER_STRATEGIES,
-  pickerButtonLabel,
   remainingToTarget,
   type PickerStrategy,
 } from "./keyword-picker";
-
-const NOTHING_SELECTED: ReadonlySet<string> = new Set();
 
 export function KeywordPicker({
   appId,
@@ -44,7 +47,7 @@ export function KeywordPicker({
 }) {
   const queryClient = useQueryClient();
   const [strategy, setStrategy] = useState<PickerStrategy>("metadata");
-  const [selected, setSelected] = useState(NOTHING_SELECTED);
+  const [selected, setSelected] = useState(NOTHING_TICKED);
   const suggestions = useQuery(
     pickerSuggestionsOptions(appId, strategy, country),
   );
@@ -52,16 +55,14 @@ export function KeywordPicker({
     mutationFn: (texts: string[]) => addKeywords(appId, texts, country),
     onSuccess: (_items, texts) => {
       invalidateKeywordMutation(queryClient, appId);
-      setSelected(NOTHING_SELECTED);
-      toast.success(
-        `Tracking ${pluralize(texts.length, "keyword")}. Positions arrive within minutes.`,
-      );
+      setSelected(NOTHING_TICKED);
+      toast.success(trackingSelectedMessage(texts.length));
     },
     onError: (error) =>
       toast.error(
         error instanceof ApiError
           ? error.envelope.message
-          : "Could not track the selected keywords",
+          : TRACK_SELECTED_FAILED,
       ),
   });
   const trackOnce = useSingleFlight(track);
@@ -71,12 +72,7 @@ export function KeywordPicker({
     SETUP_KEYWORD_TARGET,
   );
   const toggle = (text: string, on: boolean) =>
-    setSelected((current) => {
-      const next = new Set(current);
-      if (on) next.add(text);
-      else next.delete(text);
-      return next;
-    });
+    setSelected((current) => withTick(current, text, on));
 
   return (
     <div className="flex flex-col gap-3">
@@ -85,10 +81,10 @@ export function KeywordPicker({
         onValueChange={(value) => {
           if (!isPickerStrategy(value)) return;
           setStrategy(value);
-          setSelected(NOTHING_SELECTED);
+          setSelected(NOTHING_TICKED);
         }}
       >
-        <TabsList>
+        <TabsList scrollable>
           {PICKER_STRATEGIES.map((value) => (
             <TabsOption key={value} value={value}>
               {PICKER_LABELS[value]}
@@ -105,15 +101,18 @@ export function KeywordPicker({
       />
       <div className="flex flex-wrap items-center gap-3">
         <Button
-          disabled={selected.size === 0 || track.isPending}
-          onClick={() => trackOnce([...selected])}
+          variant="outline"
+          aria-disabled={selected.size === 0 || track.isPending || undefined}
+          onClick={() => {
+            if (selected.size > 0) trackOnce([...selected]);
+          }}
         >
           {track.isPending ? <Loader2 className="animate-spin" /> : <Plus />}
-          {pickerButtonLabel(selected.size)}
+          {trackSelectedLabel(selected.size)}
         </Button>
         {remaining > 0 ? (
           <span className="text-caption text-muted-foreground">
-            {remaining} more to reach {SETUP_KEYWORD_TARGET}
+            {`${remaining} more to reach ${SETUP_KEYWORD_TARGET}`}
           </span>
         ) : null}
       </div>

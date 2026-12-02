@@ -2,19 +2,27 @@ import { Keyword, KeywordMetric, KeywordRanking } from '@prisma/client';
 import {
   CURRENT_FORMULA_VERSIONS,
   isCheckFresh,
+  isKeywordClass,
+  isRanked,
   isScoringConfidence,
   isScoringSource,
+  KEYWORD_RECENT_POSITION_DAYS,
+  KeywordClass,
+  KeywordRecentPosition,
   RankMilestoneTier,
   ScoreProvenance,
   ScoreSignals,
+  SerpFlag,
   tierOf,
   TrackedKeywordItem,
   utcDayOf,
 } from '@asobeast/shared';
 import { appOpportunity } from '../scoring/keyword-opportunity';
 import { readScoreSignals } from '../scoring/score-signals';
+import { dropStreakOf } from './keyword-drop-streak';
 import type { RetainedPositionFacts } from './keyword-position-facts';
 import { KeywordFieldIndex, reportedSource } from './keyword-field-index';
+import type { KeywordMarker } from './keyword-marks';
 
 const DELTA_WINDOW_DAYS = 7;
 
@@ -25,11 +33,16 @@ export interface TrackedKeywordRow {
   relevance: number | null;
   tags: string[];
   note: string | null;
+  keywordClass: string | null;
+  createdAt: Date;
   keyword: {
     text: string;
     country: string;
     store: Keyword['store'];
-    rankings: Pick<KeywordRanking, 'position' | 'date' | 'depth'>[];
+    rankings: Pick<
+      KeywordRanking,
+      'position' | 'date' | 'depth' | 'resultCount'
+    >[];
     metrics: Pick<
       KeywordMetric,
       | 'traffic'
@@ -116,6 +129,31 @@ function previousDayPosition(
   return previous ? previous.position : null;
 }
 
+type LastRankedFacts = Required<
+  Pick<TrackedKeywordItem, 'lastRankedPosition' | 'lastRankedOn'>
+>;
+
+const NOT_LOST: LastRankedFacts = {
+  lastRankedPosition: null,
+  lastRankedOn: null,
+};
+
+function lastRankedFacts(
+  rankings: Pick<KeywordRanking, 'position' | 'date'>[],
+): LastRankedFacts {
+  const [latest, ...earlier] = rankings;
+  if (!latest || isRanked(latest.position)) {
+    return NOT_LOST;
+  }
+  const found = earlier.find(
+    (ranking): ranking is typeof ranking & { position: number } =>
+      isRanked(ranking.position),
+  );
+  return found
+    ? { lastRankedPosition: found.position, lastRankedOn: utcDayOf(found.date) }
+    : NOT_LOST;
+}
+
 export interface HeldFacts {
   bestPosition: number | null;
   positionDeltaFromBest: number | null;
@@ -159,17 +197,56 @@ type PositionFacts = Pick<
   TrackedKeywordItem,
   | 'latestPosition'
   | 'latestDepth'
+  | 'latestResultCount'
   | 'latestCheckedOn'
   | 'previousPosition'
   | 'positionDelta1d'
   | 'positionDelta7d'
 > &
+  LastRankedFacts &
   Partial<
     Pick<
       TrackedKeywordItem,
-      'bestPosition' | 'positionDeltaFromBest' | 'daysInTier' | 'heldTier'
+      | 'bestPosition'
+      | 'positionDeltaFromBest'
+      | 'daysInTier'
+      | 'heldTier'
+      | 'dropStreak'
+      | 'recentPositions'
     >
   >;
+
+function dropStreakFact(
+  rankings: TrackedKeywordRow['keyword']['rankings'],
+  active: boolean,
+  today: Date,
+): number | null {
+  const latest = rankings[0];
+  if (
+    !active ||
+    !latest ||
+    !isCheckFresh(utcDayOf(latest.date), utcDayOf(today))
+  ) {
+    return null;
+  }
+  return dropStreakOf(rankings);
+}
+
+export function recentPositions(
+  rankings: Pick<KeywordRanking, 'position' | 'date'>[],
+): KeywordRecentPosition[] {
+  const latest = rankings[0];
+  if (!latest) return [];
+  const from = new Date(latest.date);
+  from.setUTCDate(from.getUTCDate() - (KEYWORD_RECENT_POSITION_DAYS - 1));
+  return rankings
+    .filter((ranking) => ranking.date >= from)
+    .map((ranking) => ({
+      date: utcDayOf(ranking.date),
+      position: ranking.position,
+    }))
+    .reverse();
+}
 
 function positionFacts(
   rankings: TrackedKeywordRow['keyword']['rankings'],
@@ -179,9 +256,11 @@ function positionFacts(
   const latest = rankings[0] ?? null;
   const latestPosition = latest?.position ?? null;
   const previousPosition = previousDayPosition(rankings);
+  const today = new Date();
   return {
     latestPosition,
     latestDepth: latest?.depth ?? null,
+    latestResultCount: latest?.resultCount ?? null,
     latestCheckedOn: latest ? utcDayOf(latest.date) : null,
     previousPosition,
     positionDelta1d:
@@ -189,16 +268,61 @@ function positionFacts(
         ? latestPosition - previousPosition
         : null,
     positionDelta7d: positionDelta7d(rankings),
+    ...lastRankedFacts(rankings),
     ...(hold === undefined
       ? {}
-      : heldFacts(hold, latestPosition, active, new Date())),
+      : {
+          ...heldFacts(hold, latestPosition, active, today),
+          dropStreak: dropStreakFact(rankings, active, today),
+          recentPositions: recentPositions(rankings),
+        }),
   };
 }
+
+export type KeywordClassOf = (keyword: {
+  text: string;
+  country: string;
+  flags: readonly SerpFlag[];
+  serpRelevance: number | null;
+}) => KeywordClass;
 
 export interface AppFacts {
   snapshotText: string;
   marketTexts?: ReadonlyMap<string, string>;
   inKeywordField?: KeywordFieldIndex;
+  uncovered?: (keyword: { country: string; text: string }) => boolean;
+  marks?: KeywordMarker;
+  classOf?: KeywordClassOf;
+}
+
+export function classFacts(
+  row: Pick<TrackedKeywordRow, 'keywordClass'> & {
+    keyword: Pick<TrackedKeywordRow['keyword'], 'text' | 'country'>;
+  },
+  classOf: KeywordClassOf | undefined,
+  signals: ScoreSignals | null,
+): Pick<TrackedKeywordItem, 'keywordClass' | 'keywordClassSource'> {
+  if (!classOf) return {};
+  if (isKeywordClass(row.keywordClass)) {
+    return { keywordClass: row.keywordClass, keywordClassSource: 'owner' };
+  }
+  return {
+    keywordClass: classOf({
+      text: row.keyword.text,
+      country: row.keyword.country,
+      flags: signals?.flags ?? [],
+      serpRelevance: signals?.serpRelevance ?? null,
+    }),
+    keywordClassSource: 'detected',
+  };
+}
+
+function listingMarks(
+  app: AppFacts,
+  keyword: TrackedKeywordRow['keyword'],
+): Pick<TrackedKeywordItem, 'matchedIn'> {
+  const segments = app.marks?.(keyword) ?? null;
+  return segments ? { matchedIn: segments } : {};
 }
 
 const NO_APP_FACTS: AppFacts = { snapshotText: '' };
@@ -247,5 +371,11 @@ export function toTrackedKeywordItem(
     ...scoreEvidence(metric, row.keyword.store, signals),
     tags: row.tags,
     note: row.note,
+    trackedAt: row.createdAt.toISOString(),
+    ...(app.uncovered && row.active
+      ? { uncovered: app.uncovered(row.keyword) }
+      : {}),
+    ...listingMarks(app, row.keyword),
+    ...classFacts(row, app.classOf, signals),
   };
 }

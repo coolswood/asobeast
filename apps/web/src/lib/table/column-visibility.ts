@@ -5,6 +5,33 @@ const PREFIX = "asobeast.columns.";
 export interface TableColumnMeta {
   label?: string;
   phone?: boolean;
+  hiddenByDefault?: boolean;
+  numeric?: boolean;
+  wideOnly?: boolean;
+}
+
+export function isWideOnlyColumn(meta: unknown): boolean {
+  return (
+    typeof meta === "object" &&
+    meta !== null &&
+    "wideOnly" in meta &&
+    meta.wideOnly === true
+  );
+}
+
+export function isNumericColumn(meta: unknown): boolean {
+  return (
+    typeof meta === "object" &&
+    meta !== null &&
+    "numeric" in meta &&
+    meta.numeric === true
+  );
+}
+
+export function numericProps(column: { columnDef: { meta?: unknown } }): {
+  numeric: boolean;
+} {
+  return { numeric: isNumericColumn(column.columnDef.meta) };
 }
 
 function isVisibilityState(value: unknown): value is ColumnVisibilityState {
@@ -60,6 +87,21 @@ export function phoneColumnVisibility(
       .filter((column) => column.id && column.meta?.label && !column.meta.phone)
       .map((column) => [column.id, false]),
   );
+}
+
+export function defaultColumnVisibility(
+  columns: ReadonlyArray<{ id?: string; meta?: TableColumnMeta }>,
+  isMobile: boolean,
+): ColumnVisibilityState {
+  const hiddenByDefault = Object.fromEntries(
+    columns
+      .filter((column) => column.id && column.meta?.hiddenByDefault)
+      .map((column) => [column.id, false]),
+  );
+  return {
+    ...(isMobile ? phoneColumnVisibility(columns) : {}),
+    ...hiddenByDefault,
+  };
 }
 
 export function columnChoices(

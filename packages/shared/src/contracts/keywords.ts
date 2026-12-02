@@ -2,6 +2,7 @@ import {
   KeywordBucket,
   KeywordSource,
   KeywordSuggestionStrategy,
+  OfficialPopularityState,
   ScoringConfidence,
   ScoringSource,
   SerpFlag,
@@ -9,8 +10,14 @@ import {
   SuggestReachStatus,
 } from '../index';
 import type { RankMilestoneTier } from '../rank';
+import type { KeywordWordMatch } from './keyword-breakdown';
 import type { AppStoreLocalization } from '../storefronts/app-store-localizations';
 import type { PaidPlanName, QuotaUsage } from './plans';
+
+export interface OfficialPopularityListing {
+  value: number;
+  week: string;
+}
 
 export interface ScoreSignals {
   suggestReach: SuggestReachStatus;
@@ -22,6 +29,10 @@ export interface ScoreSignals {
   officialPopularity: number | null;
   estimatedTraffic: number | null;
   entryDifficulty?: number | null;
+  officialPopularityState?: OfficialPopularityState | null;
+  officialPopularityFloor?: number | null;
+  officialPopularityWeek?: string | null;
+  officialPopularityLastAboveFloor?: OfficialPopularityListing | null;
 }
 
 export interface ScoreProvenance {
@@ -31,6 +42,39 @@ export interface ScoreProvenance {
   confidence: ScoringConfidence;
 }
 
+export const KEYWORD_MARK_SURFACES = [
+  'title',
+  'subtitle',
+  'shortDescription',
+  'keywordField',
+] as const;
+export type KeywordMarkSurface = (typeof KEYWORD_MARK_SURFACES)[number];
+
+export interface KeywordMarkSegment {
+  text: string;
+  surface: KeywordMarkSurface | null;
+  match?: Exclude<KeywordWordMatch, 'none'>;
+}
+
+export interface KeywordRecentPosition {
+  date: string;
+  position: number | null;
+}
+
+export const KEYWORD_TOP_APP_ROLES = ['own', 'competitor', 'other'] as const;
+export type KeywordTopAppRole = (typeof KEYWORD_TOP_APP_ROLES)[number];
+
+export interface KeywordTopApp {
+  storeAppId: string;
+  title: string;
+  iconUrl: string | null;
+  position: number;
+  role: KeywordTopAppRole;
+}
+
+export const KEYWORD_RECENT_POSITION_DAYS = 7;
+export const KEYWORD_TOP_APPS = 3;
+
 export interface TrackedKeywordItem {
   keywordId: string;
   text: string;
@@ -39,6 +83,7 @@ export interface TrackedKeywordItem {
   active: boolean;
   latestPosition: number | null;
   latestDepth: number | null;
+  latestResultCount?: number | null;
   latestCheckedOn?: string | null;
   previousPosition: number | null;
   positionDelta1d: number | null;
@@ -47,6 +92,8 @@ export interface TrackedKeywordItem {
   positionDeltaFromBest?: number | null;
   daysInTier?: number | null;
   heldTier?: RankMilestoneTier | null;
+  dropStreak?: number | null;
+  uncovered?: boolean;
   traffic: number | null;
   difficulty: number | null;
   volume: number | null;
@@ -60,7 +107,16 @@ export interface TrackedKeywordItem {
   scoreOutdated?: boolean;
   tags?: string[];
   note?: string | null;
+  trackedAt?: string;
+  competitorsInTop10?: number | null;
   playAcquisitions?: PlayAcquisitions | null;
+  matchedIn?: KeywordMarkSegment[];
+  keywordClass?: KeywordClass;
+  keywordClassSource?: KeywordClassSource;
+  lastRankedPosition?: number | null;
+  lastRankedOn?: string | null;
+  recentPositions?: KeywordRecentPosition[];
+  topApps?: KeywordTopApp[] | null;
 }
 
 export interface PlayAcquisitions {
@@ -134,6 +190,37 @@ export interface KeywordUpdateRequest {
   relevance?: number | null;
   tags?: string[];
   note?: string | null;
+  keywordClass?: KeywordClass | null;
+}
+
+export const KEYWORD_CLASSES = [
+  'ownBrand',
+  'competitorBrand',
+  'generic',
+] as const;
+export type KeywordClass = (typeof KEYWORD_CLASSES)[number];
+
+export const KEYWORD_CLASS_SOURCES = ['detected', 'owner'] as const;
+export type KeywordClassSource = (typeof KEYWORD_CLASS_SOURCES)[number];
+
+export const isKeywordClass = (value: unknown): value is KeywordClass =>
+  typeof value === 'string' &&
+  KEYWORD_CLASSES.some((keywordClass) => keywordClass === value);
+
+export const KEYWORD_BULK_ACTIONS = ['pause', 'resume', 'untrack'] as const;
+export type KeywordBulkAction = (typeof KEYWORD_BULK_ACTIONS)[number];
+
+export interface KeywordBulkRequest {
+  action: KeywordBulkAction;
+  keywordIds: string[];
+}
+
+export interface KeywordBulkResult {
+  action: KeywordBulkAction;
+  requested: number;
+  changed: number;
+  unchanged: number;
+  missing: string[];
 }
 
 export interface KeywordAddRequest {

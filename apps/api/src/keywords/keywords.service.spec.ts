@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { utcDayOf } from '@asobeast/shared';
 import { Store } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { QuotaService } from '../auth/quota.service';
@@ -7,6 +8,7 @@ import { Env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { FirstPositionChecks } from './first-position-checks';
 import { KeywordTracker } from './keyword-tracker';
+import * as listingFactsModule from './listing-facts';
 import { KeywordsService } from './keywords.service';
 import { MarketListingRequests } from './market-listing.requests';
 
@@ -15,10 +17,14 @@ const quotaOff = (prisma: PrismaService) =>
     get: (key: string) => (key === 'BILLING_ENABLED' ? false : null),
   } as unknown as ConfigService<Env, true>);
 
-describe('KeywordsService.syncFromSnapshot', () => {
+describe('KeywordsService.trackFromSnapshot', () => {
   const buildQueue = () => ({ add: jest.fn() });
 
-  const buildService = (prisma: unknown, queue: { add: jest.Mock }) =>
+  const buildService = (
+    prisma: unknown,
+    queue: { add: jest.Mock },
+    schedule: jest.Mock = jest.fn(),
+  ) =>
     new KeywordsService(
       prisma as PrismaService,
       new KeywordTracker(
@@ -29,7 +35,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
       ),
       quotaOff(prisma as PrismaService),
       { request: jest.fn() } as unknown as MarketListingRequests,
-      { schedule: jest.fn() } as unknown as FirstPositionChecks,
+      { schedule } as unknown as FirstPositionChecks,
     );
 
   const buildPrisma = () => {
@@ -74,12 +80,14 @@ describe('KeywordsService.syncFromSnapshot', () => {
           Promise<{ count: number }>,
           [
             {
-              data: { source: string; active: boolean }[];
+              data: { keywordId: string; source: string; active: boolean }[];
               skipDuplicates: boolean;
             },
           ]
         >(),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
   };
@@ -110,7 +118,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     );
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
@@ -136,7 +144,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
@@ -145,9 +153,10 @@ describe('KeywordsService.syncFromSnapshot', () => {
         'preguntados',
         'juegos',
         'trivia',
-        'juegos trivia',
+        'preguntas gratis',
       ]),
     );
+    expect(texts).not.toContain('juegos trivia');
     expect(texts.filter((text) => /(^| )(de|para|tu)( |$)/.test(text))).toEqual(
       [],
     );
@@ -168,7 +177,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     expect(data.map((row) => row.text)).toContain('la fitness');
@@ -200,7 +209,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     );
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
@@ -230,11 +239,14 @@ describe('KeywordsService.syncFromSnapshot', () => {
     );
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
-    expect(texts).toEqual(expect.arrayContaining(['la fitness', 'gym cours']));
+    expect(texts).toEqual(
+      expect.arrayContaining(['la fitness', 'gym', 'cours']),
+    );
+    expect(texts).not.toContain('gym cours');
     expect(texts.filter((text) => /(^| )et( |$)/.test(text))).toEqual([]);
   });
 
@@ -260,11 +272,12 @@ describe('KeywordsService.syncFromSnapshot', () => {
     );
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
-    expect(texts).toContain('programmer kanaler');
+    expect(texts).toEqual(expect.arrayContaining(['programmer', 'kanaler']));
+    expect(texts).not.toContain('programmer kanaler');
     expect(texts.filter((text) => /(^| )og( |$)/.test(text))).toEqual([]);
   });
 
@@ -272,7 +285,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     const prisma = buildPrisma();
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     expect(prisma.appSnapshot.findFirst).toHaveBeenCalledTimes(1);
     expect(prisma.appSnapshot.findFirst).toHaveBeenCalledWith(
@@ -286,7 +299,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     const prisma = buildPrisma();
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [tracked] = prisma.trackedKeyword.createMany.mock.calls[0];
     const trackedSources = tracked.data.map((row) => row.source);
@@ -307,7 +320,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     const prisma = buildPrisma();
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
@@ -325,7 +338,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [tracked] = prisma.trackedKeyword.createMany.mock.calls[0];
     const trackedSources = tracked.data.map((row) => row.source);
@@ -343,7 +356,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     expect(prisma.trackedKeyword.createMany.mock.calls[0][0].data).toHaveLength(
       15,
@@ -366,7 +379,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     const [{ data }] = prisma.keyword.createMany.mock.calls[0];
     const texts = data.map((row) => row.text);
@@ -387,7 +400,7 @@ describe('KeywordsService.syncFromSnapshot', () => {
     });
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('rival');
+    await service.trackFromSnapshot('rival');
 
     expect(prisma.trackedKeyword.createMany).not.toHaveBeenCalled();
     expect(prisma.keyword.createMany).not.toHaveBeenCalled();
@@ -398,9 +411,88 @@ describe('KeywordsService.syncFromSnapshot', () => {
     prisma.appSnapshot.findFirst.mockResolvedValue(null);
     const service = buildService(prisma, buildQueue());
 
-    await service.syncFromSnapshot('app1');
+    await service.trackFromSnapshot('app1');
 
     expect(prisma.trackedKeyword.createMany).not.toHaveBeenCalled();
+  });
+
+  it('tracks the phrases of an import without queueing a check or a score', async () => {
+    const prisma = buildPrisma();
+    const queue = buildQueue();
+    const schedule = jest.fn();
+    const service = buildService(prisma, queue, schedule);
+
+    const tracked = await service.trackFromSnapshot('app1');
+
+    const [{ data }] = prisma.trackedKeyword.createMany.mock.calls[0];
+    expect(tracked).toEqual(data.map((row) => row.keywordId));
+    expect(tracked.length).toBeGreaterThan(0);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('checks the phrases a later snapshot adds before scoring them', async () => {
+    const prisma = buildPrisma();
+    prisma.trackedKeyword.findMany.mockResolvedValue([{ keywordId: 'kw1' }]);
+    const queue = buildQueue();
+    const schedule = jest.fn();
+    const service = buildService(prisma, queue, schedule);
+
+    await service.syncFromLaterSnapshot('app1');
+
+    const [{ data }] = prisma.trackedKeyword.createMany.mock.calls[0];
+    const added = data
+      .map((row) => row.keywordId)
+      .filter((keywordId) => keywordId !== 'kw1');
+    expect(added.length).toBeGreaterThan(0);
+    expect(prisma.trackedKeyword.findMany).toHaveBeenCalledWith({
+      where: {
+        appId: 'app1',
+        keywordId: { in: data.map((row) => row.keywordId) },
+      },
+      select: { keywordId: true },
+    });
+    expect(schedule).toHaveBeenCalledWith('app1', added);
+    expect(schedule.mock.invocationCallOrder[0]).toBeLessThan(
+      queue.add.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('stops tracking the phrases it added when their checks cannot be queued', async () => {
+    const prisma = buildPrisma();
+    prisma.trackedKeyword.findMany.mockResolvedValue([{ keywordId: 'kw1' }]);
+    const queue = buildQueue();
+    const schedule = jest
+      .fn()
+      .mockRejectedValue(new Error('redis is unreachable'));
+    const service = buildService(prisma, queue, schedule);
+
+    await expect(service.syncFromLaterSnapshot('app1')).rejects.toThrow(
+      'redis is unreachable',
+    );
+
+    const [, added] = schedule.mock.calls[0] as [string, string[]];
+    expect(added).not.toContain('kw1');
+    expect(prisma.trackedKeyword.deleteMany).toHaveBeenCalledWith({
+      where: { appId: 'app1', keywordId: { in: added } },
+    });
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('checks nothing when a later snapshot adds no phrase', async () => {
+    const prisma = buildPrisma();
+    prisma.app.findUnique.mockResolvedValue({
+      id: 'app1',
+      store: Store.APP_STORE,
+      country: 'us',
+      isCompetitor: true,
+    });
+    const schedule = jest.fn();
+    const service = buildService(prisma, buildQueue(), schedule);
+
+    await service.syncFromLaterSnapshot('app1');
+
+    expect(schedule).not.toHaveBeenCalled();
   });
 });
 
@@ -541,6 +633,7 @@ describe('KeywordsService.listTracked serp volatility', () => {
     source: 'MANUAL',
     active: true,
     relevance: null,
+    createdAt: new Date('2026-10-01T00:00:00.000Z'),
     keyword: { text, country: 'us', rankings: [], metrics: [] },
   });
 
@@ -613,7 +706,9 @@ describe('KeywordsService.listTracked serp volatility', () => {
       ...row,
       keyword: {
         ...row.keyword,
-        rankings: [{ position: 5, date: new Date(), depth: 200 }],
+        rankings: [
+          { position: 5, date: new Date(), depth: 200, resultCount: null },
+        ],
       },
     });
     const prisma = {
@@ -658,6 +753,154 @@ describe('KeywordsService.listTracked serp volatility', () => {
   });
 });
 
+describe('KeywordsService.listTracked competitors in the top 10', () => {
+  const today = () => new Date(`${utcDayOf(new Date())}T00:00:00.000Z`);
+  const daysAgo = (days: number) =>
+    new Date(today().getTime() - days * 24 * 60 * 60 * 1000);
+
+  const buildService = (prisma: unknown) =>
+    new KeywordsService(
+      prisma as PrismaService,
+      new KeywordTracker(
+        prisma as PrismaService,
+        { add: jest.fn() } as unknown as Queue,
+        { add: jest.fn() } as unknown as Queue,
+        new WorkspaceContext(),
+      ),
+      quotaOff(prisma as PrismaService),
+      { request: jest.fn() } as unknown as MarketListingRequests,
+      { schedule: jest.fn() } as unknown as FirstPositionChecks,
+    );
+
+  const trackedRow = (keywordId: string, text: string) => ({
+    keywordId,
+    source: 'MANUAL',
+    active: true,
+    relevance: null,
+    createdAt: new Date('2026-10-01T00:00:00.000Z'),
+    keyword: { text, country: 'us', rankings: [], metrics: [] },
+  });
+
+  const entry = (keywordId: string, date: Date, storeAppId: string) => ({
+    keywordId,
+    date,
+    storeAppId,
+  });
+
+  const buildPrisma = (competitors: string[]) => ({
+    keywordField: { findMany: jest.fn().mockResolvedValue([]) },
+    app: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'app1',
+        store: Store.APP_STORE,
+        country: 'us',
+        storeAppId: 'store1',
+      }),
+      findMany: jest
+        .fn()
+        .mockResolvedValue(competitors.map((storeAppId) => ({ storeAppId }))),
+    },
+    appSnapshot: { findFirst: jest.fn().mockResolvedValue(null) },
+    trackedKeyword: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue([
+          trackedRow('kwFresh', 'habit tracker'),
+          trackedRow('kwStale', 'daily planner'),
+          trackedRow('kwUnchecked', 'sleep timer'),
+        ]),
+    },
+    serpEntry: {
+      findFirst: jest.fn().mockResolvedValue({ date: today() }),
+      findMany: jest
+        .fn()
+        .mockResolvedValue([
+          entry('kwFresh', daysAgo(1), 'c1'),
+          entry('kwFresh', today(), 'c1'),
+          entry('kwFresh', today(), 'store1'),
+          entry('kwFresh', today(), 'c2'),
+          entry('kwFresh', today(), 'x'),
+          entry('kwStale', daysAgo(3), 'c1'),
+        ]),
+    },
+  });
+
+  const listWithFacts = (prisma: ReturnType<typeof buildPrisma>) =>
+    buildService(prisma).listTracked('app1', undefined, undefined, {
+      competitorFacts: true,
+    });
+
+  it('leaves the count off and reads no competitor when not asked', async () => {
+    const prisma = buildPrisma(['c1']);
+
+    const items = await buildService(prisma).listTracked('app1');
+
+    expect(prisma.app.findMany).not.toHaveBeenCalled();
+    for (const item of items) {
+      expect(item).not.toHaveProperty('competitorsInTop10');
+    }
+  });
+
+  it('counts the distinct competitors of the newest day', async () => {
+    const prisma = buildPrisma(['c1', 'c2']);
+
+    const items = await listWithFacts(prisma);
+
+    expect(prisma.app.findMany).toHaveBeenCalledWith({
+      where: { primaryAppId: 'app1', isCompetitor: true },
+      select: { storeAppId: true },
+    });
+    expect(
+      items.find((item) => item.keywordId === 'kwFresh')?.competitorsInTop10,
+    ).toBe(2);
+  });
+
+  it('answers null for a keyword with no snapshot or an old one', async () => {
+    const byId = new Map(
+      (await listWithFacts(buildPrisma(['c1']))).map((item) => [
+        item.keywordId,
+        item,
+      ]),
+    );
+
+    expect(byId.get('kwUnchecked')?.competitorsInTop10).toBeNull();
+    expect(byId.get('kwStale')?.competitorsInTop10).toBeNull();
+  });
+
+  it('answers null for every keyword of an app with no competitor', async () => {
+    const items = await listWithFacts(buildPrisma([]));
+
+    expect(items.map((item) => item.competitorsInTop10)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  describe('coverage facts', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('asks the listing facts for coverage only when the list asks for it', async () => {
+      const facts = jest
+        .spyOn(listingFactsModule, 'listingFacts')
+        .mockResolvedValue({ snapshotText: '' });
+
+      await buildService(buildPrisma([])).listTracked(
+        'app1',
+        undefined,
+        undefined,
+        { coverageFacts: true },
+      );
+      await buildService(buildPrisma([])).listTracked('app1');
+
+      expect(facts.mock.calls.map((call) => call[3])).toEqual([
+        { coverage: true },
+        { coverage: undefined },
+      ]);
+    });
+  });
+});
+
 describe('KeywordsService.listTracked play acquisitions', () => {
   const buildService = (prisma: unknown) =>
     new KeywordsService(
@@ -678,6 +921,7 @@ describe('KeywordsService.listTracked play acquisitions', () => {
     source: 'MANUAL',
     active: true,
     relevance: null,
+    createdAt: new Date('2026-10-01T00:00:00.000Z'),
     keyword: { text, country: 'us', rankings: [], metrics: [] },
   });
 
@@ -944,5 +1188,155 @@ describe('KeywordsService country tracking', () => {
     expect(summary.findIndex((row) => row.country === 'pl')).toBeLessThan(
       summary.findIndex((row) => row.country === 'de'),
     );
+  });
+});
+
+describe('KeywordsService keyword class', () => {
+  const homeApp = {
+    id: 'app1',
+    store: Store.APP_STORE,
+    country: 'us',
+    storeAppId: 's',
+  };
+  const brandRow = {
+    name: 'Forest: Stay Focused',
+    snapshots: [{ raw: { developer: 'Seekrtech Inc.' } }],
+    competitors: [{ name: 'Todoist - To-Do List' }],
+  };
+  const tracked = (keywordId: string, text: string) => ({
+    keywordId,
+    source: 'MANUAL',
+    active: true,
+    relevance: null,
+    tags: [],
+    note: null,
+    keywordClass: null,
+    createdAt: new Date('2026-10-01T00:00:00.000Z'),
+    keyword: {
+      text,
+      country: 'us',
+      store: 'APP_STORE',
+      rankings: [],
+      metrics: [],
+    },
+  });
+
+  const buildPrisma = () => {
+    const prisma = {
+      keywordField: { findMany: jest.fn().mockResolvedValue([]) },
+      app: {
+        findFirst: jest.fn(({ select }: { select: { name?: boolean } }) =>
+          Promise.resolve(select.name ? brandRow : homeApp),
+        ),
+      },
+      appSnapshot: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      appLocalization: { findMany: jest.fn().mockResolvedValue([]) },
+      trackedKeyword: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            tracked('kwOwn', 'forest'),
+            tracked('kwRival', 'todoist'),
+            tracked('kwGeneric', 'habit tracker'),
+          ]),
+        findUnique: jest.fn().mockResolvedValue({
+          active: true,
+          keyword: { store: Store.APP_STORE, country: 'us' },
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      serpEntry: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    return prisma;
+  };
+
+  const buildService = (prisma: ReturnType<typeof buildPrisma>) =>
+    new KeywordsService(
+      prisma as unknown as PrismaService,
+      new KeywordTracker(
+        prisma as unknown as PrismaService,
+        { add: jest.fn() } as unknown as Queue,
+        { add: jest.fn() } as unknown as Queue,
+        new WorkspaceContext(),
+      ),
+      quotaOff(prisma as unknown as PrismaService),
+      { request: jest.fn() } as unknown as MarketListingRequests,
+      { schedule: jest.fn() } as unknown as FirstPositionChecks,
+    );
+
+  const brandQueries = (prisma: ReturnType<typeof buildPrisma>) =>
+    (
+      prisma.app.findFirst.mock.calls as [{ select: { name?: boolean } }][]
+    ).filter(([args]) => args.select.name).length;
+
+  it('answers the class of every keyword when the list asks for it', async () => {
+    const prisma = buildPrisma();
+    const items = await buildService(prisma).listTracked(
+      'app1',
+      undefined,
+      undefined,
+      { brandFacts: true },
+    );
+    expect(
+      Object.fromEntries(
+        items.map((item) => [
+          item.keywordId,
+          [item.keywordClass, item.keywordClassSource],
+        ]),
+      ),
+    ).toEqual({
+      kwOwn: ['ownBrand', 'detected'],
+      kwRival: ['competitorBrand', 'detected'],
+      kwGeneric: ['generic', 'detected'],
+    });
+    expect(brandQueries(prisma)).toBe(1);
+  });
+
+  it('reads no brand profile and answers no class without the option', async () => {
+    const prisma = buildPrisma();
+    const items = await buildService(prisma).listTracked('app1');
+    expect(brandQueries(prisma)).toBe(0);
+    expect(items.every((item) => !('keywordClass' in item))).toBe(true);
+  });
+
+  it('answers the class after an update', async () => {
+    const prisma = buildPrisma();
+    const item = await buildService(prisma).updateKeyword('app1', 'kwOwn', {
+      note: 'x',
+    });
+    expect(item.keywordClass).toBe('ownBrand');
+    expect(item.keywordClassSource).toBe('detected');
+  });
+
+  const updateData = (prisma: ReturnType<typeof buildPrisma>) =>
+    (prisma.trackedKeyword.update.mock.calls as [{ data: unknown }][])[0][0]
+      .data;
+
+  it("stores the owner's class and nothing else", async () => {
+    const prisma = buildPrisma();
+    await buildService(prisma).updateKeyword('app1', 'kwOwn', {
+      keywordClass: 'ownBrand',
+    });
+    expect(updateData(prisma)).toEqual({ keywordClass: 'ownBrand' });
+  });
+
+  it("clears the owner's class with null", async () => {
+    const prisma = buildPrisma();
+    await buildService(prisma).updateKeyword('app1', 'kwOwn', {
+      keywordClass: null,
+    });
+    expect(updateData(prisma)).toEqual({ keywordClass: null });
+  });
+
+  it('leaves the class alone when the update does not name it', async () => {
+    const prisma = buildPrisma();
+    await buildService(prisma).updateKeyword('app1', 'kwOwn', { note: 'x' });
+    expect(updateData(prisma)).toEqual({ note: 'x' });
   });
 });

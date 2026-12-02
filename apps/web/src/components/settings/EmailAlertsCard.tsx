@@ -6,7 +6,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { EmailAlertItem, WebhookEvent } from "@asobeast/shared";
+import type { EmailAlertItem, EssentialAlertsNeed } from "@asobeast/shared";
 import {
   ApiError,
   deleteEmailAlert,
@@ -27,7 +27,14 @@ import {
   AlertChannelList,
 } from "./alert-channel/AlertChannelCard";
 import { AddEmailAlertDialog } from "./AddEmailAlertDialog";
+import type { AlertSubscriptionChange } from "./alert-event-copy";
 import { AlertChannelRow } from "./alert-channel/AlertChannelRow";
+import {
+  ESSENTIAL_ALERTS_EMPTY,
+  essentialNeedCopy,
+} from "./essential-alerts-copy";
+import { EssentialAlertsNotice } from "./essential-alerts-notice";
+import { PanelBody } from "./SettingsPanel";
 import { useSharedFlight, useSingleFlight } from "@/lib/single-flight";
 
 const SMTP_VARS = [
@@ -47,14 +54,15 @@ function EmailAlertRow({ alert }: { alert: EmailAlertItem }) {
     onSuccess: () => invalidateEmailAlertMutation(queryClient),
     onError: () => toast.error("Could not update email alert"),
   });
+  const toggleOnce = useSingleFlight(toggle);
 
   const editEvents = useMutation({
-    mutationFn: (events: WebhookEvent[]) =>
-      updateEmailAlert(alert.id, { events }),
+    mutationFn: (change: AlertSubscriptionChange) =>
+      updateEmailAlert(alert.id, change),
     onSuccess: (saved) => {
       seedEmailAlert(queryClient, saved);
       invalidateEmailAlertMutation(queryClient);
-      toast.success("Email alert events saved");
+      toast.success("Email alert rules saved");
     },
     onError: () => toast.error("Could not save the email alert events"),
   });
@@ -108,6 +116,11 @@ function EmailAlertRow({ alert }: { alert: EmailAlertItem }) {
       channel="email"
       id={alert.id}
       events={alert.events}
+      confirmDrops={alert.confirmDrops === true}
+      reviewScores={alert.reviewScores}
+      ratingDropTenths={alert.ratingDropTenths}
+      rankDropThreshold={alert.rankDropThreshold}
+      essential={alert.essential === true}
       awaiting={
         awaitsConfirmation(alert)
           ? {
@@ -119,7 +132,7 @@ function EmailAlertRow({ alert }: { alert: EmailAlertItem }) {
       }
       active={alert.active}
       activePending={toggle.isPending}
-      onActiveChange={(active) => toggle.mutate(active)}
+      onActiveChange={toggleOnce}
       confirmTitle="Delete this email alert?"
       confirmDescription={`AsoBeast will stop emailing ${alert.email}. This cannot be undone.`}
       testPending={test.isPending}
@@ -132,46 +145,48 @@ function EmailAlertRow({ alert }: { alert: EmailAlertItem }) {
   );
 }
 
-function SetupHint() {
+function SetupHint({ need }: { need: EssentialAlertsNeed | null | undefined }) {
   return (
-    <div className="rounded-xl border border-dashed p-6 text-sm text-muted-foreground">
+    <PanelBody className="text-body text-muted-foreground">
       <p className="font-medium text-foreground">Email alerts are disabled.</p>
-      <p className="mt-1">
-        Set the SMTP environment variables on the API to enable them:
+      <p>Set the SMTP environment variables on the API to enable them:</p>
+      <p translate="no" className="font-mono text-caption text-foreground">
+        {SMTP_VARS.join(" ")}
       </p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {SMTP_VARS.map((name) => (
-          <code
-            key={name}
-            className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
-          >
-            {name}
-          </code>
-        ))}
-      </div>
-      <p className="mt-3">
-        <code className="font-mono text-xs">SMTP_HOST</code> and{" "}
-        <code className="font-mono text-xs">SMTP_FROM</code> are required.
+      <p>
+        <code className="font-mono text-caption">SMTP_HOST</code> and{" "}
+        <code className="font-mono text-caption">SMTP_FROM</code> are required.
       </p>
-    </div>
+      <EssentialAlertsNotice need={need} />
+    </PanelBody>
   );
 }
 
 export function EmailAlertsCard() {
   const { data: config } = useSuspenseQuery(alertsConfigOptions);
   const { data } = useSuspenseQuery(emailAlertsOptions);
+  const essentialNeed =
+    config.essentialAlertsPending === false
+      ? undefined
+      : config.essentialAlertsNeed;
 
   return (
     <AlertChannelCard
       title="Email"
       action={config.emailEnabled ? <AddEmailAlertDialog /> : null}
     >
+      {config.emailEnabled && essentialNeedCopy(essentialNeed) ? (
+        <PanelBody className="border-b border-border-subtle">
+          <EssentialAlertsNotice need={essentialNeed} />
+        </PanelBody>
+      ) : null}
       {!config.emailEnabled ? (
-        <SetupHint />
+        <SetupHint need={essentialNeed} />
       ) : data.length === 0 ? (
         <AlertChannelEmpty>
-          No email alerts yet. Add a recipient to receive metadata and rank
-          alerts by email.
+          {essentialNeed === null
+            ? ESSENTIAL_ALERTS_EMPTY
+            : "No email alerts yet. Add a recipient to receive metadata and rank alerts by email."}
         </AlertChannelEmpty>
       ) : (
         <AlertChannelList label="Configured email alerts and their subscribed events.">

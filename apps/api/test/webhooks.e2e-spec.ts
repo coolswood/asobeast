@@ -158,6 +158,93 @@ describe('WebhooksController (e2e)', () => {
     ]);
   });
 
+  it('accepts, keeps and replaces the star filter of a new review webhook', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['review.new'],
+        reviewScores: [2, 1],
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook).toMatchObject({
+      events: ['review.new'],
+      reviewScores: [1, 2],
+    });
+
+    const listed = await api.get('/webhooks').expect(200);
+    expect((listed.body as WebhookItem[])[0].reviewScores).toEqual([1, 2]);
+
+    const kept = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ events: ['review.new', 'rank.dropped'] })
+      .expect(200);
+    expect((kept.body as WebhookItem).reviewScores).toEqual([1, 2]);
+
+    const replaced = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ reviewScores: [5] })
+      .expect(200);
+    expect((replaced.body as WebhookItem).reviewScores).toEqual([5]);
+
+    const everyStar = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ reviewScores: [5, 4, 3, 2, 1] })
+      .expect(200);
+    expect((everyStar.body as WebhookItem).reviewScores).toEqual([]);
+
+    const narrowed = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ reviewScores: [3] })
+      .expect(200);
+    expect((narrowed.body as WebhookItem).reviewScores).toEqual([3]);
+    const cleared = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ reviewScores: [] })
+      .expect(200);
+    expect((cleared.body as WebhookItem).reviewScores).toEqual([]);
+  });
+
+  it('stores every star for a webhook created without a filter', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['review.new'],
+      })
+      .expect(201);
+
+    expect((created.body as WebhookItem).reviewScores).toEqual([]);
+  });
+
+  it('refuses a star outside one to five with a 400 envelope', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['review.new'],
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+
+    const response = await api
+      .patch(`/webhooks/${webhook.id}?token=secret`)
+      .send({ reviewScores: [9] })
+      .expect(400);
+    const body = response.body as ApiErrorEnvelope;
+    expect(body.path).toBe(`/webhooks/${webhook.id}`);
+    expect(JSON.stringify(body.message)).toContain('reviewScores');
+    await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['review.new'],
+        reviewScores: '5',
+      })
+      .expect(400);
+  });
+
   it('replaces only the events of a signed webhook', async () => {
     const created = await api
       .post('/webhooks')
@@ -184,6 +271,320 @@ describe('WebhooksController (e2e)', () => {
     expect(stored.secret).toBe('supersecret');
     expect(stored.url).toBe('https://hooks.example.com/asobeast');
   });
+
+  it('subscribes to the store availability events', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['app.delisted', 'app.unlisted_market'],
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook.events).toEqual(['app.delisted', 'app.unlisted_market']);
+    const listed = await api.get('/webhooks').expect(200);
+    expect(listed.body as WebhookItem[]).toContainEqual(
+      expect.objectContaining({ id: webhook.id }),
+    );
+    const patched = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ events: ['app.delisted'] })
+      .expect(200);
+    expect((patched.body as WebhookItem).events).toEqual(['app.delisted']);
+  });
+
+  it('subscribes to rating drops and review spikes', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rating.dropped', 'review.spike'],
+        ratingDropTenths: 2,
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook).toMatchObject({
+      events: ['rating.dropped', 'review.spike'],
+      ratingDropTenths: 2,
+    });
+    const listed = await api.get('/webhooks').expect(200);
+    expect(listed.body as WebhookItem[]).toContainEqual(
+      expect.objectContaining({
+        id: webhook.id,
+        events: ['rating.dropped', 'review.spike'],
+      }),
+    );
+
+    const patched = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ events: ['review.spike'] })
+      .expect(200);
+    expect(patched.body as WebhookItem).toMatchObject({
+      events: ['review.spike'],
+      ratingDropTenths: 2,
+    });
+    await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rating.vanished'],
+      })
+      .expect(400);
+  });
+
+  it('settles the default alerts marker on the first creation only', async () => {
+    await prisma.workspace.update({
+      where: { id: DEFAULT_WORKSPACE_ID },
+      data: { defaultAlertsAt: null },
+    });
+    const marker = async () =>
+      (
+        await prisma.workspace.findUniqueOrThrow({
+          where: { id: DEFAULT_WORKSPACE_ID },
+        })
+      ).defaultAlertsAt;
+
+    const first = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+      })
+      .expect(201);
+    const settled = await marker();
+    expect(settled).not.toBeNull();
+
+    await api.delete(`/webhooks/${(first.body as WebhookItem).id}`).expect(204);
+    await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.first'],
+      })
+      .expect(201);
+    expect(await marker()).toEqual(settled);
+  });
+
+  it('stores, answers, patches and clears the rank drop threshold', async () => {
+    const plain = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+      })
+      .expect(201);
+    expect((plain.body as WebhookItem).rankDropThreshold).toBeNull();
+
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+        rankDropThreshold: 10,
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook.rankDropThreshold).toBe(10);
+    const listed = await api.get('/webhooks').expect(200);
+    expect(listed.body as WebhookItem[]).toContainEqual(
+      expect.objectContaining({ id: webhook.id, rankDropThreshold: 10 }),
+    );
+
+    const path = `/webhooks/${webhook.id}`;
+    const changed = await api
+      .patch(path)
+      .send({ rankDropThreshold: 3 })
+      .expect(200);
+    expect(changed.body as WebhookItem).toMatchObject({
+      rankDropThreshold: 3,
+      events: ['rank.dropped'],
+    });
+    const kept = await api
+      .patch(path)
+      .send({ events: ['rank.first'] })
+      .expect(200);
+    expect((kept.body as WebhookItem).rankDropThreshold).toBe(3);
+    const cleared = await api
+      .patch(path)
+      .send({ rankDropThreshold: null })
+      .expect(200);
+    expect((cleared.body as WebhookItem).rankDropThreshold).toBeNull();
+    const stored = await prisma.webhook.findUniqueOrThrow({
+      where: { id: webhook.id },
+    });
+    expect(stored.rankDropThreshold).toBeNull();
+
+    for (const rankDropThreshold of [0, 201, 1.5]) {
+      await api
+        .post('/webhooks')
+        .send({
+          url: 'https://hooks.example.com/asobeast',
+          events: ['rank.dropped'],
+          rankDropThreshold,
+        })
+        .expect(400);
+      await api.patch(path).send({ rankDropThreshold }).expect(400);
+    }
+  });
+
+  it('stores, answers and patches the rating drop threshold', async () => {
+    const plain = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+      })
+      .expect(201);
+    expect((plain.body as WebhookItem).ratingDropTenths).toBe(1);
+    const stored = await prisma.webhook.findUniqueOrThrow({
+      where: { id: (plain.body as WebhookItem).id },
+    });
+    expect(stored.ratingDropTenths).toBeNull();
+
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+        ratingDropTenths: 3,
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook.ratingDropTenths).toBe(3);
+    const listed = await api.get('/webhooks').expect(200);
+    expect(listed.body as WebhookItem[]).toContainEqual(
+      expect.objectContaining({ id: webhook.id, ratingDropTenths: 3 }),
+    );
+
+    const changed = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ ratingDropTenths: 2 })
+      .expect(200);
+    expect((changed.body as WebhookItem).ratingDropTenths).toBe(2);
+    const kept = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ events: ['rank.first'] })
+      .expect(200);
+    expect((kept.body as WebhookItem).ratingDropTenths).toBe(2);
+
+    for (const ratingDropTenths of [0, 11]) {
+      await api
+        .patch(`/webhooks/${webhook.id}`)
+        .send({ ratingDropTenths })
+        .expect(400);
+    }
+    const after = await prisma.webhook.findUniqueOrThrow({
+      where: { id: webhook.id },
+    });
+    expect(after.ratingDropTenths).toBe(2);
+  });
+
+  it('creates a webhook without confirmed drops by default', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+
+    expect(webhook.confirmDrops).toBe(false);
+    const stored = await prisma.webhook.findUniqueOrThrow({
+      where: { id: webhook.id },
+    });
+    expect(stored.confirmDrops).toBe(false);
+  });
+
+  it('keeps confirmed drops through the list and an events patch', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+        confirmDrops: true,
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+    expect(webhook.confirmDrops).toBe(true);
+
+    const listed = await api.get('/webhooks').expect(200);
+    expect(listed.body as WebhookItem[]).toEqual([
+      expect.objectContaining({ id: webhook.id, confirmDrops: true }),
+    ]);
+
+    const patched = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ events: ['rank.milestone'] })
+      .expect(200);
+    expect(patched.body as WebhookItem).toMatchObject({
+      events: ['rank.milestone'],
+      confirmDrops: true,
+    });
+  });
+
+  it('turns confirmed drops off and keeps the url, events and secret', async () => {
+    const created = await api
+      .post('/webhooks')
+      .send({
+        url: 'https://hooks.example.com/asobeast',
+        events: ['rank.dropped'],
+        secret: 'supersecret',
+        confirmDrops: true,
+      })
+      .expect(201);
+    const webhook = created.body as WebhookItem;
+
+    const patched = await api
+      .patch(`/webhooks/${webhook.id}`)
+      .send({ confirmDrops: false })
+      .expect(200);
+
+    expect(patched.body as WebhookItem).toMatchObject({
+      url: 'https://hooks.example.com/asobeast',
+      events: ['rank.dropped'],
+      hasSecret: true,
+      confirmDrops: false,
+    });
+    const stored = await prisma.webhook.findUniqueOrThrow({
+      where: { id: webhook.id },
+    });
+    expect(stored.secret).toBe('supersecret');
+    expect(stored.confirmDrops).toBe(false);
+  });
+
+  it.each([null, 'yes'])(
+    'refuses confirmDrops %p on create and on patch',
+    async (confirmDrops) => {
+      await api
+        .post('/webhooks')
+        .send({
+          url: 'https://hooks.example.com/asobeast',
+          events: ['rank.dropped'],
+          confirmDrops,
+        })
+        .expect(400);
+      const created = await api
+        .post('/webhooks')
+        .send({
+          url: 'https://hooks.example.com/asobeast',
+          events: ['rank.dropped'],
+          confirmDrops: true,
+        })
+        .expect(201);
+      const webhook = created.body as WebhookItem;
+
+      await api
+        .patch(`/webhooks/${webhook.id}`)
+        .send({ confirmDrops })
+        .expect(400);
+
+      const stored = await prisma.webhook.findUniqueOrThrow({
+        where: { id: webhook.id },
+      });
+      expect(stored.confirmDrops).toBe(true);
+    },
+  );
 
   it('rejects an invalid url', async () => {
     await api
@@ -373,6 +774,21 @@ describe('WebhooksController (e2e)', () => {
       expect(JSON.parse(init.body)).toHaveProperty(key);
     },
   );
+
+  it('stores an empty star filter for a webhook created without one', async () => {
+    const webhook = await prisma.webhook.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        url: 'https://hooks.example.com/asobeast',
+        events: ['review.negative'],
+      },
+    });
+
+    const stored = await prisma.webhook.findUniqueOrThrow({
+      where: { id: webhook.id },
+    });
+    expect(stored.reviewScores).toEqual([]);
+  });
 
   it('reports a private target as undelivered without reaching the network', async () => {
     const webhook = await prisma.webhook.create({

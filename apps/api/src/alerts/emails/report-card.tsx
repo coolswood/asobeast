@@ -1,6 +1,12 @@
 import type { ReactNode } from 'react';
 import { Column, Img, Link, Row, Section, Text } from 'react-email';
-import type { ReportApp, ReportGroup } from '../report/report';
+import { INK_LINK } from '../../mail/email-theme';
+import {
+  isRankMoveGroup,
+  type ReportApp,
+  type ReportGroup,
+} from '../report/report';
+import { omissionWords } from '../report/report-blocks';
 import { identityLine } from '../report/storefront';
 import { ReportRowView } from './report-rows';
 
@@ -25,10 +31,7 @@ export function CardHeader({ app }: { app: ReportApp }) {
       <Column className="align-top">
         <Text className="m-0 text-[15px] font-semibold leading-[22px] text-ink dark:text-night-ink">
           {app.link ? (
-            <Link
-              href={app.link.href}
-              className="text-ink underline dark:text-night-ink"
-            >
+            <Link href={app.link.href} className={INK_LINK}>
               {name}
             </Link>
           ) : (
@@ -36,7 +39,7 @@ export function CardHeader({ app }: { app: ReportApp }) {
           )}
         </Text>
         {subtitle && (
-          <Text className="m-0 text-[13px] leading-[18px] text-muted dark:text-night-muted">
+          <Text className="m-0 text-[13px] leading-[18px] text-ink-2 dark:text-night-ink-2">
             {subtitle}
           </Text>
         )}
@@ -47,27 +50,22 @@ export function CardHeader({ app }: { app: ReportApp }) {
 
 export function ReportNote({ children }: { children: ReactNode }) {
   return (
-    <Text className="m-0 mt-[8px] text-[13px] leading-[20px] text-muted dark:text-night-muted">
+    <Text className="m-0 mt-[8px] text-[13px] leading-[20px] text-ink-2 dark:text-night-ink-2">
       {children}
     </Text>
   );
 }
 
 function GroupNote({ group }: { group: ReportGroup }) {
-  const hidden = group.total - group.rows.length;
-  if (hidden <= 0) return null;
+  const words = omissionWords(group);
+  if (!words) return null;
+  if (!group.link) return <ReportNote>{words}</ReportNote>;
   return (
     <ReportNote>
-      {group.link ? (
-        <Link
-          href={group.link.href}
-          className="text-brand-ink underline dark:text-brand"
-        >
-          {group.link.label}
-        </Link>
-      ) : (
-        `+${hidden} more`
-      )}
+      {isRankMoveGroup(group.kind) ? `${words} · ` : null}
+      <Link href={group.link.href} className={INK_LINK}>
+        {group.link.label}
+      </Link>
     </ReportNote>
   );
 }
@@ -91,10 +89,7 @@ function CompetitorsNote({ app }: { app: ReportApp }) {
   return (
     <ReportNote>
       {app.competitorsLink ? (
-        <Link
-          href={app.competitorsLink.href}
-          className="text-brand-ink underline dark:text-brand"
-        >
+        <Link href={app.competitorsLink.href} className={INK_LINK}>
           {app.competitorsLink.label}
         </Link>
       ) : (

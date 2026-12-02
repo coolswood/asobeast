@@ -1,23 +1,34 @@
-import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
-import { Queue } from 'bullmq';
-import { AlertPayload } from '@asobeast/shared';
+import { AlertPayload, WebhookEvent } from '@asobeast/shared';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
 import { Env } from '../config/env';
-import {
-  DeliverAlertPayload,
-  DeliverEmailPayload,
-  JOBS,
-  QUEUES,
-} from '../jobs/jobs.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AlertAppIdentities } from './alert-app-identities';
-import { ALERT_BACKOFF } from './alert-delivery-flow';
 import { DELIVERABLE_EMAIL_ALERTS } from './deliverable-email-alerts';
+import { InstantDeliveries } from './instant-deliveries';
 import { MailerService } from './mailer.service';
 import { OutboxRow, outboxRows } from './outbox-rows';
+
+function outboxWrite(row: OutboxRow, settledAt: Date | null) {
+  const data = {
+    event: row.event,
+    appId: row.appId,
+    keywordId: row.keywordId,
+    payload: row.payload as unknown as Prisma.InputJsonValue,
+  };
+  if (settledAt === null) {
+    return {
+      where: { dedupeKey: row.dedupeKey, flushedAt: null, flushId: null },
+      data,
+    };
+  }
+  return {
+    where: { dedupeKey: row.dedupeKey },
+    data: { ...data, flushedAt: settledAt },
+  };
+}
 
 @Injectable()
 export class AlertsDispatcher {
@@ -27,26 +38,35 @@ export class AlertsDispatcher {
     private readonly prisma: PrismaService,
     private readonly mailer: MailerService,
     private readonly config: ConfigService<Env, true>,
-    @InjectQueue(QUEUES.ALERTS)
-    private readonly queue: Queue<DeliverAlertPayload | DeliverEmailPayload>,
     private readonly workspace: WorkspaceContext,
     private readonly identities: AlertAppIdentities,
+    private readonly deliveries: InstantDeliveries,
   ) {}
 
   async dispatch(raw: AlertPayload): Promise<void> {
     try {
       const payload = await this.identities.attach(raw);
       if (this.batched(payload)) {
-        await this.collect(payload);
+        await this.collect(payload, null);
         return;
       }
-      await Promise.all([
-        this.dispatchWebhooks(payload),
-        this.dispatchEmails(payload),
-      ]);
+      await this.recordSettled(payload);
+      await this.deliveries.enqueue(payload);
     } catch (error) {
       this.logger.warn(`alert dispatch failed: ${(error as Error).message}`);
     }
+  }
+
+  async listensTo(event: WebhookEvent): Promise<boolean> {
+    const webhooks = await this.prisma.webhook.count({
+      where: { active: true, events: { has: event } },
+    });
+    if (webhooks > 0) return true;
+    if (!this.mailer.enabled) return false;
+    const emails = await this.prisma.emailAlert.count({
+      where: { ...DELIVERABLE_EMAIL_ALERTS, events: { has: event } },
+    });
+    return emails > 0;
   }
 
   private batched(payload: AlertPayload): boolean {
@@ -58,20 +78,29 @@ export class AlertsDispatcher {
     );
   }
 
-  private async collect(payload: AlertPayload): Promise<void> {
-    for (const row of outboxRows(payload)) {
-      await this.collectRow(row);
+  private async recordSettled(payload: AlertPayload): Promise<void> {
+    try {
+      await this.collect(payload, new Date());
+    } catch (error) {
+      this.logger.warn(`alert record failed: ${(error as Error).message}`);
     }
   }
 
-  private async collectRow(row: OutboxRow): Promise<void> {
-    const json = row.payload as unknown as Prisma.InputJsonValue;
-    const data = { event: row.event, appId: row.appId, payload: json };
-    const where = { dedupeKey: row.dedupeKey, flushedAt: null, flushId: null };
-    const updated = await this.prisma.alertEvent.updateMany({
-      where,
-      data,
-    });
+  private async collect(
+    payload: AlertPayload,
+    settledAt: Date | null,
+  ): Promise<void> {
+    for (const row of outboxRows(payload)) {
+      await this.collectRow(row, settledAt);
+    }
+  }
+
+  private async collectRow(
+    row: OutboxRow,
+    settledAt: Date | null,
+  ): Promise<void> {
+    const { where, data } = outboxWrite(row, settledAt);
+    const updated = await this.prisma.alertEvent.updateMany({ where, data });
     if (updated.count > 0) return;
     try {
       await this.prisma.alertEvent.create({
@@ -90,51 +119,5 @@ export class AlertsDispatcher {
       }
       await this.prisma.alertEvent.updateMany({ where, data });
     }
-  }
-
-  private async dispatchWebhooks(payload: AlertPayload): Promise<void> {
-    const webhooks = await this.prisma.webhook.findMany({
-      where: { active: true, events: { has: payload.event } },
-      select: { id: true },
-    });
-    const scope = this.workspace.scopeFor('instant alert delivery');
-    await Promise.all(
-      webhooks.map((webhook) =>
-        this.queue.add(
-          JOBS.DELIVER_ALERT,
-          {
-            webhookId: webhook.id,
-            payload,
-            ...scope,
-          },
-          { backoff: ALERT_BACKOFF },
-        ),
-      ),
-    );
-  }
-
-  private async dispatchEmails(payload: AlertPayload): Promise<void> {
-    if (!this.mailer.enabled) {
-      this.logger.debug(`email disabled, skipping ${payload.event} fan-out`);
-      return;
-    }
-    const alerts = await this.prisma.emailAlert.findMany({
-      where: { ...DELIVERABLE_EMAIL_ALERTS, events: { has: payload.event } },
-      select: { id: true },
-    });
-    const scope = this.workspace.scopeFor('instant alert delivery');
-    await Promise.all(
-      alerts.map((alert) =>
-        this.queue.add(
-          JOBS.DELIVER_EMAIL,
-          {
-            emailAlertId: alert.id,
-            payload,
-            ...scope,
-          },
-          { backoff: ALERT_BACKOFF },
-        ),
-      ),
-    );
   }
 }

@@ -18,7 +18,7 @@ test("web liveness is independent from the api", async ({ request }) => {
   });
 });
 
-test("home renders the portfolio grid with totals and per-app cards", async ({
+test("home renders the portfolio table with totals and per-app rows", async ({
   page,
 }) => {
   await page.goto("/");
@@ -46,18 +46,25 @@ test("home renders the portfolio grid with totals and per-app cards", async ({
     page.getByText(first.country.toUpperCase(), { exact: true }).first(),
   ).toBeVisible();
 
-  await expect(page.getByText("Changes this week")).toBeVisible();
+  await expect(
+    page.locator('[data-slot="stat-tile"]').filter({ hasText: "Visibility" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("table", { name: "Apps in this workspace" }),
+  ).toBeVisible();
   await expect(
     page.getByRole("img", { name: "visibility, last 30 days" }).first(),
   ).toBeVisible();
 });
 
-test("recent changes feed renders fixture events on the dashboard", async ({
+test("listing changes feed renders fixture events on the dashboard", async ({
   page,
 }) => {
   await page.goto("/");
 
-  await expect(page.getByText("Across your portfolio")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Listing changes", level: 2 }),
+  ).toBeVisible();
   await expect(page.getByText("Focus Timer Pro")).toBeVisible();
 });
 
@@ -70,7 +77,7 @@ test("settings exposes the weekly digest event", async ({ page }) => {
 
   await page.getByRole("button", { name: "Add webhook" }).first().click();
   await expect(
-    page.getByRole("checkbox", { name: "Weekly digest" }),
+    page.getByRole("switch", { name: "Weekly digest" }),
   ).toBeVisible();
 });
 
@@ -88,6 +95,36 @@ test("settings names the next run in the request budget card", async ({
       "The next run starts Jul 31, 2026, 3:00 AM UTC and is expected to finish around Jul 31, 2026, 3:01 AM UTC, after about 0.02 hours of collection.",
     ),
   ).toBeVisible();
+});
+
+test("settings names the weekly discovery searches beside the daily budget", async ({
+  page,
+  context,
+}) => {
+  const note =
+    "Keyword discovery adds up to 40 searches a week, about 40 requests, outside this daily total.";
+
+  await page.goto("/settings");
+
+  await expect(page.getByText(note)).toBeVisible();
+  await expect(
+    page.getByText("Daily request budget", { exact: true }),
+  ).toBeVisible();
+
+  await context.addCookies([
+    {
+      name: "e2e_budget_quota",
+      value: "undiscovered",
+      domain: "localhost",
+      path: "/",
+    },
+  ]);
+  await page.goto("/settings");
+
+  await expect(
+    page.getByText("Daily request budget", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/^Keyword discovery adds/)).toHaveCount(0);
 });
 
 test("settings lists email alerts and expands their delivery log", async ({

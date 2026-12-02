@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { StoreReportRequest } from '@prisma/client';
-import { UnrecoverableError } from 'bullmq';
 import { toDateKey } from '../analytics/analytics.support';
 import { PrismaService } from '../prisma/prisma.service';
 import type { DiscoveryVariant } from './asc-analytics-api';
@@ -13,6 +12,8 @@ import {
 } from './asc-errors';
 import { DiscoveryHeaderError, DiscoveryLineError } from './discovery-report';
 import { refusalOf } from './asc-http-errors';
+import { AscKeywordFieldSync } from './asc-keyword-field-sync.service';
+import { AscFeaturingSync } from './asc-featuring-sync.service';
 import {
   StoreConnectionService,
   type OpenedConnection,
@@ -22,7 +23,12 @@ import {
   type PendingInstance,
 } from './store-report-applier';
 import { StoreReportRequester } from './store-report-requester';
-import { emptySummary, type SyncSummary } from './store-sync-summary';
+import {
+  StoreConnectionRejectedError,
+  emptySummary,
+  retriesFailures,
+  type SyncSummary,
+} from './store-sync-summary';
 
 const STORE = 'APP_STORE';
 
@@ -44,8 +50,8 @@ const messageOf = (error: unknown): string =>
 
 const listingWait = (error: unknown): string =>
   isNotFound(error)
-    ? 'is gone at Apple and is requested again on the next sync'
-    : 'waits for the next sync';
+    ? 'is gone at Apple and is requested again on the next try'
+    : 'waits for the next try';
 
 const lastErrorOf = (forbidden: boolean, failed: number): string | null =>
   forbidden ? ADMIN_KEY_NEEDED : failed > 0 ? PARTIAL_SYNC : null;
@@ -79,9 +85,11 @@ export class AscReportSync {
     private readonly connections: StoreConnectionService,
     private readonly requester: StoreReportRequester,
     private readonly applier: StoreReportApplier,
+    private readonly keywordFields: AscKeywordFieldSync,
+    private readonly featuring: AscFeaturingSync,
   ) {}
 
-  async run(): Promise<SyncSummary | null> {
+  async run(finalAttempt = true): Promise<SyncSummary | null> {
     const connection = await this.connections.openAppStore();
     if (!connection || connection.status === 'rejected') return null;
     const summary = emptySummary();
@@ -89,17 +97,33 @@ export class AscReportSync {
       const outcome = await this.requester.ensure(connection, STORE);
       summary.apps = outcome.apps;
       summary.failed = outcome.failed;
-      await this.download(connection, summary);
+      try {
+        await this.download(connection, summary);
+      } catch (error) {
+        if (
+          error instanceof AscRateLimitedError ||
+          error instanceof AscRejectedKeyError
+        ) {
+          throw error;
+        }
+        await this.importKeywordFields(summary);
+        await this.importFeaturingReads(summary);
+        throw error;
+      }
+      await this.importKeywordFields(summary);
+      await this.importFeaturingReads(summary);
       await this.connections.markSynced(
         STORE,
         outcome.reportAccess,
-        lastErrorOf(outcome.forbidden, summary.failed),
+        retriesFailures(summary, finalAttempt) && !outcome.forbidden
+          ? connection.lastError
+          : lastErrorOf(outcome.forbidden, summary.failed),
       );
     } catch (error) {
       if (error instanceof AscRejectedKeyError) {
         const reason = refusalOf(error);
         await this.connections.markRejected(STORE, reason);
-        throw new UnrecoverableError(reason);
+        throw new StoreConnectionRejectedError(reason);
       }
       if (!(error instanceof AscRateLimitedError)) throw error;
       summary.rateLimited = true;
@@ -110,6 +134,44 @@ export class AscReportSync {
       );
     }
     return summary;
+  }
+
+  private async importKeywordFields(summary: SyncSummary): Promise<void> {
+    try {
+      const fields = await this.keywordFields.run();
+      summary.fields = fields.fields;
+      summary.fieldsChanged = fields.changed;
+    } catch (error) {
+      if (error instanceof AscRateLimitedError) {
+        summary.rateLimited = true;
+        return;
+      }
+      this.logger.warn(
+        `the keyword field import waits for the next sync: ${messageOf(error)}`,
+      );
+    }
+  }
+
+  private async importFeaturingReads(summary: SyncSummary): Promise<void> {
+    if (summary.rateLimited) {
+      return;
+    }
+    try {
+      const reads = await this.featuring.run();
+      summary.nominations = reads.nominations;
+      summary.promoText = reads.promoText;
+    } catch (error) {
+      if (error instanceof AscRateLimitedError) {
+        summary.rateLimited = true;
+        return;
+      }
+      if (error instanceof AscRejectedKeyError) {
+        throw error;
+      }
+      this.logger.warn(
+        `the featuring reads wait for the next sync: ${messageOf(error)}`,
+      );
+    }
   }
 
   private async download(
@@ -132,7 +194,7 @@ export class AscReportSync {
         blocked.add(lane);
         if (!(error instanceof AscSegmentSizeError)) summary.failed += 1;
         this.logger.warn(
-          `report instance ${item.instance.id} waits for the next sync: ${messageOf(error)}`,
+          `report instance ${item.instance.id} waits for the next try: ${messageOf(error)}`,
         );
       }
     }

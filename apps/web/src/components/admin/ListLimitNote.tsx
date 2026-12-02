@@ -14,11 +14,11 @@ export function ListLimitNote({
   if (total <= shown) return null;
 
   return (
-    <p className="text-sm text-muted-foreground">
+    <p className="text-dense text-muted-foreground">
       {`Showing the newest ${formatNumber(shown)} of ${formatNumber(total)} ${noun}s.`}{" "}
       <Link
         href={adminHref("workspaces")}
-        className="font-medium text-foreground underline underline-offset-4"
+        className="font-medium text-foreground link-underline"
       >
         Open a workspace
       </Link>{" "}

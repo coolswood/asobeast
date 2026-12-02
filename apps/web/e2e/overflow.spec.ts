@@ -14,6 +14,7 @@ const ROUTES: ReadonlyArray<readonly [string, string, RouteSetup?]> = [
   ["app overview", "/apps/app-long"],
   ["keyword workspace", "/apps/app-long/keywords"],
   ["portfolio", "/"],
+  ["alerts", "/alerts"],
   ["app audit", "/apps/app-long/audit"],
   ["play audit", "/apps/app-gp/audit"],
   ["competitors", "/apps/app-1/competitors"],
@@ -23,7 +24,7 @@ const ROUTES: ReadonlyArray<readonly [string, string, RouteSetup?]> = [
     {
       cookies: {
         asobeast_collapsed:
-          "competitors.tracked%2Ccompetitors.discovery%2Ccompetitors.matrix",
+          "competitors.tracked%2Ccompetitors.standing%2Ccompetitors.discovery%2Ccompetitors.matrix",
       },
     },
   ],
@@ -36,8 +37,13 @@ const ROUTES: ReadonlyArray<readonly [string, string, RouteSetup?]> = [
   ["metadata with a long listing", "/apps/app-long/metadata"],
   ["metadata of an arabic play listing", "/apps/app-ar/metadata"],
   ["changes", "/apps/app-1/changes"],
-  ["dashboard table", "/?view=table"],
+  ["dashboard cards", "/?view=cards"],
   ["dashboard many apps", "/", { cookies: { portfolio_many: "1" } }],
+  [
+    "dashboard many app cards",
+    "/?view=cards",
+    { cookies: { portfolio_many: "1" } },
+  ],
   ["action center", "/actions"],
   ["keyword search with a long term", `/apps/app-1/keywords?${LONG_SEARCH}`],
   ["metadata search with a long term", `/apps/app-1/metadata?${LONG_SEARCH}`],

@@ -38,14 +38,17 @@ import { pathWithoutQuery, withoutQueryEcho } from './request-path';
 import {
   StoreAppNotFoundError,
   StoreNotSupportedError,
+  StorePoolBusyError,
   StoreRequestError,
   UnsearchableAppError,
 } from '../store-providers/errors';
+import { ProxyPoolStoppingError } from '../store-providers/egress/proxy-pool.service';
 
 const CLIENT_ERROR_STATUS: number = HttpStatus.BAD_REQUEST;
 const SERVER_ERROR_STATUS: number = HttpStatus.INTERNAL_SERVER_ERROR;
 const UNAUTHORIZED_STATUS: number = HttpStatus.UNAUTHORIZED;
 const BEARER_CHALLENGE = 'Bearer realm="asobeast"';
+const STOPPING_RETRY_SECONDS = 5;
 
 type ResolvedError = Pick<
   ApiErrorEnvelope,
@@ -80,6 +83,11 @@ function exposedClientError(exception: unknown): ResolvedError | undefined {
   return { statusCode: status, error, message: exception.message };
 }
 
+const isReportable = (exception: unknown, statusCode: number): boolean =>
+  statusCode >= SERVER_ERROR_STATUS &&
+  !(exception instanceof StoreRequestError && exception.unreachable) &&
+  !(exception instanceof ProxyPoolStoppingError);
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
@@ -91,7 +99,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const request = http.getRequest<Request>();
     const response = http.getResponse<Response>();
     const resolved = this.resolve(exception);
-    if (resolved.statusCode >= SERVER_ERROR_STATUS) {
+    if (isReportable(exception, resolved.statusCode)) {
       this.tracking.capture(exception);
     }
     const { health, ...error } = resolved;
@@ -139,10 +147,28 @@ export class AllExceptionsFilter implements ExceptionFilter {
       };
     }
     if (exception instanceof StoreAppNotFoundError) {
+      this.logger.warn(exception.message);
       return {
         statusCode: HttpStatus.NOT_FOUND,
         error: 'Not Found',
         message: exception.userMessage,
+      };
+    }
+    if (exception instanceof StorePoolBusyError) {
+      this.logger.warn(exception.message);
+      return {
+        statusCode: HttpStatus.SERVICE_UNAVAILABLE,
+        error: 'Service Unavailable',
+        message: exception.userMessage,
+        retryAfterSeconds: exception.retryAfterSeconds,
+      };
+    }
+    if (exception instanceof ProxyPoolStoppingError) {
+      return {
+        statusCode: HttpStatus.SERVICE_UNAVAILABLE,
+        error: 'Service Unavailable',
+        message: 'The API is restarting. Try again in a few seconds.',
+        retryAfterSeconds: STOPPING_RETRY_SECONDS,
       };
     }
     if (exception instanceof StoreRequestError) {
@@ -276,9 +302,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
   private fromHttp(exception: HttpException): ResolvedError {
     const statusCode = exception.getStatus();
+    const statusText = STATUS_CODES[statusCode] ?? exception.name;
     const body = exception.getResponse();
     if (typeof body === 'string') {
-      return { statusCode, error: exception.name, message: body };
+      return { statusCode, error: statusText, message: body };
     }
     const record = body as Record<string, unknown>;
     const message = Array.isArray(record.message)
@@ -286,8 +313,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       : typeof record.message === 'string'
         ? record.message
         : exception.message;
-    const error =
-      typeof record.error === 'string' ? record.error : exception.name;
+    const error = typeof record.error === 'string' ? record.error : statusText;
     return { statusCode, error, message };
   }
 }

@@ -1,13 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { Toaster } from "@/components/ui/sonner";
 import { Providers } from "./providers";
-import "@fontsource-variable/ibm-plex-sans/wght.css";
-import "@fontsource/ibm-plex-mono/400.css";
-import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource-variable/geist/wght.css";
 import "./globals.css";
 import { CheckoutReturn } from "@/components/billing/CheckoutReturn";
 import { STREAMING_SEGMENT_GUARD } from "@/lib/streaming-segment-guard";
 import { PRODUCT_NAME } from "@/lib/brand";
+import { MAIN_CONTENT_ID } from "@/lib/main-content";
 
 export const metadata: Metadata = {
   metadataBase: new URL(
@@ -18,7 +17,7 @@ export const metadata: Metadata = {
     default: PRODUCT_NAME,
     template: `%s · ${PRODUCT_NAME}`,
   },
-  description: "Open source App Store Optimization toolkit",
+  description: "Open-source App Store Optimization toolkit",
   appleWebApp: {
     capable: true,
     title: PRODUCT_NAME,
@@ -28,8 +27,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    { media: "(prefers-color-scheme: light)", color: "#faf9f7" },
+    { media: "(prefers-color-scheme: dark)", color: "#0c0b0a" },
   ],
 };
 
@@ -45,8 +44,8 @@ export default function RootLayout({
       </head>
       <body className="min-h-full font-sans">
         <a
-          href="#main-content"
-          className="sr-only rounded-md bg-background px-4 py-2 text-sm font-medium focus-visible:not-sr-only focus-visible:absolute focus-visible:top-4 focus-visible:left-4 focus-visible:z-50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none print:hidden"
+          href={`#${MAIN_CONTENT_ID}`}
+          className="sr-only rounded-md bg-background px-4 py-2 text-dense font-medium focus-visible:not-sr-only focus-visible:absolute focus-visible:top-4 focus-visible:left-4 focus-visible:z-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none print:hidden"
         >
           Skip to content
         </a>

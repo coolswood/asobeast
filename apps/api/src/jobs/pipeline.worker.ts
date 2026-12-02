@@ -30,6 +30,10 @@ import { RedisOutageLog } from '../redis/redis-outage-log';
 import { ApplePopularitySync } from '../scoring/apple-popularity.sync';
 import { ProxyPoolMaintenance } from '../store-providers/egress/proxy-pool.maintenance';
 import { DailyBudgetService } from './daily-budget.service';
+import {
+  DefaultAlertsRun,
+  type DefaultAlertsTally,
+} from './default-alerts-run';
 import { DigestDispatcher } from './digest.dispatcher';
 import { reportJobFailure } from './job-failure';
 import { requireJobScope } from './job-workspace';
@@ -45,6 +49,7 @@ import { PipelineService } from './pipeline.service';
 import { reportQueueError } from './queue-error-reporter';
 import { registerInBackground } from './schedule-registration';
 import { AccountDeletionService } from '../account/account-deletion.service';
+import { KeywordDiscoverySweep } from './keyword-discovery-sweep.service';
 import { LocalizationSweep } from './localization-sweep.service';
 import { RetentionService } from './retention.service';
 import { StoreReportFanOut } from './store-report-fanout';
@@ -77,6 +82,8 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
     private readonly outage: RedisOutageLog,
     private readonly sweep: LocalizationSweep,
     private readonly storeReports: StoreReportFanOut,
+    private readonly defaultAlerts: DefaultAlertsRun,
+    private readonly discoverySweep: KeywordDiscoverySweep,
   ) {
     super();
   }
@@ -126,7 +133,16 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
     await this.scheduleStoreCanary();
     await this.schedulePublishedStatus();
     await this.scheduleApplePopularity();
-    await this.scheduleLocalizationSweep();
+    await this.scheduleOptional(
+      'localization-sweep',
+      this.config.get('CRON_LOCALIZATION_SWEEP', { infer: true }),
+      JOBS.LOCALIZATION_SWEEP,
+    );
+    await this.scheduleOptional(
+      'keyword-discovery',
+      this.config.get('CRON_DISCOVERY', { infer: true }),
+      JOBS.KEYWORD_DISCOVERY,
+    );
     await this.scheduleStoreReports();
     await this.rescoreOutdatedKeywords();
   }
@@ -194,18 +210,19 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
     );
   }
 
-  private async scheduleLocalizationSweep(): Promise<void> {
-    const pattern = this.config.get('CRON_LOCALIZATION_SWEEP', {
-      infer: true,
-    });
+  private async scheduleOptional(
+    schedulerId: string,
+    pattern: string,
+    name: string,
+  ): Promise<void> {
     if (!pattern) {
-      await this.pipelineQueue.removeJobScheduler('localization-sweep');
+      await this.pipelineQueue.removeJobScheduler(schedulerId);
       return;
     }
     await this.pipelineQueue.upsertJobScheduler(
-      'localization-sweep',
+      schedulerId,
       { pattern, tz: 'UTC' },
-      { name: JOBS.LOCALIZATION_SWEEP },
+      { name },
     );
   }
 
@@ -240,11 +257,12 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
       return;
     }
     if (job.name === JOBS.DAILY_COMPLETE) {
+      const targets = job.data as DailyCompletePayload;
       const actions = await this.generateActions();
+      const defaults = await this.createDefaultAlerts(targets.date);
       const result = await this.alertFlush.flushEveryWorkspace();
       const client = await this.pipelineQueue.getBackend().client;
       await client.set(LAST_DAILY_RUN_KEY, new Date().toISOString());
-      const targets = job.data as DailyCompletePayload;
       this.logger.log(
         `daily pipeline complete ${JSON.stringify({
           date: targets.date,
@@ -259,6 +277,7 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
           actionsResolved: actions?.resolved ?? null,
           actionsVerified: actions?.verified ?? null,
           actionsSuppressed: actions?.suppressedByCap ?? null,
+          defaultAlerts: defaults,
         })}`,
       );
       return;
@@ -307,6 +326,11 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
       this.logger.log(`localization sweep ${JSON.stringify({ queued })}`);
       return;
     }
+    if (job.name === JOBS.KEYWORD_DISCOVERY) {
+      const queued = await this.discoverySweep.run();
+      this.logger.log(`keyword discovery ${JSON.stringify({ queued })}`);
+      return;
+    }
     throw new Error(`Unknown pipeline job ${job.name}`);
   }
 
@@ -344,6 +368,17 @@ export class PipelineWorker extends WorkerHost implements OnModuleInit {
     );
     await this.actionsNotifier.notify(result.openedActions);
     return result;
+  }
+
+  private async createDefaultAlerts(
+    date: string,
+  ): Promise<DefaultAlertsTally | null> {
+    try {
+      return await this.defaultAlerts.run(date);
+    } catch (error) {
+      this.logger.error('default alerts failed', error);
+      return null;
+    }
   }
 
   private async generateActions(): Promise<ActionGenerationResult | null> {

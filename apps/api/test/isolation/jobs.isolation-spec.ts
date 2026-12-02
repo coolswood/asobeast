@@ -1,10 +1,20 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Job, Queue } from 'bullmq';
 import { AlertFlushService } from '../../src/alerts/alert-flush.service';
+import { DefaultAlertsService } from '../../src/alerts/default-alerts.service';
+import { ListingCaptureService } from '../../src/apps/listing-capture.service';
 import { AuditService } from '../../src/audit/audit.service';
+import { WorkspaceContext } from '../../src/common/tenancy/workspace-context';
 import { JobWorkspaceMissingError } from '../../src/jobs/job-workspace';
-import { QUEUES } from '../../src/jobs/jobs.types';
+import { JOBS, QUEUES } from '../../src/jobs/jobs.types';
+import { DefaultAlertsRun } from '../../src/jobs/default-alerts-run';
+import { utcDateKey } from '../../src/jobs/jobs.types';
 import { PipelineService } from '../../src/jobs/pipeline.service';
+import { PrismaService } from '../../src/prisma/prisma.service';
+import { ReviewsService } from '../../src/reviews/reviews.service';
+import { StoreAppNotFoundError } from '../../src/store-providers/errors';
+import { StoreProviderRegistry } from '../../src/store-providers/store-provider.registry';
+import type { ReviewResult } from '../../src/store-providers/types';
 import { RetentionService } from '../../src/jobs/retention.service';
 import { StoreJobsHandler } from '../../src/jobs/store-jobs.handler';
 import { createIsolationFixture, IsolationFixture } from './fixture';
@@ -22,7 +32,16 @@ describe('Job isolation', () => {
     fixture.app.get<Queue>(getQueueToken(name), { strict: false });
 
   const jobsOn = (name: string): Promise<Job[]> =>
-    queue(name).getJobs(['wait', 'paused', 'delayed', 'waiting-children']);
+    queue(name).getJobs([
+      'wait',
+      'paused',
+      'prioritized',
+      'delayed',
+      'waiting-children',
+    ]);
+
+  const deliveriesOn = async (name: string): Promise<Job[]> =>
+    (await jobsOn(name)).filter((job) => job.name !== JOBS.RELAY_ALERTS);
 
   beforeAll(async () => {
     fixture = await createIsolationFixture();
@@ -97,7 +116,7 @@ describe('Job isolation', () => {
       .flushEveryWorkspace();
     expect(result.flushed).toBe(2);
 
-    const delivered = (await jobsOn(QUEUES.ALERTS)).map(
+    const delivered = (await deliveriesOn(QUEUES.ALERTS)).map(
       (job) => job.data as AlertBatchJob,
     );
     expect(delivered.length).toBeGreaterThan(0);
@@ -112,7 +131,7 @@ describe('Job isolation', () => {
   });
 
   it('targets each webhook from its own workspace only', async () => {
-    const delivered = (await jobsOn(QUEUES.ALERTS)).map(
+    const delivered = (await deliveriesOn(QUEUES.ALERTS)).map(
       (job) => job.data as AlertBatchJob,
     );
 
@@ -185,5 +204,197 @@ describe('Job isolation', () => {
       _count: { _all: true },
     });
     expect(after).toEqual(before);
+  });
+
+  it('keeps a rating drop alert in the workspace whose capture raised it', async () => {
+    const workspaces = [fixture.a, fixture.b];
+    const scope = fixture.app.get(WorkspaceContext);
+    const prisma = fixture.app.get(PrismaService);
+    for (const workspace of workspaces) {
+      await fixture.db.appSnapshot.create({
+        data: {
+          appId: workspace.appleAppId,
+          title: 'Shared Fixture',
+          description: 'Shared description',
+          raw: {},
+          ratingAvg: 4.8,
+          ratingCount: 100,
+          version: '1.0.0',
+          capturedAt: new Date(Date.now() - 8 * 86_400_000),
+        },
+      });
+      await scope.run(workspace.id, () =>
+        fixture.app
+          .get(ListingCaptureService)
+          .refreshListing(workspace.appleAppId),
+      );
+    }
+
+    for (const workspace of workspaces) {
+      const stored = await fixture.db.alertEvent.findMany({
+        where: { workspaceId: workspace.id, event: 'rating.dropped' },
+        select: { appId: true },
+      });
+      const visible = await scope.run(workspace.id, () =>
+        prisma.alertEvent.findMany({
+          where: { event: 'rating.dropped' },
+          select: { appId: true },
+        }),
+      );
+
+      expect(stored).toEqual([{ appId: workspace.appleAppId }]);
+      expect(visible).toEqual([{ appId: workspace.appleAppId }]);
+    }
+  });
+
+  it('keeps a review spike alert in the workspace whose sync raised it', async () => {
+    const scope = fixture.app.get(WorkspaceContext);
+    const prisma = fixture.app.get(PrismaService);
+    const noon = (daysAgo: number) => {
+      const now = new Date();
+      return new Date(
+        Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate(),
+          12,
+        ) -
+          daysAgo * 86_400_000,
+      );
+    };
+    const burst: ReviewResult[] = Array.from({ length: 9 }, (_, index) => ({
+      reviewId: `spike-${index}`,
+      score: 1,
+      text: 'crashes on launch',
+      updatedAt: noon(1),
+    }));
+    const registry = fixture.app.get(StoreProviderRegistry);
+    const original = registry.get.bind(registry);
+    const spy = jest.spyOn(registry, 'get').mockImplementation((store) => ({
+      ...original(store),
+      reviews: () => Promise.resolve(burst),
+    }));
+    for (const workspace of [fixture.a, fixture.b]) {
+      await fixture.db.review.createMany({
+        data: Array.from({ length: 40 }, (_, back) => ({
+          appId: workspace.appleAppId,
+          reviewId: `history-${back}`,
+          score: 5,
+          text: 'calm',
+          reviewedAt: noon(back + 2),
+        })),
+      });
+      await scope.run(workspace.id, () =>
+        fixture.app.get(ReviewsService).syncReviews({
+          appId: workspace.appleAppId,
+          pages: 1,
+          backfill: false,
+        }),
+      );
+    }
+    spy.mockRestore();
+
+    for (const workspace of [fixture.a, fixture.b]) {
+      const stored = await fixture.db.alertEvent.findMany({
+        where: { workspaceId: workspace.id, event: 'review.spike' },
+        select: { appId: true },
+      });
+      const visible = await scope.run(workspace.id, () =>
+        prisma.alertEvent.findMany({
+          where: { event: 'review.spike' },
+          select: { appId: true },
+        }),
+      );
+
+      expect(stored).toEqual([{ appId: workspace.appleAppId }]);
+      expect(visible).toEqual([{ appId: workspace.appleAppId }]);
+    }
+  });
+
+  it('keeps a competitor delisting alert in the workspace that tracks it', async () => {
+    const scope = fixture.app.get(WorkspaceContext);
+    const prisma = fixture.app.get(PrismaService);
+    const registry = fixture.app.get(StoreProviderRegistry);
+    const original = registry.get.bind(registry);
+    const spy = jest.spyOn(registry, 'get').mockImplementation((store) => ({
+      ...original(store),
+      getApp: (storeAppId: string) =>
+        Promise.reject(new StoreAppNotFoundError(store, storeAppId)),
+    }));
+    for (const workspace of [fixture.a, fixture.b]) {
+      await scope.run(workspace.id, () =>
+        fixture.app
+          .get(ListingCaptureService)
+          .refreshListing(workspace.competitorId),
+      );
+    }
+    spy.mockRestore();
+
+    const ids = [];
+    for (const workspace of [fixture.a, fixture.b]) {
+      const stored = await fixture.db.alertEvent.findMany({
+        where: { workspaceId: workspace.id, event: 'app.delisted' },
+        select: { appId: true },
+      });
+      const visible = await scope.run(workspace.id, () =>
+        prisma.alertEvent.findMany({
+          where: { event: 'app.delisted' },
+          select: { appId: true },
+        }),
+      );
+
+      expect(stored).toEqual([{ appId: workspace.competitorId }]);
+      expect(visible).toEqual([{ appId: workspace.competitorId }]);
+      ids.push(workspace.competitorId);
+    }
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('creates the essential alert of each workspace for its own owner', async () => {
+    const date = utcDateKey();
+    const workspaces = [fixture.a, fixture.b];
+    for (const workspace of workspaces) {
+      await fixture.db.webhook.deleteMany({
+        where: { workspaceId: workspace.id },
+      });
+      await fixture.db.emailAlert.deleteMany({
+        where: { workspaceId: workspace.id },
+      });
+      await fixture.db.workspace.update({
+        where: { id: workspace.id },
+        data: { defaultAlertsAt: null },
+      });
+      await fixture.db.keywordRanking.upsert({
+        where: {
+          appId_keywordId_date: {
+            appId: workspace.appleAppId,
+            keywordId: workspace.keywordId,
+            date: new Date(`${date}T00:00:00.000Z`),
+          },
+        },
+        update: {},
+        create: {
+          appId: workspace.appleAppId,
+          workspaceId: workspace.id,
+          keywordId: workspace.keywordId,
+          date: new Date(`${date}T00:00:00.000Z`),
+          position: 7,
+        },
+      });
+    }
+    const mail = jest
+      .spyOn(fixture.app.get(DefaultAlertsService), 'mailWorks', 'get')
+      .mockReturnValue(true);
+
+    await fixture.app.get(DefaultAlertsRun).run(date);
+    mail.mockRestore();
+
+    for (const workspace of workspaces) {
+      const alerts = await fixture.db.emailAlert.findMany({
+        where: { defaultOrigin: true, email: workspace.email },
+        select: { workspaceId: true },
+      });
+      expect(alerts).toEqual([{ workspaceId: workspace.id }]);
+    }
   });
 });

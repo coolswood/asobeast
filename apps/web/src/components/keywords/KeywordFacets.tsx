@@ -22,14 +22,16 @@ import {
   POSITION_BANDS,
   positionBandOf,
 } from "@/lib/table/facets";
+import { KEYWORD_CLASS_OPTIONS } from "./keyword-class";
+import { KeywordTypeTip } from "./KeywordTypeTip";
 import type { KeywordTableFeatures } from "./keyword-table-features";
 import {
   STATUS_LABELS,
   tagOptions,
   type KeywordFilters,
 } from "./keyword-filters";
-import { shownScore } from "./keyword-scores";
-import { SOURCE_LABELS } from "./SourceBadge";
+import { shownScore } from "@/lib/keyword-scores";
+import { SOURCE_LABELS } from "./SourceLabel";
 
 type KeywordTable = Table<KeywordTableFeatures, TrackedKeywordItem>;
 type KeywordRow = Row<KeywordTableFeatures, TrackedKeywordItem>;
@@ -112,26 +114,21 @@ export function KeywordFacets({
   return (
     <>
       <FacetFilter
-        title="Source"
-        options={SOURCE_OPTIONS}
-        selected={filters.source}
-        counts={facetCounts(table, "source", (row) => row.original.source)}
-        onChange={(source) => void setFilters({ source })}
+        title="Position"
+        options={POSITION_OPTIONS}
+        selected={filters.pos}
+        counts={facetCounts(table, "position", (row) =>
+          positionBandOf(row.original.latestPosition, row.original.latestDepth),
+        )}
+        onChange={(pos) => void setFilters({ pos })}
       />
       <FacetFilter
-        title="Bucket"
-        options={BUCKET_OPTIONS}
-        selected={filters.bucket}
-        counts={facetCounts(table, "bucket", (row) => row.original.bucket)}
-        onChange={(bucket) => void setFilters({ bucket })}
+        title="Opportunity"
+        options={GRADE_OPTIONS}
+        selected={filters.opp}
+        counts={gradeCounts(table, "opportunity", "opportunity")}
+        onChange={(opp) => void setFilters({ opp })}
       />
-      <SelectFilter
-        title="Status"
-        value={filters.status}
-        options={STATUS_OPTIONS}
-        onChange={(status) => void setFilters({ status })}
-      />
-      <TagFacet table={table} selected={filters.tag} setFilters={setFilters} />
       <FacetFilter
         title="Popularity"
         options={GRADE_OPTIONS}
@@ -146,21 +143,40 @@ export function KeywordFacets({
         counts={gradeCounts(table, "difficulty", "difficulty")}
         onChange={(diff) => void setFilters({ diff })}
       />
-      <FacetFilter
-        title="Opportunity"
-        options={GRADE_OPTIONS}
-        selected={filters.opp}
-        counts={gradeCounts(table, "opportunity", "opportunity")}
-        onChange={(opp) => void setFilters({ opp })}
+      <span className="inline-flex items-center gap-1">
+        <FacetFilter
+          title="Type"
+          options={KEYWORD_CLASS_OPTIONS}
+          selected={filters.type}
+          counts={facetCounts(
+            table,
+            "type",
+            (row) => row.original.keywordClass ?? null,
+          )}
+          onChange={(type) => void setFilters({ type })}
+        />
+        <KeywordTypeTip />
+      </span>
+      <TagFacet table={table} selected={filters.tag} setFilters={setFilters} />
+      <SelectFilter
+        title="Status"
+        value={filters.status}
+        options={STATUS_OPTIONS}
+        onChange={(status) => void setFilters({ status })}
       />
       <FacetFilter
-        title="Position"
-        options={POSITION_OPTIONS}
-        selected={filters.pos}
-        counts={facetCounts(table, "position", (row) =>
-          positionBandOf(row.original.latestPosition, row.original.latestDepth),
-        )}
-        onChange={(pos) => void setFilters({ pos })}
+        title="Source"
+        options={SOURCE_OPTIONS}
+        selected={filters.source}
+        counts={facetCounts(table, "source", (row) => row.original.source)}
+        onChange={(source) => void setFilters({ source })}
+      />
+      <FacetFilter
+        title="Bucket"
+        options={BUCKET_OPTIONS}
+        selected={filters.bucket}
+        counts={facetCounts(table, "bucket", (row) => row.original.bucket)}
+        onChange={(bucket) => void setFilters({ bucket })}
       />
     </>
   );

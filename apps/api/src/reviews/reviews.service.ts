@@ -1,5 +1,4 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Store } from '@prisma/client';
 import {
   RatingsHistogram,
@@ -11,8 +10,6 @@ import {
   ReviewReplyState,
   ReviewSort,
 } from '@asobeast/shared';
-import { AlertsDispatcher } from '../alerts/alerts.dispatcher';
-import { Env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { ImplausibleResultError } from '../store-providers/errors';
 import {
@@ -23,6 +20,7 @@ import {
   settleOnLastAttempt,
 } from '../store-providers/result-plausibility';
 import { ratingHistogram } from '../store-providers/raw-facts';
+import { REVIEW_PAGES_MAX } from '../store-providers/review-pages';
 import { StoreProviderRegistry } from '../store-providers/store-provider.registry';
 import { ReviewResult, StoreProvider } from '../store-providers/types';
 import { SyncReviewsPayload } from '../jobs/jobs.types';
@@ -34,7 +32,16 @@ import {
   toReviewReplyItem,
   WITH_POSTER,
 } from './review-reply.mapper';
-import { reviewLanguage } from './review-language';
+import { ReviewAlerts } from './review-alerts';
+import { ReviewInserts } from './review-inserts';
+import {
+  knownReviewLanguages,
+  reviewLanguagesOf,
+  sameReviewLanguages,
+  unsyncedReviewLanguages,
+} from './review-languages';
+import type { ReviewSpikeApp } from './review-spike-alerts.service';
+import { textLanguage } from '../common/text-language';
 import { toReviewTranslation, TranslationColumns } from './review-translation';
 import { StoredReview, storedReviewChanges } from './stored-review-changes';
 
@@ -44,7 +51,7 @@ export interface ReviewListFilters extends ReviewScope {
   sort: ReviewSort;
 }
 
-const REVIEW_TEXT_MAX = 500;
+export const NEW_LANGUAGE_REVIEW_PAGES = REVIEW_PAGES_MAX;
 
 interface ReviewSource {
   id: string;
@@ -53,6 +60,8 @@ interface ReviewSource {
   country: string;
 }
 
+type SyncedApp = ReviewSource & ReviewSpikeApp;
+
 @Injectable()
 export class ReviewsService {
   private readonly logger = new Logger(ReviewsService.name);
@@ -60,8 +69,8 @@ export class ReviewsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly registry: StoreProviderRegistry,
-    private readonly config: ConfigService<Env, true>,
-    private readonly alerts: AlertsDispatcher,
+    private readonly alerts: ReviewAlerts,
+    private readonly inserts: ReviewInserts,
   ) {}
 
   async syncReviews(
@@ -76,6 +85,8 @@ export class ReviewsService {
         store: true,
         storeAppId: true,
         country: true,
+        iconUrl: true,
+        reviewLanguages: true,
       },
     });
     if (!app) {
@@ -83,19 +94,83 @@ export class ReviewsService {
     }
 
     const provider = this.registry.get(app.store);
+    const languages = reviewLanguagesOf(app.store, app.country);
     const expected = await this.expectsReviews(app.id);
     const retries =
       expected || payload.backfill ? EMPTY_ANSWER_RETRIES[app.store] : 0;
     const fetched = await this.fetchPages(
       provider,
       app,
-      payload.pages,
+      {
+        pages: payload.pages,
+        languages: payload.backfill
+          ? languages
+          : knownReviewLanguages(languages, app.reviewLanguages),
+      },
       retries,
     );
     if (fetched.size === 0 && expected) {
       return this.settleEmptyFeed(app, retries, finalAttempt);
     }
 
+    const inserted = await this.storeFetched(app, fetched, payload.backfill);
+
+    if (payload.backfill) {
+      await this.recordLanguages(app, languages);
+      return inserted;
+    }
+
+    await this.alerts.announce({ id: app.id, name: app.name }, inserted);
+    await this.recordLanguages(
+      app,
+      await this.readNewLanguages(provider, app, languages),
+    );
+    return inserted;
+  }
+
+  private async recordLanguages(
+    app: { id: string; reviewLanguages: string[] },
+    synced: string[],
+  ): Promise<void> {
+    if (sameReviewLanguages(synced, app.reviewLanguages)) {
+      return;
+    }
+    await this.prisma.app.update({
+      where: { id: app.id },
+      data: { reviewLanguages: synced },
+    });
+  }
+
+  private async readNewLanguages(
+    provider: StoreProvider,
+    app: SyncedApp & { reviewLanguages: string[] },
+    languages: string[],
+  ): Promise<string[]> {
+    const unread: string[] = [];
+    for (const language of unsyncedReviewLanguages(
+      languages,
+      app.reviewLanguages,
+    )) {
+      const fetched = await this.fetchPages(
+        provider,
+        app,
+        { pages: NEW_LANGUAGE_REVIEW_PAGES, languages: [language] },
+        EMPTY_ANSWER_RETRIES[app.store],
+      );
+      if (fetched.size === 0) {
+        unread.push(language);
+        continue;
+      }
+      await this.storeFetched(app, fetched, true);
+    }
+    return languages.filter((language) => !unread.includes(language));
+  }
+
+  private async storeFetched(
+    app: SyncedApp,
+    fetched: Map<string, ReviewResult>,
+    backfill: boolean,
+  ): Promise<ReviewResult[]> {
     const existing = await this.prisma.review.findMany({
       where: { appId: app.id, reviewId: { in: [...fetched.keys()] } },
       select: {
@@ -110,43 +185,20 @@ export class ReviewsService {
       },
     });
     const known = new Map(existing.map((row) => [row.reviewId, row]));
-    const inserted = [...fetched.values()].filter(
+    const absent = [...fetched.values()].filter(
       (review) => !known.has(review.reviewId),
     );
-
-    const tracksUpdates = app.store === Store.GOOGLE_PLAY;
-    const checkedAt = tracksUpdates ? new Date() : null;
-
-    if (inserted.length > 0) {
-      await this.prisma.review.createMany({
-        data: inserted.map((review) => ({
-          appId: app.id,
-          reviewId: review.reviewId,
-          userName: review.userName ?? null,
-          score: review.score,
-          title: review.title ?? null,
-          text: review.text,
-          version: review.version ?? null,
-          reviewedAt: review.updatedAt ?? null,
-          repliedAt: tracksUpdates ? (review.repliedAt ?? null) : null,
-          replyText: tracksUpdates ? (review.replyText ?? null) : null,
-          replyCheckedAt: checkedAt,
-        })),
-        skipDuplicates: true,
-      });
-    }
+    const checkedAt = app.store === Store.GOOGLE_PLAY ? new Date() : null;
+    const inserted = await this.inserts.store({
+      app,
+      absent,
+      checkedAt,
+      judgesSpikes: !backfill,
+    });
 
     if (checkedAt !== null && known.size > 0) {
       await this.recordUpdates(app.id, fetched, known, checkedAt);
     }
-
-    if (!payload.backfill) {
-      await this.dispatchNegativeAlerts(
-        { id: app.id, name: app.name },
-        inserted,
-      );
-    }
-
     return inserted;
   }
 
@@ -188,20 +240,16 @@ export class ReviewsService {
   private async fetchPages(
     provider: StoreProvider,
     app: ReviewSource,
-    pages: number,
+    { pages, languages }: { pages: number; languages: readonly string[] },
     retries: number,
   ): Promise<Map<string, ReviewResult>> {
+    const reviews = await askAgainWhileEmpty(
+      () => provider.reviews(app.storeAppId, app.country, pages, languages),
+      retries,
+    );
     const fetched = new Map<string, ReviewResult>();
-    for (let page = 1; page <= pages; page++) {
-      const reviews = await askAgainWhileEmpty(
-        () => provider.reviews(app.storeAppId, app.country, page),
-        retries,
-      );
-      for (const review of reviews) {
-        if (!fetched.has(review.reviewId)) {
-          fetched.set(review.reviewId, review);
-        }
-      }
+    for (const review of reviews) {
+      if (!fetched.has(review.reviewId)) fetched.set(review.reviewId, review);
     }
     return fetched;
   }
@@ -217,40 +265,6 @@ export class ReviewsService {
       lastSeenOn: newest?.reviewedAt ?? null,
       today: new Date(),
     });
-  }
-
-  private async dispatchNegativeAlerts(
-    app: { id: string; name: string | null },
-    reviews: ReviewResult[],
-  ): Promise<void> {
-    const threshold = this.config.get('ALERT_REVIEW_SCORE_MAX', {
-      infer: true,
-    });
-    for (const review of reviews) {
-      if (review.score > threshold) {
-        continue;
-      }
-      try {
-        await this.alerts.dispatch({
-          event: 'review.negative',
-          occurredAt: new Date().toISOString(),
-          app,
-          review: {
-            score: review.score,
-            title: review.title ?? null,
-            text: review.text.slice(0, REVIEW_TEXT_MAX),
-            version: review.version ?? null,
-            reviewedAt: review.updatedAt
-              ? review.updatedAt.toISOString()
-              : null,
-          },
-        });
-      } catch (error) {
-        this.logger.warn(
-          `review alert dispatch failed: ${(error as Error).message}`,
-        );
-      }
-    }
   }
 
   async list(appId: string, filters: ReviewListFilters): Promise<ReviewList> {
@@ -327,7 +341,7 @@ export class ReviewsService {
       repliedAt: review.repliedAt ? review.repliedAt.toISOString() : null,
       replyText: review.replyText,
       reply: review.reply ? toReviewReplyItem(review.reply) : null,
-      language: reviewLanguage(`${review.title ?? ''} ${review.text}`),
+      language: textLanguage(`${review.title ?? ''} ${review.text}`),
       translation: toReviewTranslation(review),
     };
   }

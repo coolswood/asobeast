@@ -1,8 +1,12 @@
-import { countChars, listingSegments } from '@asobeast/shared';
-import { WIDE_CHARACTER } from '../common/text/scripts';
+import {
+  APOSTROPHE,
+  countChars,
+  functionWordTest,
+  listingSegments,
+  type TokenTest,
+  WIDE_CHARACTER,
+} from '@asobeast/shared';
 import { isExtractionStopword } from './extraction-stopwords';
-import { functionWordTest } from './function-words';
-import type { TokenTest } from './function-words';
 import { isBoundWord, wordGroups } from './word-groups';
 import type { WordGroup } from './word-groups';
 
@@ -31,9 +35,14 @@ interface RankedCandidate extends Candidate {
 }
 
 const MIN_TOKEN_LENGTH = 2;
-const MAX_NGRAM = 3;
+export const MAX_NGRAM = 3;
 const MAX_CANDIDATES = 60;
 const SPACELESS_PHRASE_MAX_WIDTH = 20;
+const SUFFIX_AFTER_APOSTROPHE = new RegExp(
+  String.raw`(?<=\p{L})${APOSTROPHE}\p{Ll}+|(?<=\p{Lu}{2})${APOSTROPHE}\p{Lu}+`,
+  'u',
+);
+const SUFFIX_LANGUAGE = 'tr';
 
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 
@@ -50,13 +59,10 @@ export const usableIn =
     !isExtractionStopword(token) &&
     !isFunctionWord(token);
 
-function usableRuns(
-  { tokens, joiner }: WordGroup,
-  isUsable: TokenTest,
-): string[][] {
-  if (joiner === ' ') {
-    return [tokens.filter(isUsable)];
-  }
+export const usableFor = (languages: readonly string[]): TokenTest =>
+  usableIn(functionWordTest(languages));
+
+function usableRuns({ tokens }: WordGroup, isUsable: TokenTest): string[][] {
   const runs: string[][] = [[]];
   for (const token of tokens) {
     if (isUsable(token) || isBoundWord(token)) {
@@ -96,8 +102,22 @@ function* ngrams(
   }
 }
 
-function* fieldGrams(text: string, isUsable: TokenTest): Generator<Gram> {
-  for (const segment of listingSegments(text)) {
+export function phraseSegments(
+  text: string,
+  languages: readonly string[],
+): string[] {
+  const segments = listingSegments(text);
+  return languages.includes(SUFFIX_LANGUAGE)
+    ? segments.flatMap((segment) => segment.split(SUFFIX_AFTER_APOSTROPHE))
+    : segments;
+}
+
+function* fieldGrams(
+  text: string,
+  isUsable: TokenTest,
+  languages: readonly string[],
+): Generator<Gram> {
+  for (const segment of phraseSegments(text, languages)) {
     for (const group of wordGroups(segment)) {
       for (const [index, tokens] of usableRuns(group, isUsable).entries()) {
         yield* ngrams(tokens, group.joiner, group.startsChunk && index === 0);
@@ -106,11 +126,16 @@ function* fieldGrams(text: string, isUsable: TokenTest): Generator<Gram> {
   }
 }
 
+export type CandidateTest = (text: string, source: CandidateSource) => boolean;
+
+const acceptsEvery: CandidateTest = () => true;
+
 export function extractCandidates(
   input: ExtractionInput,
   languages: readonly string[] = [],
+  accepts: CandidateTest = acceptsEvery,
 ): Candidate[] {
-  const isUsable = usableIn(functionWordTest(languages));
+  const isUsable = usableFor(languages);
   const fields: Field[] = [
     { text: input.title, source: 'TITLE', weight: 3 },
     { text: input.subtitle, source: 'SUBTITLE', weight: 2 },
@@ -123,7 +148,10 @@ export function extractCandidates(
     if (!field.text) {
       continue;
     }
-    for (const { text, size } of fieldGrams(field.text, isUsable)) {
+    for (const { text, size } of fieldGrams(field.text, isUsable, languages)) {
+      if (!accepts(text, field.source)) {
+        continue;
+      }
       const existing = byText.get(text);
       if (!existing || field.weight > existing.weight) {
         byText.set(text, {

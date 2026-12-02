@@ -232,6 +232,30 @@ describe('Read-only token scope (e2e)', () => {
         '/apps/app_missing/keyword-field',
         { text: 'habit' },
       ],
+      [
+        'tracking a keyword discovery',
+        'post',
+        '/apps/app_missing/keyword-discoveries/track',
+        { allRanked: true },
+      ],
+      [
+        'dismissing a keyword discovery',
+        'post',
+        '/apps/app_missing/keyword-discoveries/dismiss',
+        { keywordIds: ['kw_missing'] },
+      ],
+      [
+        'refreshing keyword discoveries',
+        'post',
+        '/apps/app_missing/keyword-discoveries/refresh',
+        undefined,
+      ],
+      [
+        'changing the keyword discovery settings',
+        'patch',
+        '/apps/app_missing/keyword-discoveries/settings',
+        { autoTrackRanked: true },
+      ],
     ] as const;
 
     it.each(LOCALIZATION_WRITES)(
@@ -259,11 +283,36 @@ describe('Read-only token scope (e2e)', () => {
       },
     );
 
+    it('refuses a bulk keyword change to a read-only token', async () => {
+      await request(app.getHttpServer())
+        .post('/apps/app_missing/keywords/bulk')
+        .set('Authorization', `Bearer ${READ_TOKEN}`)
+        .send({ action: 'pause', keywordIds: ['k'] })
+        .expect(403);
+    });
+
+    it('lets a write token reach the bulk keyword change', async () => {
+      await request(app.getHttpServer())
+        .post('/apps/app_missing/keywords/bulk')
+        .set('Authorization', `Bearer ${writeToken}`)
+        .send({ action: 'pause', keywordIds: ['k'] })
+        .expect(404);
+    });
+
     it('lets a read-only token preview a keyword field save', async () => {
       const response = await request(app.getHttpServer())
         .post('/apps/app_missing/keyword-fields/es-MX/preview')
         .set('Authorization', `Bearer ${READ_TOKEN}`)
         .send({ text: 'habit' });
+
+      expect(response.status).toBe(404);
+    });
+
+    it('lets a read-only token preview a draft listing', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/apps/app_missing/metadata/coverage-preview')
+        .set('Authorization', `Bearer ${READ_TOKEN}`)
+        .send({ title: 'Habit Tracker' });
 
       expect(response.status).toBe(404);
     });

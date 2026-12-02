@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Bell,
   ClipboardCheck,
   FileText,
   Gauge,
@@ -12,6 +13,7 @@ import {
   Lightbulb,
   ListChecks,
   Plug,
+  ScanSearch,
   Settings,
   Star,
   Swords,
@@ -23,6 +25,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { INTEGRATIONS_PATH } from "@asobeast/shared";
 import { ADMIN_ENTRY } from "@/components/admin/admin-links";
+import { AlertsUnreadDot } from "@/components/alerts/AlertsUnreadDot";
 import { useAuth } from "@/components/auth/use-auth";
 import {
   SidebarGroup,
@@ -59,7 +62,9 @@ const SECTION_ICONS: Record<AppSectionSegment, LucideIcon> = {
 const WORKSPACE = [
   { href: "/", label: "Dashboard", icon: LayoutGrid },
   { href: "/actions", label: "Action Center", icon: ListChecks },
+  { href: "/alerts", label: "Alerts", icon: Bell },
   { href: "/charts", label: "Top charts", icon: Trophy },
+  { href: "/inspect", label: "Keyword inspector", icon: ScanSearch },
   { href: INTEGRATIONS_PATH, label: "Integrations", icon: Plug },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
@@ -78,7 +83,7 @@ function OpenActionBadge() {
   return (
     <>
       <span className="sr-only">
-        , {open} open action{open === 1 ? "" : "s"}
+        {`, ${open} open action${open === 1 ? "" : "s"}`}
       </span>
       <SidebarMenuBadge aria-hidden className="numeric">
         {open > DISPLAY_MAX ? `${DISPLAY_MAX}+` : open}
@@ -145,6 +150,7 @@ export function SidebarNav() {
                 onNavigate={close}
               >
                 {href === "/actions" ? <OpenActionBadge /> : null}
+                {href === "/alerts" ? <AlertsUnreadDot /> : null}
               </NavLink>
             ))}
             {isOperator ? (

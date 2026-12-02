@@ -8,6 +8,9 @@ describe('StripeService', () => {
     const service = new StripeService(createStripeClient(undefined));
 
     expect(service.enabled).toBe(false);
+    expect(() => service.requireConfigured()).toThrow(
+      ServiceUnavailableException,
+    );
     expect(() =>
       service.createCustomer({ email: 'owner@example.com' }, 'key'),
     ).toThrow(ServiceUnavailableException);
@@ -17,6 +20,7 @@ describe('StripeService', () => {
     const service = new StripeService(createStripeClient('sk_test_key'));
 
     expect(service.enabled).toBe(true);
+    expect(() => service.requireConfigured()).not.toThrow();
   });
 
   it('carries an idempotency key on every mutation it makes', async () => {
@@ -119,6 +123,73 @@ describe('StripeService', () => {
       const service = serviceWith(jest.fn().mockRejectedValue(down));
 
       await expect(service.customerExists('cus_1')).rejects.toBe(down);
+    });
+  });
+
+  describe('trial calls', () => {
+    it('cancels a refused trial with no invoice under an idempotency key named after the subscription', async () => {
+      const cancel = jest.fn().mockResolvedValue({ id: 'sub_1' });
+      const service = new StripeService({
+        subscriptions: { cancel },
+      } as unknown as Stripe);
+
+      await service.cancelRefusedTrial('sub_1');
+
+      expect(cancel).toHaveBeenCalledWith(
+        'sub_1',
+        { invoice_now: false, prorate: false },
+        { idempotencyKey: 'trial-refused:sub_1' },
+      );
+    });
+
+    it('reads a payment method by its id', async () => {
+      const retrieve = jest.fn().mockResolvedValue({ id: 'pm_1' });
+      const service = new StripeService({
+        paymentMethods: { retrieve },
+      } as unknown as Stripe);
+
+      await expect(service.retrievePaymentMethod('pm_1')).resolves.toEqual({
+        id: 'pm_1',
+      });
+      expect(retrieve).toHaveBeenCalledWith('pm_1');
+    });
+
+    it('cancels a subscription at its period end under a key of the request', async () => {
+      const update = jest.fn().mockResolvedValue({ id: 'sub_1' });
+      const service = new StripeService({
+        subscriptions: { update },
+      } as unknown as Stripe);
+
+      await service.cancelAtPeriodEnd('sub_1', new Date(1_000));
+
+      expect(update).toHaveBeenCalledWith(
+        'sub_1',
+        { cancel_at_period_end: true },
+        { idempotencyKey: 'cancel-at-end:sub_1:1000' },
+      );
+    });
+
+    it('reads an invoice by its id', async () => {
+      const retrieve = jest.fn().mockResolvedValue({ id: 'in_1' });
+      const service = new StripeService({
+        invoices: { retrieve },
+      } as unknown as Stripe);
+
+      await expect(service.retrieveInvoice('in_1')).resolves.toEqual({
+        id: 'in_1',
+      });
+      expect(retrieve).toHaveBeenCalledWith('in_1');
+    });
+
+    it('refuses both while billing is not configured', () => {
+      const service = new StripeService(createStripeClient(undefined));
+
+      expect(() => service.cancelRefusedTrial('sub_1')).toThrow(
+        ServiceUnavailableException,
+      );
+      expect(() => service.retrievePaymentMethod('pm_1')).toThrow(
+        ServiceUnavailableException,
+      );
     });
   });
 });

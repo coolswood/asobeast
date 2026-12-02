@@ -2,18 +2,25 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { FLOW_PRODUCERS, QUEUES } from '../jobs/jobs.types';
 import { AlertAppIdentities } from './alert-app-identities';
+import { AlertOutbox } from './alert-outbox';
+import { AlertEventFeed } from './alert-event-feed.service';
 import { AlertDeliveriesService } from './alert-deliveries.service';
 import { AlertMail } from './alert-mail';
 import { AlertFlushService } from './alert-flush.service';
 import { AlertsController } from './alerts.controller';
 import { AlertsDispatcher } from './alerts.dispatcher';
 import { AlertsWorker } from './alerts.worker';
+import { DefaultAlertIntro } from './default-alert-intro';
+import { DefaultAlertsMarker } from './default-alerts-marker';
+import { DefaultAlertsService } from './default-alerts.service';
 import { EmailAlertsController } from './email-alerts.controller';
 import { ConfirmationMailLimiter } from './confirmation-mail.limiter';
 import { EmailAlertConfirmationClaim } from './email-alert-confirmation-claim.service';
 import { EmailAlertConfirmation } from './email-alert-confirmation.service';
 import { EmailAlertUnsubscribe } from './email-alert-unsubscribe.service';
 import { EmailAlertsService } from './email-alerts.service';
+import { InstantAlertRelay } from './instant-alert-relay';
+import { InstantDeliveries } from './instant-deliveries';
 import { MailerService } from './mailer.service';
 import { WebhookDelivery } from './webhook-delivery';
 import { WebhooksController } from './webhooks.controller';
@@ -34,13 +41,27 @@ import { WebhooksService } from './webhooks.service';
     ConfirmationMailLimiter,
     AlertMail,
     AlertDeliveriesService,
+    AlertEventFeed,
     AlertFlushService,
     WebhookDelivery,
     MailerService,
     AlertAppIdentities,
     AlertsDispatcher,
+    InstantDeliveries,
+    InstantAlertRelay,
+    AlertOutbox,
     AlertsWorker,
+    DefaultAlertIntro,
+    DefaultAlertsMarker,
+    DefaultAlertsService,
   ],
-  exports: [AlertsDispatcher, AlertFlushService, MailerService, BullModule],
+  exports: [
+    AlertsDispatcher,
+    AlertOutbox,
+    AlertFlushService,
+    DefaultAlertsService,
+    MailerService,
+    BullModule,
+  ],
 })
 export class AlertsModule {}

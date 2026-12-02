@@ -53,7 +53,7 @@ test("the sheet links to the workspace that fixes the action", async ({
 
   await expect(
     page.getByRole("link", { name: "Fix it in Metadata" }),
-  ).toHaveAttribute("href", "/apps/app-1/metadata?keyword=kw-1");
+  ).toHaveAttribute("href", "/apps/app-1/metadata?market=us&keyword=kw-1");
 });
 
 test("the sheet says a keyword that was never checked is not checked yet", async ({
@@ -226,8 +226,9 @@ test("a dismissal keeps its reason in the history", async ({ page }) => {
   await page.goto("/actions");
   await page
     .locator(card("act-prune"))
-    .getByRole("button", { name: "Dismiss" })
+    .getByRole("button", { name: /^More actions for / })
     .click();
+  await page.getByRole("menuitem", { name: "Dismiss" }).click();
   await page.getByRole("menuitem", { name: "The data looks wrong" }).click();
   await expect(page.locator(card("act-prune"))).toHaveCount(0);
 

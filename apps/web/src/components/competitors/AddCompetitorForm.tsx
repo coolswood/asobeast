@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { ComponentProps, FormEvent } from "react";
 import {
   useMutation,
   useQueryClient,
@@ -11,11 +11,13 @@ import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { Store, StoreSearchResult } from "@asobeast/shared";
 import { StoreSearchField } from "@/components/apps/StoreSearchField";
+import { useFieldOutcome } from "@/components/apps/useFieldOutcome";
 import { useStoreSearch } from "@/components/apps/useStoreSearch";
 import { Button } from "@/components/ui/button";
-import { addCompetitor, ApiError } from "@/lib/api";
+import { addCompetitor } from "@/lib/api";
 import { storeLabel } from "@/lib/format";
 import { appDetailOptions, invalidateCompetitorMutation } from "@/lib/queries";
+import { busyRetry, noteWhileBusy } from "@/lib/query-retry";
 import { useSingleFlight } from "@/lib/single-flight";
 
 const STORE_URL_EXAMPLES: Record<Store, string> = {
@@ -24,48 +26,41 @@ const STORE_URL_EXAMPLES: Record<Store, string> = {
     "Focus Timer or https://play.google.com/store/apps/details?id=com.example.app",
 };
 
-export function AddCompetitorForm({ id }: { id: string }) {
+export function AddCompetitorForm({
+  id,
+  submitVariant = "default",
+}: {
+  id: string;
+  submitVariant?: ComponentProps<typeof Button>["variant"];
+}) {
   const queryClient = useQueryClient();
   const { data: detail } = useSuspenseQuery(appDetailOptions(id));
   const [url, setUrl] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const outcome = useFieldOutcome(
+    "Could not reach the api to add this competitor",
+  );
   const search = useStoreSearch(detail.store, detail.country, url);
 
   const mutation = useMutation({
+    ...busyRetry,
     mutationFn: (value: string) => addCompetitor(id, value),
     onSuccess: (competitor) => {
       invalidateCompetitorMutation(queryClient, id);
       setUrl("");
       toast.success(`Added ${competitor.name ?? "competitor"}`);
     },
-    onError: (err) => {
-      if (err instanceof ApiError) {
-        if (err.envelope.statusCode === 501) {
-          setNote(err.envelope.message);
-        } else {
-          setError(err.envelope.message);
-        }
-        return;
-      }
-      setError("Could not reach the api to add this competitor");
-    },
+    onError: outcome.fail,
   });
   const addOnce = useSingleFlight(mutation);
   const inert = mutation.isPending || url.trim() === "";
 
-  function clearOutcome() {
-    setError(null);
-    setNote(null);
-  }
-
   function changeUrl(next: string) {
-    clearOutcome();
+    outcome.clear();
     setUrl(next);
   }
 
   function add(value: string) {
-    clearOutcome();
+    outcome.clear();
     addOnce(value);
   }
 
@@ -76,12 +71,12 @@ export function AddCompetitorForm({ id }: { id: string }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inert) return;
-    clearOutcome();
+    outcome.clear();
     const { input } = search;
     if (input.kind === "url") return add(url);
-    if (input.kind === "invalid") return setError(input.message);
+    if (input.kind === "invalid") return outcome.setError(input.message);
     const message = search.enterName(pick);
-    if (message) setError(message);
+    if (message) outcome.setError(message);
   }
 
   return (
@@ -89,7 +84,7 @@ export function AddCompetitorForm({ id }: { id: string }) {
       <StoreSearchField
         id="competitor-search"
         label={`Competitor name or ${storeLabel(detail.store)} URL`}
-        hint="Type a name to search, or paste a store URL. A new competitor gets positions on the next keyword check."
+        hint="Type a name to search, or paste a store URL."
         placeholder={STORE_URL_EXAMPLES[detail.store]}
         store={detail.store}
         country={detail.country}
@@ -97,10 +92,14 @@ export function AddCompetitorForm({ id }: { id: string }) {
         onChange={changeUrl}
         onPick={pick}
         search={search}
-        error={error}
-        note={note}
+        error={outcome.error}
+        note={noteWhileBusy(mutation, outcome.note)}
       >
-        <Button type="submit" aria-disabled={inert || undefined}>
+        <Button
+          type="submit"
+          variant={submitVariant}
+          aria-disabled={inert || undefined}
+        >
           {mutation.isPending ? <Loader2 className="animate-spin" /> : <Plus />}
           {mutation.isPending ? "Adding…" : "Add competitor"}
         </Button>

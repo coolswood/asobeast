@@ -1,10 +1,13 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { TrackedKeywordItem } from '@asobeast/shared';
+import { aiCompletion } from '../ai/ai-completion.fixture';
 import { buildAi } from '../ai/ai-gateway.fixture';
 import { AiGateway } from '../ai/ai-gateway.service';
+import { AiStructuredRequest } from '../ai/openai.client';
 import { KeywordsService } from '../keywords/keywords.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MetadataAssistantService } from './metadata-assistant.service';
-import { DRAFT_MAX_OUTPUT_TOKENS } from './metadata-drafts';
+import { SYSTEM_PROMPT } from './metadata-drafts';
 import { MetadataService } from './metadata.service';
 
 const gateway = (ai: ReturnType<typeof buildAi>) => ai as unknown as AiGateway;
@@ -12,6 +15,8 @@ const gateway = (ai: ReturnType<typeof buildAi>) => ai as unknown as AiGateway;
 const appStoreService = (
   spend: jest.Mock,
   audit = jest.fn().mockResolvedValue({ fields: [], coverage: [] }),
+  tracked: TrackedKeywordItem[] = [],
+  competitors: { name: string; snapshots: { title: string }[] }[] = [],
 ) =>
   new MetadataAssistantService(
     gateway(buildAi(spend)),
@@ -23,7 +28,7 @@ const appStoreService = (
           country: 'us',
           name: 'Where Am I',
         }),
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue(competitors),
       },
       keywordField: {
         findMany: jest
@@ -35,7 +40,19 @@ const appStoreService = (
       keywordCountries: jest
         .fn()
         .mockResolvedValue([{ country: 'us', keywordCount: 1 }]),
-      listTracked: jest.fn().mockResolvedValue([]),
+      listTracked: jest.fn(
+        (
+          _appId: string,
+          _sort: undefined,
+          _country: string,
+          options?: { brandFacts?: boolean },
+        ) =>
+          Promise.resolve(
+            options?.brandFacts
+              ? tracked
+              : tracked.map((item) => ({ ...item, keywordClass: undefined })),
+          ),
+      ),
     } as unknown as KeywordsService,
     { audit } as unknown as MetadataService,
   );
@@ -88,23 +105,6 @@ describe('MetadataAssistantService', () => {
     expect(spend).not.toHaveBeenCalled();
   });
 
-  it('gives a localized draft room to reason before it answers', async () => {
-    const spend = jest.fn().mockRejectedValue(new Error('stop'));
-
-    await expect(
-      appStoreService(spend).generate(
-        'app-1',
-        { localization: 'es-MX' },
-        'usr_1',
-      ),
-    ).rejects.toThrow('stop');
-    expect(spend).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS }),
-    );
-    expect(DRAFT_MAX_OUTPUT_TOKENS).toBeGreaterThanOrEqual(4096);
-  });
-
   it('tells a localized draft the keyword field saved for its localization', async () => {
     const spend = jest.fn().mockRejectedValue(new Error('stop'));
 
@@ -120,6 +120,42 @@ describe('MetadataAssistantService', () => {
     );
   });
 
+  it('names the home storefront as a reader of a home localization it does not list', async () => {
+    const spend = jest.fn().mockRejectedValue(new Error('stop'));
+    const service = new MetadataAssistantService(
+      gateway(buildAi(spend)),
+      {
+        app: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'app-1',
+            store: 'APP_STORE',
+            country: 'de',
+            defaultLocalization: 'en-US',
+            name: 'Family Lab',
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        keywordField: { findMany: jest.fn().mockResolvedValue([]) },
+      } as unknown as PrismaService,
+      {
+        keywordCountries: jest
+          .fn()
+          .mockResolvedValue([{ country: 'de', keywordCount: 1 }]),
+        listTracked: jest.fn().mockResolvedValue([]),
+      } as unknown as KeywordsService,
+      {
+        audit: jest.fn().mockResolvedValue({ fields: [], coverage: [] }),
+      } as unknown as MetadataService,
+    );
+
+    await expect(
+      service.generate('app-1', { localization: 'en-US' }, 'usr_1'),
+    ).rejects.toThrow('stop');
+    expect(JSON.stringify(spend.mock.calls[0])).toContain(
+      "Storefronts among this app's markets that read it: DE.",
+    );
+  });
+
   it('drafts through the gateway on behalf of the requesting user', async () => {
     const spend = jest.fn().mockRejectedValue(new Error('stop'));
 
@@ -127,10 +163,18 @@ describe('MetadataAssistantService', () => {
       appStoreService(spend).generate('app-1', {}, 'usr_1'),
     ).rejects.toThrow('stop');
     expect(spend).toHaveBeenCalledTimes(1);
-    expect(spend).toHaveBeenCalledWith(
-      { feature: 'metadataDrafts', appId: 'app-1', userId: 'usr_1' },
-      expect.objectContaining({ maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS }),
-    );
+    const [[call, request]] = spend.mock.calls as Array<
+      [unknown, AiStructuredRequest]
+    >;
+    expect(call).toEqual({
+      feature: 'metadataDrafts',
+      appId: 'app-1',
+      userId: 'usr_1',
+    });
+    expect(request.system).toBe(SYSTEM_PROMPT);
+    expect(request.content.map((part) => part.type)).toEqual(['text']);
+    expect(request.schema.name).toEqual(expect.any(String));
+    expect(request.background).toBeUndefined();
   });
 
   it('drafts from the coverage of the home listing only', async () => {
@@ -141,5 +185,67 @@ describe('MetadataAssistantService', () => {
       appStoreService(spend, audit).generate('app-1', {}, 'usr_1'),
     ).rejects.toThrow('stop');
     expect(audit).toHaveBeenCalledWith('app-1', 'us');
+  });
+
+  it('leaves competitor brands out of the keywords it drafts from', async () => {
+    const spend = jest.fn().mockRejectedValue(new Error('stop'));
+    const tracked = (
+      text: string,
+      keywordClass: TrackedKeywordItem['keywordClass'],
+    ) =>
+      ({
+        keywordId: text,
+        text,
+        active: true,
+        volume: 40,
+        difficulty: 20,
+        keywordClass,
+      }) as TrackedKeywordItem;
+
+    await expect(
+      appStoreService(spend, undefined, [
+        tracked('geoguessr', 'competitorBrand'),
+        tracked('geo quiz', 'generic'),
+      ]).generate('app-1', {}, 'usr_1'),
+    ).rejects.toThrow('stop');
+    const prompt = JSON.stringify(spend.mock.calls[0]);
+    expect(prompt).toContain('geo quiz');
+    expect(prompt).not.toContain('geoguessr');
+  });
+
+  it('flags a tracked competitor brand that a draft puts in the listing', async () => {
+    const spend = jest.fn().mockResolvedValue(
+      aiCompletion({
+        drafts: [
+          { field: 'title', value: 'Geo Quiz World', rationale: '' },
+          { field: 'subtitle', value: 'Map trivia', rationale: '' },
+          { field: 'keywordField', value: 'geoguessr,atlas', rationale: '' },
+        ],
+      }),
+    );
+    const tracked = [
+      {
+        keywordId: 'geoguessr',
+        text: 'geoguessr',
+        active: true,
+        keywordClass: 'competitorBrand',
+      },
+      {
+        keywordId: 'geo quiz',
+        text: 'geo quiz',
+        active: true,
+        keywordClass: 'generic',
+      },
+    ] as TrackedKeywordItem[];
+
+    const result = await appStoreService(spend, undefined, tracked, [
+      { name: 'GeoGuessr', snapshots: [{ title: 'GeoGuessr' }] },
+    ]).generate('app-1', {}, 'usr_1');
+
+    expect(
+      result.drafts
+        .find((draft) => draft.field === 'keywordField')
+        ?.issues.map((issue) => issue.rule),
+    ).toContain('contains-competitor-brand');
   });
 });

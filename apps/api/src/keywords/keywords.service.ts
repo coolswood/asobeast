@@ -2,16 +2,23 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { KeywordSource, Store } from '@prisma/client';
 import {
   assertStorefront,
+  KeywordClass,
   KeywordComparison,
   KeywordCountrySummary,
   KeywordSort,
   KeywordUpdateRequest,
   normalizeText,
   TrackedKeywordItem,
+  utcDayOf,
 } from '@asobeast/shared';
 import { QuotaService } from '../auth/quota.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { classifyBuckets } from './buckets';
+import {
+  ListingVerdicts,
+  trackedKeywordClasses,
+  trackedListingVerdicts,
+} from './keyword-classes';
 import { FirstPositionChecks } from './first-position-checks';
 import { KeywordTracker, keywordRows } from './keyword-tracker';
 import {
@@ -22,12 +29,16 @@ import {
   uncheckedApps,
 } from './keyword-gaps';
 import { sortTracked } from './keyword-sort';
-import { serpVolatilities } from './keyword-volatility';
+import { loadSerpDays } from './keyword-serp-days';
+import { competitorsInTop10 } from './keyword-rivals';
+import { loadTopAppRows, topAppsByKeyword } from './keyword-top-apps';
+import { volatilities } from './keyword-volatility';
 import { retainedPositionFacts } from './keyword-position-facts';
 import { toTrackedKeywordItem } from './keywords.mapper';
 import { listingFacts } from './listing-facts';
 import { seedCandidates } from './listing-seed';
 import { listingTexts } from './listing-texts';
+import { untrackKeywords } from './listing-targets/listing-target-cleanup';
 import { MarketListingRequests } from './market-listing.requests';
 import { playAcquisitions } from './play-acquisitions';
 import { ensureApp, normalizeKeyword, trackedArgs } from './keywords.support';
@@ -42,40 +53,78 @@ export class KeywordsService {
     private readonly checks: FirstPositionChecks,
   ) {}
 
+  async keywordClasses(
+    appId: string,
+    country?: string,
+  ): Promise<ReadonlyMap<string, KeywordClass | undefined>> {
+    const app = await ensureApp(this.prisma, appId);
+    return trackedKeywordClasses(this.prisma, app, country);
+  }
+
+  async listingVerdicts(appId: string): Promise<ListingVerdicts> {
+    const app = await ensureApp(this.prisma, appId);
+    return trackedListingVerdicts(this.prisma, app);
+  }
+
   async listTracked(
     appId: string,
     sort?: KeywordSort,
     country?: string,
-    options: { holdFacts?: boolean } = {},
+    options: {
+      holdFacts?: boolean;
+      competitorFacts?: boolean;
+      coverageFacts?: boolean;
+      listingMarks?: boolean;
+      brandFacts?: boolean;
+      topApps?: boolean;
+    } = {},
   ): Promise<TrackedKeywordItem[]> {
     const app = await ensureApp(this.prisma, appId);
     const rows = await this.prisma.trackedKeyword.findMany({
       where: { appId, ...(country ? { keyword: { is: { country } } } : {}) },
       ...trackedArgs(appId),
     });
-    const [facts, volatility, hold, acquisitions] = await Promise.all([
-      listingFacts(this.prisma, app, [
-        ...new Set(rows.map((row) => row.keyword.country)),
-      ]),
-      serpVolatilities(
-        this.prisma,
-        rows.map((row) => row.keywordId),
-      ),
-      options.holdFacts
-        ? retainedPositionFacts(
-            this.prisma,
-            appId,
-            rows.map((row) => row.keywordId),
-          )
-        : Promise.resolve(null),
-      app.store === Store.GOOGLE_PLAY
-        ? playAcquisitions(
-            this.prisma,
-            appId,
-            rows.map((row) => row.keyword.text),
-          )
-        : null,
-    ]);
+    const keywordIds = rows.map((row) => row.keywordId);
+    const today = utcDayOf(new Date());
+    const [facts, serpDays, hold, acquisitions, competitors, topAppRows] =
+      await Promise.all([
+        listingFacts(
+          this.prisma,
+          app,
+          [...new Set(rows.map((row) => row.keyword.country))],
+          {
+            coverage: options.coverageFacts,
+            marks: options.listingMarks,
+            brand: options.brandFacts,
+          },
+        ),
+        loadSerpDays(this.prisma, keywordIds),
+        options.holdFacts
+          ? retainedPositionFacts(this.prisma, appId, keywordIds)
+          : Promise.resolve(null),
+        app.store === Store.GOOGLE_PLAY
+          ? playAcquisitions(
+              this.prisma,
+              appId,
+              rows.map((row) => row.keyword.text),
+            )
+          : null,
+        options.competitorFacts || options.topApps
+          ? this.competitorStoreAppIds(appId)
+          : null,
+        options.topApps ? loadTopAppRows(this.prisma, keywordIds, today) : null,
+      ]);
+    const volatility = volatilities(serpDays);
+    const rivals =
+      options.competitorFacts && competitors
+        ? competitorsInTop10(serpDays, competitors, today)
+        : null;
+    const topApps = topAppRows
+      ? topAppsByKeyword(topAppRows, {
+          own: app.storeAppId,
+          competitors: competitors ?? new Set(),
+        })
+      : null;
     return sortTracked(
       classifyBuckets(
         rows.map((row) => ({
@@ -91,10 +140,22 @@ export class KeywordsService {
                   acquisitions.get(normalizeText(row.keyword.text)) ?? null,
               }
             : {}),
+          ...(rivals
+            ? { competitorsInTop10: rivals.get(row.keywordId) ?? null }
+            : {}),
+          ...(topApps ? { topApps: topApps.get(row.keywordId) ?? null } : {}),
         })),
       ),
       sort,
     );
+  }
+
+  private async competitorStoreAppIds(appId: string): Promise<Set<string>> {
+    const rows = await this.prisma.app.findMany({
+      where: { primaryAppId: appId, isCompetitor: true },
+      select: { storeAppId: true },
+    });
+    return new Set(rows.map((row) => row.storeAppId));
   }
 
   async keywordCountries(appId: string): Promise<KeywordCountrySummary[]> {
@@ -245,6 +306,9 @@ export class KeywordsService {
       ...(data.relevance === undefined ? {} : { relevance: data.relevance }),
       ...(data.tags === undefined ? {} : { tags: data.tags }),
       ...(data.note === undefined ? {} : { note: data.note }),
+      ...(data.keywordClass === undefined
+        ? {}
+        : { keywordClass: data.keywordClass }),
     };
     if (data.active === true) {
       await this.quota.admitKeywordMarkets(async (tx) => {
@@ -267,13 +331,41 @@ export class KeywordsService {
 
   async remove(appId: string, keywordId: string): Promise<void> {
     await ensureApp(this.prisma, appId);
-    await this.ensureTracked(appId, keywordId);
-    await this.prisma.trackedKeyword.delete({
-      where: { appId_keywordId: { appId, keywordId } },
-    });
+    const { text, country } = await this.ensureTracked(appId, keywordId);
+    await untrackKeywords(this.prisma, appId, [{ keywordId, text, country }]);
   }
 
-  async syncFromSnapshot(appId: string): Promise<void> {
+  async trackFromSnapshot(appId: string): Promise<string[]> {
+    const synced = await this.trackSnapshotCandidates(appId);
+    return synced?.tracked.map(({ keywordId }) => keywordId) ?? [];
+  }
+
+  async syncFromLaterSnapshot(appId: string): Promise<void> {
+    const synced = await this.trackSnapshotCandidates(appId);
+    if (!synced) return;
+    try {
+      await this.checks.schedule(appId, synced.added);
+    } catch (error: unknown) {
+      await this.prisma.trackedKeyword.deleteMany({
+        where: { appId, keywordId: { in: synced.added } },
+      });
+      throw error;
+    }
+    await this.enqueueSnapshotScores(synced);
+  }
+
+  private async enqueueSnapshotScores({
+    app,
+    tracked,
+  }: SnapshotSync): Promise<void> {
+    for (const row of tracked) {
+      await this.tracker.enqueueFirstScore(row.keywordId, app);
+    }
+  }
+
+  private async trackSnapshotCandidates(
+    appId: string,
+  ): Promise<SnapshotSync | null> {
     const app = await this.prisma.app.findUnique({
       where: { id: appId },
       select: {
@@ -281,16 +373,17 @@ export class KeywordsService {
         workspaceId: true,
         store: true,
         country: true,
+        defaultLocalization: true,
         isCompetitor: true,
       },
     });
     if (!app || app.isCompetitor) {
-      return;
+      return null;
     }
 
     const listings = await listingTexts(this.prisma, app);
     if (listings.length === 0) {
-      return;
+      return null;
     }
 
     const candidates = seedCandidates(app.store, listings);
@@ -330,15 +423,27 @@ export class KeywordsService {
         : [];
     });
 
+    const existing = await this.prisma.trackedKeyword.findMany({
+      where: {
+        appId: app.id,
+        keywordId: { in: tracked.map((row) => row.keywordId) },
+      },
+      select: { keywordId: true },
+    });
     await this.prisma.trackedKeyword.createMany({
       data: tracked,
       skipDuplicates: true,
     });
     await this.claimForSnapshot(app.id, tracked);
 
-    for (const row of tracked) {
-      await this.tracker.enqueueFirstScore(row.keywordId, app);
-    }
+    const before = new Set(existing.map((row) => row.keywordId));
+    return {
+      app,
+      tracked,
+      added: tracked
+        .map((row) => row.keywordId)
+        .filter((keywordId) => !before.has(keywordId)),
+    };
   }
 
   private async claimForSnapshot(
@@ -364,12 +469,12 @@ export class KeywordsService {
   private async ensureTracked(
     appId: string,
     keywordId: string,
-  ): Promise<{ store: Store; country: string; active: boolean }> {
+  ): Promise<{ store: Store; country: string; text: string; active: boolean }> {
     const tracked = await this.prisma.trackedKeyword.findUnique({
       where: { appId_keywordId: { appId, keywordId } },
       select: {
         active: true,
-        keyword: { select: { store: true, country: true } },
+        keyword: { select: { store: true, country: true, text: true } },
       },
     });
     if (!tracked) {
@@ -382,12 +487,18 @@ export class KeywordsService {
     appId: string,
     keywordId: string,
   ): Promise<TrackedKeywordItem> {
-    const item = (await this.listTracked(appId)).find(
-      (tracked) => tracked.keywordId === keywordId,
-    );
+    const item = (
+      await this.listTracked(appId, undefined, undefined, { brandFacts: true })
+    ).find((tracked) => tracked.keywordId === keywordId);
     if (!item) {
       throw new NotFoundException(`Keyword ${keywordId} is not tracked`);
     }
     return item;
   }
+}
+
+interface SnapshotSync {
+  app: { store: Store; workspaceId: string };
+  tracked: { keywordId: string }[];
+  added: string[];
 }

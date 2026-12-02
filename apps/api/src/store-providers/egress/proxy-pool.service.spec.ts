@@ -1,11 +1,13 @@
 import { ProxyProtocol, Store } from '@prisma/client';
 import { CrossTenantAccess } from '../../common/tenancy/cross-tenant-access';
 import { PrismaService } from '../../prisma/prisma.service';
-import { StoreRequestError } from '../errors';
+import { StorePoolBusyError, StoreRequestError } from '../errors';
 import { withinStoreDeadline } from '../store-deadline';
 import { PoolShutdown } from './pool-shutdown';
 import { ProxyPoolConfig } from './proxy-pool.config';
 import {
+  LEASE_HOLD_MS,
+  ProxyAccountRefusedError,
   ProxyPool,
   ProxyPoolStoppingError,
   ProxyPoolUnavailableError,
@@ -57,9 +59,11 @@ const health = (over: Partial<EndpointRow['health'][number]> = {}) => ({
 describe('ProxyPool', () => {
   const findMany = jest.fn<Promise<EndpointRow[]>, []>();
   const queryRaw = jest.fn<Promise<{ endpointId: string }[]>, unknown[]>();
+  const updateMany = jest.fn<Promise<{ count: number }>, [unknown]>();
 
   const prisma = {
     proxyEndpoint: { findMany },
+    proxyHealth: { updateMany },
     $queryRaw: queryRaw,
   } as unknown as PrismaService;
 
@@ -75,7 +79,7 @@ describe('ProxyPool', () => {
       enabled: true,
       minIntervalMs: 4_000,
       acquireTimeoutMs: 50,
-      emptyPollMs: 10,
+      pollMs: 10,
       credentialsFor: () => ({ username: 'pool', password: 'secret' }),
       ...over,
     }) as unknown as ProxyPoolConfig;
@@ -93,6 +97,7 @@ describe('ProxyPool', () => {
   beforeEach(() => {
     findMany.mockReset().mockResolvedValue([]);
     queryRaw.mockReset();
+    updateMany.mockReset().mockResolvedValue({ count: 1 });
     claimsEveryTime();
     dispatcherMock.mockClear();
   });
@@ -131,6 +136,60 @@ describe('ProxyPool', () => {
     expect(sql).toContain('RETURNING');
   });
 
+  it('holds the endpoint it leases until the job releases it', async () => {
+    findMany.mockResolvedValue([endpoint()]);
+    const before = Date.now();
+
+    const lease = await poolWith().acquire(Store.GOOGLE_PLAY);
+
+    const sql = (queryRaw.mock.calls[0][0] as TemplateStringsArray)
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    expect(sql).toContain('"pacedUntil" =');
+    expect(queryRaw.mock.calls[0]).toContainEqual(
+      new Date((lease?.leasedAt.getTime() ?? 0) + LEASE_HOLD_MS),
+    );
+    expect(lease?.leasedAt.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
+  it('paces a released endpoint only while its lease still owns it', async () => {
+    const leasedAt = new Date();
+    const until = new Date(Date.now() + 8_000);
+
+    await poolWith().release('e1', Store.GOOGLE_PLAY, { leasedAt, until });
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        endpointId: 'e1',
+        store: Store.GOOGLE_PLAY,
+        lastUsedAt: leasedAt,
+      },
+      data: { pacedUntil: until },
+    });
+  });
+
+  it('looks again at the poll interval while every endpoint is held', async () => {
+    findMany
+      .mockResolvedValueOnce([
+        endpoint({
+          health: [
+            health({ pacedUntil: new Date(Date.now() + LEASE_HOLD_MS) }),
+          ],
+        }),
+      ])
+      .mockResolvedValue([endpoint()]);
+    const started = Date.now();
+
+    const lease = await poolWith({
+      acquireTimeoutMs: 5_000,
+      pollMs: 10,
+    }).acquire(Store.GOOGLE_PLAY);
+
+    expect(lease?.endpointId).toBe('e1');
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   it('moves to another endpoint when a concurrent worker claims the first', async () => {
     findMany.mockResolvedValue([
       endpoint({ id: 'a', host: '10.0.0.1' }),
@@ -167,10 +226,9 @@ describe('ProxyPool', () => {
 
     const started = Date.now();
     await expect(
-      poolWith(
-        { acquireTimeoutMs: 120_000, emptyPollMs: 5_000 },
-        shutdown,
-      ).acquire(Store.APP_STORE),
+      poolWith({ acquireTimeoutMs: 120_000, pollMs: 5_000 }, shutdown).acquire(
+        Store.APP_STORE,
+      ),
     ).rejects.toThrow(ProxyPoolStoppingError);
 
     expect(Date.now() - started).toBeLessThan(1_000);
@@ -273,8 +331,27 @@ describe('ProxyPool', () => {
     }).acquire(Store.GOOGLE_PLAY, 'de');
 
     expect(lease?.endpointId).toBe('de');
-    expect(queryRaw.mock.calls.map((call) => call[2])).toEqual(['de', 'de']);
+    expect(queryRaw.mock.calls.map((call) => call.includes('de'))).toEqual([
+      true,
+      true,
+    ]);
     expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a free foreign endpoint rather than wait for a busy local one when told to', async () => {
+    findMany.mockResolvedValue([
+      endpoint({
+        id: 'de',
+        country: 'de',
+        host: '10.0.0.2',
+        health: [health({ pacedUntil: new Date(Date.now() + LEASE_HOLD_MS) })],
+      }),
+      endpoint({ id: 'us', country: 'us', host: '10.0.0.1' }),
+    ]);
+
+    const lease = await poolWith().acquire(Store.GOOGLE_PLAY, 'de', false);
+
+    expect(lease?.endpointId).toBe('us');
   });
 
   it('stops waiting for an endpoint once the on demand deadline passes', async () => {
@@ -283,7 +360,7 @@ describe('ProxyPool', () => {
 
     const failure = await withinStoreDeadline(
       () =>
-        poolWith({ acquireTimeoutMs: 120_000, emptyPollMs: 5_000 })
+        poolWith({ acquireTimeoutMs: 120_000, pollMs: 5_000 })
           .acquire(Store.APP_STORE)
           .catch((error: unknown) => error),
       30,
@@ -291,8 +368,200 @@ describe('ProxyPool', () => {
 
     expect(failure).toBeInstanceOf(StoreRequestError);
     expect((failure as StoreRequestError).userMessage).toBe(
-      'The App Store did not answer. Try again in a few minutes.',
+      'This server is busy reaching the App Store. Try again in 5 seconds.',
     );
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  describe('with an interactive reserve', () => {
+    const twoFreeOneHeld = () =>
+      findMany.mockResolvedValue([
+        endpoint({ id: 'a', host: '10.0.0.1' }),
+        endpoint({ id: 'b', host: '10.0.0.2' }),
+        endpoint({
+          id: 'held',
+          host: '10.0.0.3',
+          health: [
+            health({ pacedUntil: new Date(Date.now() + LEASE_HOLD_MS) }),
+          ],
+        }),
+      ]);
+
+    it('lets queued work lease while the reserve stays free', async () => {
+      twoFreeOneHeld();
+
+      const lease = await poolWith({ interactiveReserve: 1 }).acquire(
+        Store.GOOGLE_PLAY,
+        'us',
+      );
+
+      expect(lease?.endpointId).toBe('a');
+    });
+
+    it('passes the reserve only to queued work', async () => {
+      findMany.mockResolvedValue([
+        endpoint({ id: 'free', host: '10.0.0.1' }),
+        endpoint({
+          id: 'held',
+          host: '10.0.0.2',
+          health: [
+            health({ pacedUntil: new Date(Date.now() + LEASE_HOLD_MS) }),
+          ],
+        }),
+      ]);
+      const pool = poolWith({ interactiveReserve: 1, acquireTimeoutMs: 50 });
+
+      await expect(pool.acquire(Store.GOOGLE_PLAY, 'us')).rejects.toThrow(
+        ProxyPoolUnavailableError,
+      );
+      const waited = await withinStoreDeadline(() =>
+        pool.acquire(Store.GOOGLE_PLAY, 'us'),
+      );
+      expect(waited?.endpointId).toBe('free');
+    });
+  });
+
+  describe('request budget', () => {
+    const heldFor = (ms: number) =>
+      findMany.mockImplementation(() =>
+        Promise.resolve([
+          endpoint({
+            health: [health({ pacedUntil: new Date(Date.now() + ms) })],
+          }),
+        ]),
+      );
+
+    const settled = <T>(promise: Promise<T>) => {
+      const state: { done: boolean; value?: unknown } = { done: false };
+      promise.then(
+        (value) => Object.assign(state, { done: true, value }),
+        (error: unknown) => Object.assign(state, { done: true, value: error }),
+      );
+      return state;
+    };
+
+    const queuedPool = () =>
+      poolWith({ acquireTimeoutMs: 120_000, pollMs: 5_000 });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('gives up eight seconds into a twenty second deadline', async () => {
+      heldFor(LEASE_HOLD_MS);
+      const outcome = settled(
+        withinStoreDeadline(
+          () => queuedPool().acquire(Store.GOOGLE_PLAY, 'us'),
+          20_000,
+        ),
+      );
+
+      await jest.advanceTimersByTimeAsync(7_999);
+      expect(outcome.done).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(2);
+      expect(outcome.value).toBeInstanceOf(StorePoolBusyError);
+    });
+
+    it('looks again every second while someone waits', async () => {
+      heldFor(LEASE_HOLD_MS);
+      settled(
+        withinStoreDeadline(
+          () => queuedPool().acquire(Store.GOOGLE_PLAY, 'us'),
+          20_000,
+        ),
+      );
+
+      await jest.advanceTimersByTimeAsync(5_000);
+
+      expect(findMany).toHaveBeenCalledTimes(6);
+    });
+
+    it('keeps the queued poll interval', async () => {
+      heldFor(LEASE_HOLD_MS);
+      settled(queuedPool().acquire(Store.GOOGLE_PLAY, 'us'));
+
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect(findMany).toHaveBeenCalledTimes(3);
+    });
+
+    it('shares one budget across every lease of a request', async () => {
+      heldFor(LEASE_HOLD_MS);
+      const outcome = settled(
+        withinStoreDeadline(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 7_000));
+          return queuedPool().acquire(Store.GOOGLE_PLAY, 'us');
+        }, 20_000),
+      );
+
+      await jest.advanceTimersByTimeAsync(7_000);
+      expect(outcome.done).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1_001);
+      expect(outcome.value).toBeInstanceOf(StorePoolBusyError);
+    });
+
+    it('clamps a far retry hint to ten seconds', async () => {
+      heldFor(LEASE_HOLD_MS);
+      const outcome = settled(
+        withinStoreDeadline(
+          () => queuedPool().acquire(Store.GOOGLE_PLAY, 'us'),
+          20_000,
+        ),
+      );
+
+      await jest.advanceTimersByTimeAsync(8_000);
+
+      expect(outcome.value).toEqual(
+        expect.objectContaining({ retryAfterSeconds: 10 }),
+      );
+    });
+
+    it('clamps a near retry hint to two seconds', async () => {
+      heldFor(500);
+      const outcome = settled(
+        withinStoreDeadline(
+          () => queuedPool().acquire(Store.GOOGLE_PLAY, 'us'),
+          20_000,
+        ),
+      );
+
+      await jest.advanceTimersByTimeAsync(8_000);
+
+      expect(outcome.value).toEqual(
+        expect.objectContaining({ retryAfterSeconds: 2 }),
+      );
+    });
+  });
+
+  it('looks once even when the request budget is already spent', async () => {
+    findMany.mockResolvedValue([endpoint()]);
+
+    const lease = await withinStoreDeadline(
+      () => poolWith().acquire(Store.APP_STORE),
+      30,
+    );
+
+    expect(lease?.endpointId).toBe('e1');
+  });
+});
+
+describe('ProxyAccountRefusedError', () => {
+  it('starts its stack with the refusal instead of a wait it never made', () => {
+    const error = new ProxyAccountRefusedError(Store.APP_STORE, 402, 300_000);
+
+    expect(error.stack).toContain(
+      'The proxy refused the APP_STORE tunnel (HTTP 402)',
+    );
+    expect(error.stack).not.toContain('within 0ms');
+    expect(error).toMatchObject({
+      name: 'ProxyAccountRefusedError',
+      retryInMs: 300_000,
+    });
   });
 });

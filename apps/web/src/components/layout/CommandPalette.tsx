@@ -3,9 +3,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { INTEGRATIONS_PATH } from "@asobeast/shared";
 import {
+  Bell,
   LayoutDashboard,
   ListChecks,
+  Megaphone,
   Plug,
+  ScanSearch,
   Search,
   Settings,
   Trophy,
@@ -15,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppIcon } from "@/components/AppIcon";
 import { ADMIN_ENTRY } from "@/components/admin/admin-links";
 import { useAuth } from "@/components/auth/use-auth";
+import { WHATS_NEW_LABEL, WHATS_NEW_PATH } from "./WhatsNewMenuItem";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,8 +47,11 @@ import { appsOptions } from "@/lib/queries";
 const GENERAL = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/actions", label: "Action Center", icon: ListChecks },
+  { href: "/alerts", label: "Alerts", icon: Bell },
   { href: "/charts", label: "Top charts", icon: Trophy },
+  { href: "/inspect", label: "Keyword inspector", icon: ScanSearch },
   { href: INTEGRATIONS_PATH, label: "Integrations", icon: Plug },
+  { href: WHATS_NEW_PATH, label: WHATS_NEW_LABEL, icon: Megaphone },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -134,7 +141,7 @@ export function CommandPalette() {
                       )
                     }
                   >
-                    <AppIcon src={item.iconUrl} name={item.name} size={20} />
+                    <AppIcon src={item.iconUrl} size={20} />
                     <span className="truncate">
                       {item.name ?? "Untitled app"}
                     </span>

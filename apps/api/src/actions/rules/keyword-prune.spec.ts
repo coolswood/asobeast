@@ -8,6 +8,7 @@ import {
   ActionContextApp,
   ActionRankingDay,
 } from '../action-context';
+import { actionFingerprint } from '../action-fingerprint';
 import {
   detectKeywordPrune,
   keywordPruneDetector,
@@ -226,6 +227,41 @@ describe('keyword.prune', () => {
     ]);
   });
 
+  it('keeps an open prune in its slot when a worse keyword appears', () => {
+    const items = ['kw_a', 'kw_b', 'kw_c', 'kw_d', 'kw_e', 'kw_f'].map(
+      (keywordId) => keyword({ keywordId }),
+    );
+    const history = new Map([
+      ['kw_a', days(PRUNE_MIN_OBSERVED_DAYS, 1)],
+      ...items
+        .slice(1)
+        .map(
+          (item) => [item.keywordId, days(PRUNE_MIN_OBSERVED_DAYS)] as const,
+        ),
+    ]);
+    const crowded = (held: ReadonlySet<string>) =>
+      app({
+        trackedKeywords: items,
+        rankingDaysByKeyword: history,
+        heldCappedFingerprints: held,
+      });
+    const weakest = detectKeywordPrune(context([crowded(new Set())])).find(
+      (detection) => detection.keywordId === 'kw_a',
+    );
+    if (!weakest) throw new Error('the weakest keyword qualifies');
+
+    const detections = detectKeywordPrune(
+      context([crowded(new Set([actionFingerprint(weakest)]))]),
+    );
+
+    expect(
+      detections.filter((d) => !d.withheld).map((d) => d.keywordId),
+    ).toEqual(['kw_a', 'kw_b', 'kw_c', 'kw_d', 'kw_e']);
+    expect(
+      detections.filter((d) => d.withheld).map((d) => d.keywordId),
+    ).toEqual(['kw_f']);
+  });
+
   it('withholds the keywords past the per-app cap instead of dropping them', () => {
     const items = ['kw_a', 'kw_b', 'kw_c', 'kw_d', 'kw_e', 'kw_f'].map(
       (keywordId) => keyword({ keywordId }),
@@ -281,6 +317,29 @@ describe('keyword.prune', () => {
     );
 
     expect(detections).toEqual([]);
+  });
+
+  it('prunes an uncovered competitor brand keyword that add_uncovered leaves alone', () => {
+    const rival = keyword({
+      keywordId: 'kw_1',
+      relevance: 10,
+      volume: 1,
+      opportunity: 0,
+      keywordClass: 'competitorBrand',
+    });
+    const coverage: KeywordCoverageRow = {
+      keywordId: 'kw_1',
+      text: 'rival brand',
+      bucket: null,
+      fields: [{ field: 'title', covered: false }],
+      uncovered: true,
+    };
+
+    expect(
+      detectKeywordPrune(
+        context([app({ trackedKeywords: [rival], coverage: [coverage] })]),
+      ).map((detection) => detection.keywordId),
+    ).toEqual(['kw_1']);
   });
 
   it('still prunes an uncovered keyword whose score is being recalculated', () => {

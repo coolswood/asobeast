@@ -1,11 +1,15 @@
 import { Store } from '@prisma/client';
 import { Job, UnrecoverableError } from 'bullmq';
 import { AppsService } from '../apps/apps.service';
+import { LocalizationBackfill } from '../apps/localization-backfill.service';
 import { LocalizationDetection } from '../apps/localization-detection.service';
 import { SubtitleBackfill } from '../apps/subtitle-backfill.service';
 import { CollectionEligibility } from '../auth/collection-eligibility.service';
 import { CategoryRanksService } from '../category-ranks/category-ranks.service';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
+import { DiscoveryCheck } from '../keyword-discovery/discovery-check.service';
+import { KeywordInspectionRunner } from '../keyword-inspections/keyword-inspection.runner';
+import { ProxyPoolUnavailableError } from '../store-providers/egress/proxy-pool.service';
 import { SpiderService } from '../keywords/spider.service';
 import { RankingsService } from '../rankings/rankings.service';
 import { ReviewsService } from '../reviews/reviews.service';
@@ -19,12 +23,19 @@ import { StoreJobsHandler } from './store-jobs.handler';
 describe('StoreJobsHandler', () => {
   const refreshListing = jest.fn();
   const resolveSubtitle = jest.fn();
+  const captureLocalizations = jest.fn();
   const runSpiderProbe = jest.fn();
   const probeLocalization = jest.fn();
+  const runDiscoveryCheck = jest.fn<Promise<void>, [unknown, boolean]>();
+  const runInspection = jest.fn<Promise<void>, [string]>();
+  const failInspection = jest.fn<Promise<void>, [string, unknown]>();
+  const refuseInspection = jest.fn<Promise<void>, [string]>();
   const checkCategory = jest.fn().mockResolvedValue(undefined);
   const syncReviews = jest.fn().mockResolvedValue([]);
   const checkKeyword = jest.fn().mockResolvedValue(undefined);
   const forWorkspace = jest.fn<Promise<boolean>, []>();
+  const scoresKeyword = jest.fn<Promise<boolean>, [string]>();
+  const scoreKeyword = jest.fn<Promise<void>, [string]>();
   const through = jest.fn(
     (_store: Store, _country: string | undefined, work: () => Promise<void>) =>
       work(),
@@ -40,7 +51,13 @@ describe('StoreJobsHandler', () => {
     countryOf.mockReset().mockResolvedValue('us');
     runSpiderProbe.mockReset().mockResolvedValue(undefined);
     probeLocalization.mockReset().mockResolvedValue(undefined);
+    runDiscoveryCheck.mockReset().mockResolvedValue(undefined);
+    runInspection.mockReset().mockResolvedValue(undefined);
+    failInspection.mockReset().mockResolvedValue(undefined);
+    refuseInspection.mockReset().mockResolvedValue(undefined);
     forWorkspace.mockReset().mockResolvedValue(true);
+    scoresKeyword.mockReset().mockResolvedValue(true);
+    scoreKeyword.mockReset().mockResolvedValue(undefined);
     refreshListing.mockReset().mockImplementation(() => {
       seen = workspace.current;
       return Promise.resolve(null);
@@ -48,7 +65,7 @@ describe('StoreJobsHandler', () => {
     handler = new StoreJobsHandler(
       { refreshListing } as unknown as AppsService,
       { checkKeyword } as unknown as RankingsService,
-      {} as ScoringService,
+      { scoreKeyword } as unknown as ScoringService,
       { checkCategory } as unknown as CategoryRanksService,
       { syncReviews } as unknown as ReviewsService,
       { runSpiderProbe } as unknown as SpiderService,
@@ -56,8 +73,15 @@ describe('StoreJobsHandler', () => {
       { through } as unknown as ProxyEgress,
       { of: countryOf } as unknown as JobTargetCountry,
       { resolve: resolveSubtitle } as unknown as SubtitleBackfill,
-      { forWorkspace } as unknown as CollectionEligibility,
+      { forWorkspace, scoresKeyword } as unknown as CollectionEligibility,
       { probe: probeLocalization } as unknown as LocalizationDetection,
+      { run: runDiscoveryCheck } as unknown as DiscoveryCheck,
+      {
+        run: runInspection,
+        fail: failInspection,
+        refuse: refuseInspection,
+      } as unknown as KeywordInspectionRunner,
+      { resolve: captureLocalizations } as unknown as LocalizationBackfill,
     );
   });
 
@@ -186,6 +210,69 @@ describe('StoreJobsHandler', () => {
     expect(resolveSubtitle).toHaveBeenCalledWith(data);
   });
 
+  it('dispatches a localization backfill with its payload in its market', async () => {
+    const data = { appId: 'a1', country: 'be', workspaceId: 'ws_a' };
+    countryOf.mockResolvedValue('be');
+
+    await handler.handle({
+      name: JOBS.CAPTURE_LOCALIZATIONS,
+      id: '7',
+      data,
+      queueName: QUEUES.APP_STORE,
+    } as Job);
+
+    expect(captureLocalizations).toHaveBeenCalledWith(data);
+    expect(through).toHaveBeenCalledWith(
+      Store.APP_STORE,
+      'be',
+      expect.any(Function),
+    );
+  });
+
+  it.each([
+    ['no app id', { country: 'be' }],
+    ['no country', { appId: 'a1' }],
+    ['an empty country', { appId: 'a1', country: '' }],
+  ])('refuses a localization backfill with %s', async (_case, ids) => {
+    captureLocalizations.mockClear();
+
+    await expect(
+      handler.handle({
+        name: JOBS.CAPTURE_LOCALIZATIONS,
+        id: '8',
+        data: { ...ids, workspaceId: 'ws_a' },
+        queueName: QUEUES.APP_STORE,
+      } as Job),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(captureLocalizations).not.toHaveBeenCalled();
+  });
+
+  describe('a keyword score', () => {
+    const score = {
+      name: JOBS.SCORE_KEYWORD,
+      id: '6',
+      data: { keywordId: 'kw1', workspaceId: 'ws_a' },
+      queueName: QUEUES.GPLAY,
+    } as Job;
+
+    it('scores the keyword while a workspace that tracks it may collect', async () => {
+      await handler.handle(score);
+
+      expect(scoresKeyword).toHaveBeenCalledWith('kw1');
+      expect(through).toHaveBeenCalledTimes(1);
+      expect(scoreKeyword).toHaveBeenCalledWith('kw1');
+    });
+
+    it('takes no egress endpoint once no workspace that tracks it may collect', async () => {
+      scoresKeyword.mockResolvedValue(false);
+
+      await handler.handle(score);
+
+      expect(through).not.toHaveBeenCalled();
+      expect(scoreKeyword).not.toHaveBeenCalled();
+    });
+  });
+
   describe('a deep search probe', () => {
     const probe = {
       name: JOBS.SPIDER_PROBE,
@@ -208,6 +295,87 @@ describe('StoreJobsHandler', () => {
 
       expect(through).not.toHaveBeenCalled();
       expect(runSpiderProbe).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a keyword discovery check', () => {
+    const check = (attemptsMade = 0) =>
+      ({
+        name: JOBS.DISCOVER_KEYWORD,
+        id: '6',
+        data: { appId: 'a1', keywordId: 'k1', workspaceId: 'ws_a' },
+        queueName: QUEUES.APP_STORE,
+        attemptsMade,
+        opts: { attempts: 3 },
+      }) as Job;
+
+    it('runs the check with its final attempt through one egress endpoint', async () => {
+      await handler.handle(check(0));
+      await handler.handle(check(2));
+
+      expect(through).toHaveBeenCalledTimes(2);
+      expect(runDiscoveryCheck.mock.calls).toEqual([
+        [check().data, false],
+        [check().data, true],
+      ]);
+    });
+
+    it('takes no egress endpoint once its workspace may no longer collect', async () => {
+      forWorkspace.mockResolvedValue(false);
+
+      await handler.handle(check());
+
+      expect(through).not.toHaveBeenCalled();
+      expect(runDiscoveryCheck).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a keyword inspection', () => {
+    const inspection = (attemptsMade = 0) =>
+      ({
+        name: JOBS.INSPECT_KEYWORD,
+        id: '7',
+        data: { inspectionId: 'i1', workspaceId: 'ws_a' },
+        queueName: QUEUES.APP_STORE,
+        attemptsMade,
+        opts: { attempts: 3 },
+        timestamp: Date.now(),
+      }) as Job;
+
+    it('runs the inspection through one egress endpoint', async () => {
+      await handler.handle(inspection());
+
+      expect(through).toHaveBeenCalledTimes(1);
+      expect(runInspection).toHaveBeenCalledWith('i1');
+    });
+
+    it('closes the inspection once its workspace may no longer collect', async () => {
+      forWorkspace.mockResolvedValue(false);
+
+      await handler.handle(inspection());
+
+      expect(through).not.toHaveBeenCalled();
+      expect(runInspection).not.toHaveBeenCalled();
+      expect(refuseInspection).toHaveBeenCalledWith('i1');
+    });
+
+    it('fails the inspection only when the final attempt throws', async () => {
+      const failure = new Error('no egress endpoint');
+      countryOf.mockRejectedValue(failure);
+
+      await expect(handler.handle(inspection(0))).rejects.toThrow(failure);
+      expect(failInspection).not.toHaveBeenCalled();
+
+      await expect(handler.handle(inspection(2))).rejects.toThrow(failure);
+      expect(failInspection).toHaveBeenCalledWith('i1', failure);
+    });
+
+    it('leaves the inspection pending while the job waits for a busy pool', async () => {
+      const busy = new ProxyPoolUnavailableError(Store.APP_STORE, 1_000, 5_000);
+      countryOf.mockRejectedValue(busy);
+
+      await expect(handler.handle(inspection(2))).rejects.toThrow(busy);
+      expect(failInspection).not.toHaveBeenCalled();
     });
   });
 

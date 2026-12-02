@@ -38,7 +38,7 @@ export const APP_TOOLS: ReadTool[] = [
     name: "app_summary",
     title: "App summary",
     description:
-      "Headline metrics for one app: tracked keyword count, visibility, average position and recent movement. Position is 1-based; null means checked but not found within depth 200 (render as >200). Pass country to count only the keywords tracked in one market; the coverage block always counts every market.",
+      "Headline metrics for one app: tracked keyword count, visibility, average position, recent movement and shareOfVoice, the app's visibility against the tracked competitors on the same keywords. Position is 1-based; null means checked but not found (this summary carries no depth; read the keyword's latestDepth from list_keywords for the bound). fromResultCount and toResultCount carry meaning only at 0, which says the store lists no apps for the search on that side; every other value repeats the depth beside it. Pass country to count only the keywords tracked in one market; the coverage block always counts every market.",
     inputSchema: z.object({
       appId: z.string().describe("The app id from list_apps."),
       country: keywordMarket,
@@ -63,10 +63,21 @@ export const APP_TOOLS: ReadTool[] = [
   }),
 
   defineReadTool({
+    name: "workspace_checklist",
+    title: "Workspace setup checklist",
+    description:
+      "Where the workspace stands on getting set up: the goal it chose (improve_rankings, research_idea, use_with_ai or null), dismissedAt when the checklist was hidden, and up to eight items ordered for the goal, each with done and the appId a link should open (the oldest app that does not satisfy it, null for workspace wide items). The items are an imported app, keywords tracked in a second market, a competitor, a connected store console, a used personal API token, an alert channel, a marked review reply and a saved keyword field. An item that cannot be done is left out of items and total: the keyword field when no app is on the App Store, the console when the instance has no store connection key, the reply until a review is stored. Use it to say what to do next. A token with the write scope can add a competitor or track keywords itself; the console, the alert, the token, the reply and the keyword field are set up in the AsoBeast web app, so point the user to it for those instead of looking for a tool. Reads stored rows only.",
+    inputSchema: z.object({}),
+    request: () => ({ path: "/workspace/checklist" }),
+    unavailableOn404:
+      "The workspace checklist is not available on this instance; it needs a newer asobeast API.",
+  }),
+
+  defineReadTool({
     name: "portfolio",
     title: "Portfolio summary",
     description:
-      "Cross-app portfolio roll-up: totals and per-app visibility, keyword and movement figures across every tracked app.",
+      "Cross-app portfolio roll-up: totals, the workspace's combined visibility with its seven day change, and per-app visibility, keyword and movement figures across every tracked app.",
     inputSchema: z.object({}),
     request: () => ({ path: "/portfolio" }),
   }),

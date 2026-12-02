@@ -18,7 +18,7 @@ Popularity and difficulty describe a keyword and are stored. Opportunity is deri
 
 Opportunity is the share of the page left open by difficulty, scaled down for a keyword searched too rarely to matter, so either one can veto a keyword.
 
-Every popularity number is an estimate built from public store signals, except where the source says Apple Ads search popularity. asobeast publishes the formula below and a calibration command, so the estimate can be checked against Apple's own number rather than taken on trust.
+Every popularity number is an estimate built from public store signals, except where the source says Apple Ads search popularity. AsoBeast publishes the formula below and a calibration command, so the estimate can be checked against Apple's own number rather than taken on trust.
 
 ## How is popularity estimated?
 
@@ -118,7 +118,7 @@ On Google Play the rating counts come from one detail lookup per result. A resul
 
 ## Which scale does a response use?
 
-Popularity and difficulty are stored on a 0 to 10 scale. The API returns popularity in the `traffic` field, a name kept so existing clients keep working. asobeast shows them on a 0 to 100 scale by multiplying by 10 and clamping the result to 0 to 100, and `volume` is popularity on that scale. A field name alone does not tell you which scale a response uses, so read it from this table.
+Popularity and difficulty are stored on a 0 to 10 scale. The API returns popularity in the `traffic` field, a name kept so existing clients keep working. AsoBeast shows them on a 0 to 100 scale by multiplying by 10 and clamping the result to 0 to 100, and `volume` is popularity on that scale. A field name alone does not tell you which scale a response uses, so read it from this table.
 
 | Endpoint | Fields | Scale |
 | --- | --- | --- |
@@ -126,6 +126,7 @@ Popularity and difficulty are stored on a 0 to 10 scale. The API returns popular
 | `GET /apps/{id}/keywords` | `volume`, `opportunity` | 0 to 100 |
 | `GET /apps/{id}/keywords/compare` | `traffic`, `difficulty` | 0 to 10, as stored |
 | `GET /apps/{id}/competitors/analysis` | `gaps` entries `volume`, `difficulty`, `opportunity` | 0 to 100 |
+| `GET /keyword-inspections`, `GET /keyword-inspections/{id}` | `volume`, `difficulty100`, `opportunity` | 0 to 100 |
 | `GET /actions`, `GET /apps/{id}/actions` | `keyword.add_uncovered` evidence `traffic`, `difficulty` | 0 to 10, as stored |
 | `GET /actions`, `GET /apps/{id}/actions` | `keyword.add_uncovered` evidence `volume`, `opportunity` | 0 to 100 |
 
@@ -146,7 +147,8 @@ Confidence says how complete the evidence was.
 
 | Evidence | Confidence |
 | --- | --- |
-| Apple's own search popularity was used | `HIGH` |
+| Apple's own search popularity was used and the term is above the floor of its genre | `HIGH` |
+| Apple listed the term at the floor of its genre, or left it out of its list | At most `MEDIUM`, whatever else holds |
 | The search returned nothing, or on Google Play the suggest lookup failed | `LOW` |
 | At least 10 results and, on Google Play, at least 8 of the top ten detail lookups | `HIGH` |
 | Anything else | `MEDIUM` |
@@ -165,11 +167,15 @@ Confidence says how complete the evidence was.
 | `flags` | `brand`, `weak_leader`, `small_serp` and `padded` |
 | `entryDifficulty` | On a brand page, the 0 to 10 difficulty of the page without its leader, for reference; otherwise null |
 | `officialPopularity` | Apple's search popularity, 1 to 100, when it was used |
+| `officialPopularityState` | `listed`, `floor` or `absent`, when Apple's list answered for this term. Left out when no Apple week was available, and on Google Play. See [What is a floor answer?](#what-is-a-floor-answer) |
+| `officialPopularityFloor` | The lowest popularity Apple published that week in the genres the answer was judged against: the genres that list the term at its value, or for a term left out, the genre of its search results |
+| `officialPopularityWeek` | The UTC day the Apple week starts, a Sunday |
+| `officialPopularityLastAboveFloor` | For a `floor` or `absent` answer, the value and week of the last kept week in which Apple listed the term above that floor, when there is one |
 | `estimatedTraffic` | The estimate on the stored 0 to 10 scale, kept even when Apple's number replaced it |
 
 `scoreSignals` is `null` for a row scored by an older formula, and `scoreOutdated` is `true` for it.
 
-A score without provenance cannot be audited, so asobeast never shows one.
+A score without provenance cannot be audited, so AsoBeast never shows one.
 
 ## How is opportunity calculated?
 
@@ -207,7 +213,39 @@ A score is graded on the whole number the table shows. An unscored keyword and a
 
 Each grade has a colour, green, yellow, orange and red, but the colour is never the only signal. The number stays, the meter keeps its length, and the grade word is part of what a screen reader announces.
 
-The grades apply to popularity, difficulty, opportunity and position on the keyword monitor, to every position and score in the comparison matrix, to the positions in the keyword movers card, and to the best position, average position and rating in discovery. Charts that show a distribution, such as the rank distribution, keep their own sequential colours.
+The grades apply to popularity, difficulty, opportunity and position on the keyword monitor, to every position and score in the comparison matrix and to the best position, average position and rating in discovery. Charts that show a distribution, such as the rank distribution, keep their own sequential colours.
+
+## Where does each keyword belong?
+
+On the App Store, each target keyword of a localization, and each candidate you can pick for a slot, carries a suggestion: **Title**, **Subtitle**, **Keyword field** or **Skip**. AsoBeast derives it from the stored scores of the keyword's lead market every time you read the targets. It is never stored and never written by AI, and a keyword that is unscored, whose score is outdated or that no reader market tracks gets no suggestion.
+
+The rules run in order and the first match wins:
+
+1. **Skip** a competitor's brand, your own brand (your title already makes your name searchable), a popularity under 20 or under the official floor, and a relevance under 60. A relevance nobody has measured yet does not skip.
+2. **Title** goes to the strongest keyword with popularity of at least 40 that you can realistically rank for and that fits the 30 characters of the title.
+3. **Subtitle** takes the next keywords you can realistically rank for, at most two, while they fit the 30 characters of the subtitle together.
+4. **Keyword field** takes the rest. A keyword you could rank for that found no room in the title or subtitle says those are taken by stronger keywords. Otherwise the reason is a single word, a long tail phrase (three words or more, or popularity under 25) or a keyword that is hard to rank for. A keyword whose new words no longer fit the 100 characters of the keyword field is skipped.
+
+Strength is opportunity, then popularity, then the phrase in alphabetical order. **Realistic to rank for** means the difficulty is under the popularity, as the **Beatable** insight reads it, or the app ranks 30th or better in a check from today or yesterday. An older check proves nothing, so it is ignored and never quoted.
+
+Characters are counted in code points, the way App Store Connect counts. The keyword field counts each word once: a word already placed in the title, the subtitle or the field adds nothing, and every new word costs its length plus a comma.
+
+Room is shared among your targets only, strongest first. Each candidate is judged alone, as if you added it after your current targets, so candidates never use up the title or the keyword field between them.
+
+| Threshold | Value | Why |
+| --- | --- | --- |
+| Lowest popularity | 20 | The floor of the push to top 10 and add uncovered actions, and the edge between a weak and a poor popularity grade |
+| Lowest relevance | 60 | The relevance the push to top 10 and add uncovered actions ask for |
+| Title popularity | 40 | The edge between a weak and a fair popularity grade |
+| Reachable position | 30 | The edge between a weak and a poor position grade |
+| Long tail | 3 words, or popularity under 25 | The long tail bucket of the keyword list |
+| Subtitle keywords | 2 | The two subtitle slots |
+
+The grade edges live in the web app and these thresholds in the API, so a change to one of them changes the other in the same release.
+
+A keyword ranked 11 to 20 with popularity of at least 20 can always be reached, so it is suggested for the title or the subtitle, or for the keyword field because stronger keywords hold them. That agrees with the `keyword.push_to_top10` action of the [Action Center](/guides/action-center), which asks for the title or the subtitle. The audit's **Primary keyword in title** check can name another keyword: it asks which tracked keyword the title should carry, by opportunity, without the popularity and reach tests, while the suggestion asks whether a title spot is realistic.
+
+Google Play has no subtitle and no keyword field, so the same rules map to the title, the short description (80 characters) and the description. Targets are picked per App Store localization for now, so no Google Play suggestion is shown yet.
 
 ## Where does relevance start?
 
@@ -228,11 +266,11 @@ Full overlap with the snapshot text adds 10 and no overlap subtracts 10. A word 
 
 The result is clamped to the range 1 to 100. You can override relevance per tracked keyword, and an override wins over every rule.
 
-## Can asobeast use Apple's own numbers? {#can-asobeast-use-apples-own-numbers}
+## Can AsoBeast use Apple's own numbers? {#can-asobeast-use-apples-own-numbers}
 
-Yes, with an Apple Ads API key. Apple publishes a weekly search popularity from 1 to 100 per storefront and genre for its most searched terms. With the key configured, asobeast syncs the newest complete week every Monday and, for App Store keywords:
+Yes, with an Apple Ads API key. Apple publishes a weekly search popularity from 1 to 100 per storefront and genre for its most searched terms. With the key configured, AsoBeast syncs the newest complete week every Monday and, for App Store keywords:
 
-- uses Apple's number for a term Apple lists, with the source `APPLE_ADS_POPULARITY` and high confidence;
+- uses Apple's number for a term Apple lists, with the source `APPLE_ADS_POPULARITY` and high confidence, unless the term sits at the floor of its genre, see [What is a floor answer?](#what-is-a-floor-answer);
 - caps the estimate for a term Apple does not list below the lowest popularity Apple published that week in the term's own genre, because the list covers the 500 most searched terms of each genre and the bars differ: in one US week the lowest listed term read 41 in Sports and 56 in Games. The genre is the one most of the first ten results belong to, and when none of them maps to a genre Apple reports, the lowest value of the whole week applies. The cap never goes under 15 on the shown scale.
 
 A week older than 28 days is ignored, so a lapsed key falls back to the estimate instead of serving old numbers. A week whose write fails part way is removed and synced again.
@@ -240,6 +278,17 @@ A week older than 28 days is ignored, so a lapsed key falls back to the estimate
 Google Play has no equivalent, so its popularity stays an estimate. The instance connects with its own credentials; see [Connect Apple Ads](/operations/apple-ads) and the [configuration reference](/configuration/reference#apple-search-popularity).
 
 `pnpm --filter api scoring:calibrate` compares the estimate with Apple's number for every keyword that has both, and prints the rank correlation and the typical error, so an operator can see how far the estimate is from Apple's own figure.
+
+## What is a floor answer? {#what-is-a-floor-answer}
+
+Apple's weekly list ends somewhere: it holds the most searched terms of each genre and publishes nothing below its lowest value, the floor. A number read from the list is a measurement only above that edge. Two answers say little more than "at or below the edge", and AsoBeast calls both a floor answer:
+
+- **Floor.** Apple lists the term at the lowest value it publishes in every genre that lists it at that value. A term that clears the floor of any one of those genres is a measurement. The number is Apple's, and the source stays `APPLE_ADS_POPULARITY`, but it marks where the list ends, not a measurement of this term alone.
+- **Absent.** Apple's list for the week does not hold the term, so its popularity is below the floor. The number shown is the estimate held under that floor, as described above, and the source stays `APPLE_SEARCH_SIGNALS`.
+
+The popularity cell shows a small arrow before the number and says in words which week the answer is from, what the floor was, and, when Apple's kept weeks list the term higher, the last value above the floor and its week. AsoBeast keeps eight weeks of Apple's lists, so the last value reaches back at most about two months and is missing for a term that has been below the floor longer. That value is compared with the floor of the newest week, not with the floor of its own week, so when the floor moved by a few points between weeks the last value can be one that sat at the floor of its own week.
+
+The confidence of the row is at most `MEDIUM`. Difficulty and opportunity share it, and their details say so, even though difficulty itself is read from the search results. A row keeps its earlier confidence until its next weekly score. The keyword export carries the state, the floor, the week and the last value above the floor in the `officialPopularityState`, `officialPopularityFloor`, `officialPopularityWeek`, `lastAboveFloorValue` and `lastAboveFloorWeek` columns.
 
 ## What happens to old scores after an upgrade?
 
@@ -249,8 +298,10 @@ They are rescored once, automatically. When the API starts with a new formula ve
 
 No. Apple and Google Play scores come from different public evidence and are store specific signals. See [App Store and Google Play](/concepts/stores).
 
-They are also not a substitute for first party acquisition or conversion data. asobeast has no download or revenue data and never presents one.
+They are also not a substitute for first party acquisition or conversion data. AsoBeast has no download or revenue data and never presents one.
 
 ## When are scores recalculated?
 
 Weekly, on the `CRON_SCORING` schedule, which defaults to `0 4 * * 0`, meaning 04:00 UTC on Sunday. Scoring is the most expensive job per keyword on Google Play, which is why it is weekly rather than daily. See [The daily pipeline and rate limits](/concepts/pipeline).
+
+The weekly run and the formula rescore cover the same workspaces as the daily run. A workspace that is suspended or whose plan is no longer in force gets no score jobs, and a workspace past the grace period of its keyword limit gets scores for the keywords the plan covers only. A score job already queued checks again before it reaches the store and does nothing once no workspace that tracks its keyword may still collect, so a keyword another workspace shares is still scored.

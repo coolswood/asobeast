@@ -6,7 +6,12 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiConflictResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type {
   BillingCatalog,
@@ -44,11 +49,11 @@ export class BillingController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
   @ApiOperation({ summary: 'Start a Stripe Checkout session for a plan' })
-  async checkout(
+  checkout(
     @CurrentUser() user: AccountUser,
     @Body() dto: CheckoutDto,
   ): Promise<BillingSession> {
-    return { url: await this.billing.checkout(user, dto.priceId) };
+    return this.billing.checkout(user, dto.priceId, dto.ui, dto.theme);
   }
 
   @Post('portal')
@@ -58,6 +63,9 @@ export class BillingController {
   @HttpCode(200)
   @ApiOperation({
     summary: 'Open the Stripe customer portal for this workspace',
+  })
+  @ApiConflictResponse({
+    description: 'The workspace has no billing account Stripe knows yet',
   })
   async portal(@CurrentUser() user: AccountUser): Promise<BillingSession> {
     return { url: await this.billing.portal(user) };

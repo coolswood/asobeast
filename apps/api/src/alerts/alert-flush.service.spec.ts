@@ -103,6 +103,12 @@ function batchPayload(flow: FlowJob): AlertBatchPayload {
   return payload as AlertBatchPayload;
 }
 
+interface Subscription {
+  id: string;
+  events: string[];
+  confirmDrops?: boolean;
+}
+
 function buildHarness() {
   const claimUpdates: ClaimUpdateArgs[] = [];
   const loadedClaims: string[] = [];
@@ -123,7 +129,7 @@ function buildHarness() {
     },
   };
   let workspaceIds = [DEFAULT_WORKSPACE_ID];
-  let subscribedWebhooks: { id: string; events: string[] }[] = [];
+  let subscribedWebhooks: Subscription[] = [];
   const flushedWorkspaces: (string | undefined)[] = [];
   let claimLoader: ClaimLoader = (args) => {
     loadedClaims.push(args.where.flushId);
@@ -167,6 +173,7 @@ function buildHarness() {
       ]),
     },
     trackedKeyword: { findMany: jest.fn().mockResolvedValue([]) },
+    keywordMetric: { findMany: jest.fn().mockResolvedValue([]) },
     webhook: {
       findMany: jest.fn(() => {
         flushedWorkspaces.push(workspace.current);
@@ -181,7 +188,9 @@ function buildHarness() {
   });
   const flowProducer = { addBulk } as unknown as FlowProducer;
   const workspace = new WorkspaceContext();
-  const getConfig = jest.fn<(key: string) => unknown>();
+  const getConfig = jest.fn<(key: string) => unknown>((key) =>
+    key === 'ALERT_RANK_DROP_THRESHOLD' ? 5 : undefined,
+  );
   const config = { get: getConfig } as unknown as ConfigService<Env, true>;
   const mailer = { enabled: true } as MailerService;
   const service = new AlertFlushService(
@@ -203,7 +212,7 @@ function buildHarness() {
     setWorkspaces: (ids: string[]) => {
       workspaceIds = ids;
     },
-    setWebhooks: (rows: { id: string; events: string[] }[]) => {
+    setWebhooks: (rows: Subscription[]) => {
       subscribedWebhooks = rows;
     },
     flushedWorkspaces,
@@ -497,8 +506,48 @@ describe('AlertFlushService', () => {
 
     expect(harness.prisma.emailAlert.findMany).toHaveBeenCalledWith({
       where: { active: true, confirmedAt: { not: null } },
-      select: { id: true, events: true },
+      select: {
+        id: true,
+        events: true,
+        reviewScores: true,
+        confirmDrops: true,
+        ratingDropTenths: true,
+        rankDropThreshold: true,
+      },
     });
+  });
+
+  it('reads the confirm drops setting of every active webhook', async () => {
+    const harness = buildHarness();
+
+    await harness.service.flushEveryWorkspace();
+
+    expect(harness.prisma.webhook.findMany).toHaveBeenCalledWith({
+      where: { active: true },
+      select: {
+        id: true,
+        events: true,
+        reviewScores: true,
+        confirmDrops: true,
+        ratingDropTenths: true,
+        rankDropThreshold: true,
+      },
+    });
+  });
+
+  it('completes a claim that holds nothing for a confirming webhook', async () => {
+    const harness = buildHarness();
+    harness.setWebhooks([
+      { id: 'webhook-1', events: ['rank.dropped'], confirmDrops: true },
+    ]);
+
+    await expect(harness.service.flushEveryWorkspace()).resolves.toEqual({
+      flushed: 1,
+      channels: 0,
+      notifications: 0,
+    });
+    expect(harness.addBulk).not.toHaveBeenCalled();
+    expect(harness.completionUpdates[0].where.flushId).toBe('claim-1');
   });
 
   it('does not query email subscriptions when mail is disabled', async () => {
@@ -720,5 +769,38 @@ describe('AlertFlushService', () => {
       'workspace ws_a failed to flush: serialization gave up',
       'workspace ws_b failed to flush: serialization gave up',
     ]);
+  });
+});
+
+describe('AlertFlushService report order', () => {
+  it('reads the newest traffic of the keywords the claim moved', async () => {
+    const harness = buildHarness();
+
+    await harness.service.flushEveryWorkspace();
+
+    expect(harness.prisma.keywordMetric.findMany).toHaveBeenCalledWith({
+      where: { keywordId: { in: [rankPayload.keyword.id] } },
+      orderBy: { date: 'desc' },
+      distinct: ['keywordId'],
+      select: { keywordId: true, traffic: true },
+    });
+  });
+
+  it('reads no traffic for a claim without a rank move', async () => {
+    const harness = buildHarness();
+    harness.setClaimLoader(() =>
+      Promise.resolve([
+        {
+          ...claimRow('row-1'),
+          event: competitorPayload.event,
+          appId: 'competitor1',
+          payload: competitorPayload,
+        },
+      ]),
+    );
+
+    await harness.service.flushEveryWorkspace();
+
+    expect(harness.prisma.keywordMetric.findMany).not.toHaveBeenCalled();
   });
 });

@@ -6,7 +6,7 @@ import {
   type ActionTrend,
   type ActionTrendMetric,
 } from "@asobeast/shared";
-import { formatMeasure } from "@/lib/format";
+import { formatMeasureFixed, formatNumber, MEASURE_DIGITS } from "@/lib/format";
 
 export interface TrendMarker {
   date: string;
@@ -24,6 +24,7 @@ export interface TrendChartData {
   metricLabel: string;
   reversed: boolean;
   domain: [number, number] | ["auto", "auto"];
+  allowDecimals: boolean;
   markers: TrendMarker[];
   summary: string;
   plotted: number;
@@ -36,6 +37,7 @@ export const TREND_METRIC_LABEL: Record<ActionTrendMetric, string> = {
   rating: "Average review score",
   updateAge: "Days since update",
   conversion: "Conversion",
+  lintErrors: "Store rule problems",
 };
 
 function domainFor(
@@ -59,7 +61,27 @@ function domainFor(
     case "updateAge":
     case "conversion":
       return ["auto", "auto"];
+    case "lintErrors":
+      return [0, Math.max(1, ...rows.map((row) => row.value ?? 0))];
   }
+}
+
+export const METRIC_DIGITS: Record<ActionTrendMetric, number> = {
+  position: 0,
+  visibility: MEASURE_DIGITS,
+  audit: 0,
+  rating: MEASURE_DIGITS,
+  updateAge: 0,
+  conversion: MEASURE_DIGITS,
+  lintErrors: 0,
+};
+
+export function metricValue(metric: ActionTrendMetric, value: number): string {
+  const shown =
+    METRIC_DIGITS[metric] === 0
+      ? formatNumber(Math.round(value))
+      : formatMeasureFixed(value);
+  return metric === "conversion" ? `${shown}%` : shown;
 }
 
 export function trendValue(trend: ActionTrend, value: number | null): string {
@@ -68,10 +90,7 @@ export function trendValue(trend: ActionTrend, value: number | null): string {
       ? formatRankPosition(value, trend.depth ?? RANK_DEPTH)
       : `#${value}`;
   }
-  if (value === null) return "—";
-  return trend.metric === "conversion"
-    ? `${formatMeasure(value)}%`
-    : formatMeasure(value);
+  return value === null ? "—" : metricValue(trend.metric, value);
 }
 
 function summaryOf(trend: ActionTrend, days: number): string {
@@ -128,6 +147,7 @@ export function trendChartData(
     metricLabel: TREND_METRIC_LABEL[trend.metric],
     reversed: trend.metric === "position",
     domain: domainFor(trend, rows),
+    allowDecimals: trend.metric !== "lintErrors",
     markers: markersFor(
       item,
       rows.map((row) => row.date),

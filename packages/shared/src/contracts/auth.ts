@@ -5,9 +5,11 @@ import type {
   PlanName,
   QuotaUsage,
 } from './plans';
+import type { BillingInterval, TrialOffer } from './billing';
 
 export interface AuthStatus {
   billing: boolean;
+  confirmsEmail?: boolean;
   registrationOpen: boolean;
   setupRequired: boolean;
   authenticated: boolean;
@@ -24,11 +26,18 @@ export interface AuthUser {
   planExpiresAt: string | null;
   entitled: boolean;
   trialAwaitsConfirmation?: boolean;
+  trialAwaitsCheckout?: boolean;
+  trialing?: boolean;
+  entryStep?: EntryStep;
   tokenScope?: ApiTokenScope;
   platformOperator: boolean;
   suspendedAt?: string | null;
   suspendedReason?: string | null;
 }
+
+export const ENTRY_STEPS = ['confirm-email', 'choose-plan'] as const;
+
+export type EntryStep = (typeof ENTRY_STEPS)[number];
 
 export const API_TOKEN_SCOPES = ['read', 'write'] as const;
 
@@ -91,9 +100,15 @@ export interface AccountPlan {
   subscribed: boolean;
   subscriptionStalled?: boolean;
   subscriptionPending?: boolean;
+  trialing?: boolean;
+  trialOffer?: TrialOffer | null;
+  trialRefused?: boolean;
+  billingInterval?: BillingInterval | null;
+  trialChargeFailed?: boolean;
   cancelAtPeriodEnd: boolean;
   trialEndsAt: string | null;
   renewsAt: string | null;
+  scheduledPlan?: PaidPlanName | null;
   upgradeTo: PaidPlanName | null;
   upgradePath: string;
   limits: PlanLimits;

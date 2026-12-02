@@ -59,6 +59,11 @@ const CUTS: ReadonlyArray<readonly [GradeMetric, number, Grade]> = [
   ["audit", 54, "weak"],
   ["audit", 40, "weak"],
   ["audit", 39, "poor"],
+  ["relevance", 85, "strong"],
+  ["relevance", 80, "strong"],
+  ["relevance", 65, "fair"],
+  ["relevance", 45, "weak"],
+  ["relevance", 10, "poor"],
 ];
 
 const METRICS = Object.keys(GRADE_SCALES) as GradeMetric[];
@@ -66,6 +71,14 @@ const METRICS = Object.keys(GRADE_SCALES) as GradeMetric[];
 describe("grade", () => {
   it.each(CUTS)("grades %s %s as %s", (metric, value, expected) => {
     expect(grade(metric, value)).toBe(expected);
+  });
+
+  it.each([
+    [4.46, "strong"],
+    [3.96, "fair"],
+    [3.46, "weak"],
+  ])("grades a %s rating by the one decimal it shows", (value, expected) => {
+    expect(grade("rating", value)).toBe(expected);
   });
 
   it.each(METRICS)("leaves a missing %s ungraded", (metric) => {

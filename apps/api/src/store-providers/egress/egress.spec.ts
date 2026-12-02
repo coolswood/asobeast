@@ -3,6 +3,7 @@ import type { Dispatcher } from 'undici';
 jest.mock('undici', () => ({
   fetch: jest.fn(() => Promise.resolve({ ok: true })),
   ProxyAgent: jest.fn(),
+  Pool: jest.fn(),
 }));
 
 import { fetch as undiciFetch, ProxyAgent } from 'undici';
@@ -16,6 +17,7 @@ import {
   restoreDirectFetch,
   throughEgress,
 } from './egress';
+import { tunnelPoolFor } from './proxy-tunnel';
 
 interface EgressInit {
   dispatcher?: Dispatcher;
@@ -136,6 +138,42 @@ describe('proxy egress', () => {
     expect(meter.failures).toHaveLength(0);
   });
 
+  it('times the last request by when it settled, not when it was queued', async () => {
+    const meter = new EgressMeter(dispatcherNamed('slow'));
+    undiciFetchMock.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ status: 200 }), 60),
+        ),
+    );
+    const before = Date.now();
+
+    await throughEgress(meter, () =>
+      egressFetch('https://play.google.com/store/search'),
+    );
+
+    expect(meter.lastRequestAt ?? 0).toBeGreaterThanOrEqual(before + 50);
+  });
+
+  it('times a request that failed by when it failed', async () => {
+    const meter = new EgressMeter(dispatcherNamed('dropped'));
+    undiciFetchMock.mockImplementation(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('socket hang up')), 60),
+        ),
+    );
+    const before = Date.now();
+
+    await expect(
+      throughEgress(meter, () =>
+        egressFetch('https://play.google.com/store/search'),
+      ),
+    ).rejects.toThrow('socket hang up');
+
+    expect(meter.lastRequestAt ?? 0).toBeGreaterThanOrEqual(before + 50);
+  });
+
   it('marks the request the path refused so a swallowed block still counts', async () => {
     undiciFetchMock
       .mockResolvedValueOnce({ status: 200 })
@@ -193,17 +231,29 @@ describe('proxy egress', () => {
       password: 'secret',
     });
 
-    expect(proxyAgentMock).toHaveBeenCalledWith({
-      uri: 'http://proxy.example:8080',
-      token: `Basic ${Buffer.from('pool:secret').toString('base64')}`,
-    });
+    expect(proxyAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        uri: 'http://proxy.example:8080',
+        token: `Basic ${Buffer.from('pool:secret').toString('base64')}`,
+      }),
+    );
   });
 
   it('omits the authorization header for an anonymous proxy', () => {
     proxyDispatcher('http://proxy.example:8080');
 
-    expect(proxyAgentMock).toHaveBeenCalledWith({
-      uri: 'http://proxy.example:8080',
-    });
+    expect(proxyAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ uri: 'http://proxy.example:8080' }),
+    );
+    const [options] = proxyAgentMock.mock.calls.at(-1) as [object];
+    expect(options).not.toHaveProperty('token');
+  });
+
+  it('opens every tunnel through a pool that keeps a refused status', () => {
+    proxyDispatcher('http://proxy.example:8080');
+
+    expect(proxyAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ clientFactory: tunnelPoolFor }),
+    );
   });
 });

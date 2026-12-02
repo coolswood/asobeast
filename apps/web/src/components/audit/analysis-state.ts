@@ -1,4 +1,4 @@
-import type { AppAuditResult } from "@asobeast/shared";
+import type { AiProvider, AppAuditResult } from "@asobeast/shared";
 
 export type AnalysisState =
   | "unconfigured"
@@ -49,5 +49,30 @@ export const progressLine = (screenshots: number | null): string =>
   screenshots === null
     ? "Analyzing your icon and screenshots"
     : `Analyzing your icon and ${screenshots} screenshot${screenshots === 1 ? "" : "s"}`;
+
+const SENDS_CREATIVE: ReadonlySet<AnalysisState> = new Set([
+  "never",
+  "stale",
+  "failed",
+]);
+
+export const sendsCreative = (state: AnalysisState): boolean =>
+  SENDS_CREATIVE.has(state);
+
+const CONFIGURED_PROVIDER = "the AI provider this instance is configured with";
+
+export const creativeSentLine = (
+  provider: AiProvider | null | undefined,
+  model: string | null,
+): string => {
+  if (provider === "compatible") {
+    return model === null
+      ? `Sends the icon and screenshots to ${CONFIGURED_PROVIDER}.`
+      : `Sends the icon and screenshots to ${model} on ${CONFIGURED_PROVIDER}.`;
+  }
+  return model === null
+    ? "Sends the icon and screenshots to OpenAI."
+    : `Sends the icon and screenshots to OpenAI with ${model}.`;
+};
 
 export const AI_FEATURES_GUIDE = "https://docs.asobeast.com/guides/ai-features";

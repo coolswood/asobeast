@@ -1,8 +1,15 @@
 import type {
+  AdminConversionWindow,
+  KeywordInspection,
+  KeywordInspectionList,
   AlertChannel,
+  AlertFeedEvent,
   ChartFollowItem,
   ChartPage,
   AppAuditResult,
+  CoveragePreviewRequest,
+  AppLocalizationsResult,
+  AppStoreLocalization,
   EmailAlertItem,
   FirstRunStatus,
   KeywordFieldQuery,
@@ -13,11 +20,16 @@ import type {
   ReviewReplyItem,
   ReviewTranslation,
   Store,
+  VisibilityComparison,
   WebhookItem,
+  PortfolioHistoryDays,
+  PortfolioHistoryScope,
 } from "@asobeast/shared";
 import { isStoreSuggestionStrategy, QUERY_BOUNDS } from "@asobeast/shared";
 import {
   hashKey,
+  infiniteQueryOptions,
+  keepPreviousData,
   queryOptions,
   skipToken,
   type QueryClient,
@@ -29,18 +41,24 @@ import {
   getStoreConnections,
   getChart,
   listChartFollows,
+  getKeywordInspection,
+  listKeywordInspections,
   getAction,
   getActionActivity,
   getAdminApps,
+  getAdminConversion,
+  getAdminDepartures,
   getAdminOverview,
   getAdminUsers,
   getCapacityReport,
   getProxyPool,
+  getSupportWorkspace,
   getSupportWorkspaces,
   getActionAiStatus,
   getActions,
   getActionSummary,
   getAlertDeliveryStatus,
+  getAlertEvents,
   getAppActions,
   getAppScreenshots,
   getAlertsConfig,
@@ -61,6 +79,7 @@ import {
   getChanges,
   getEmailAlerts,
   getComparison,
+  getCompetitorAnalysis,
   getKeywordBreakdown,
   getCompetitorDiscovery,
   getCompetitorSuggestions,
@@ -73,14 +92,18 @@ import {
   getAppLocalizations,
   getKeywordField,
   getKeywords,
+  getKeywordDiscoveries,
   getMarketKeywordFields,
   getListingMarkets,
   getMarketAvailability,
   getAppSetup,
   getMarketSuggestions,
   searchStore,
+  getListingTargets,
   getMetadataAudit,
+  previewListingCoverage,
   getPortfolio,
+  getPortfolioHistory,
   getPortfolioInsights,
   getRankDistributionHistory,
   getRankings,
@@ -101,6 +124,7 @@ import {
   getSummary,
   getVisibilityHistory,
   getWebhooks,
+  getWorkspaceChecklist,
   type ActionActivityScope,
   type ActionFilters,
   type ActionSummaryScope,
@@ -113,6 +137,12 @@ import {
 import { withReviewReply, withReviewRow } from "./review-reply-cache";
 import { runProgressInterval } from "./run-progress";
 import { keywordsPollInterval } from "./keyword-checks";
+import {
+  inspectionListPollInterval,
+  inspectionPollInterval,
+} from "./keyword-inspection-polling";
+import { keywordDiscoveriesPollInterval } from "./keyword-discoveries";
+import { localizationsPollInterval } from "./app-localizations";
 import {
   hasPendingScreenshots,
   SCREENSHOT_POLL_MS,
@@ -132,10 +162,16 @@ export const appKeys = {
     [...appKeys.funnelRoot(id), days, ...marketKey(country)] as const,
   keywordsRoot: (id: string) => [...appKeys.detail(id), "keywords"] as const,
   compareRoot: (id: string) => [...appKeys.detail(id), "compare"] as const,
+  competitorAnalysis: (id: string) =>
+    [...appKeys.compareRoot(id), "analysis"] as const,
   keywords: (id: string, country?: string) =>
     [...appKeys.detail(id), "keywords", { country }] as const,
   keywordCountries: (id: string) =>
     [...appKeys.detail(id), "keyword-countries"] as const,
+  keywordDiscoveriesRoot: (id: string) =>
+    [...appKeys.detail(id), "keyword-discoveries"] as const,
+  keywordDiscoveries: (id: string, country?: string) =>
+    [...appKeys.keywordDiscoveriesRoot(id), { country }] as const,
   importPreviewRoot: (id: string) =>
     [...appKeys.detail(id), "keyword-import-preview"] as const,
   importPreview: (id: string, request: KeywordImportRequest | null) =>
@@ -162,23 +198,30 @@ export const appKeys = {
     [...appKeys.detail(id), "compare", { onlyGaps }] as const,
   keywordBreakdown: (id: string, keywordId: string) =>
     [...appKeys.compareRoot(id), "breakdown", keywordId] as const,
+  rankingsRoot: (id: string) => [...appKeys.detail(id), "rankings"] as const,
   rankings: (id: string, params: RankingParams) =>
-    [...appKeys.detail(id), "rankings", params] as const,
+    [...appKeys.rankingsRoot(id), params] as const,
   serpMoversRoot: (id: string) =>
     [...appKeys.detail(id), "serp-movers"] as const,
-  serpMovers: (id: string, days: number) =>
-    [...appKeys.detail(id), "serp-movers", { days }] as const,
+  serpMovers: (id: string, days: number, country: string | null) =>
+    [...appKeys.detail(id), "serp-movers", { days, country }] as const,
   categoryRanks: (id: string, params: RangeParams) =>
     [...appKeys.detail(id), "category-ranks", params] as const,
   audit: (id: string) => [...appKeys.detail(id), "audit"] as const,
   auditHistory: (id: string, params: RangeParams) =>
     [...appKeys.detail(id), "audit-history", params] as const,
-  visibility: (id: string, params: RangeParams, country?: string) =>
+  visibility: (
+    id: string,
+    params: RangeParams,
+    country?: string,
+    compare?: VisibilityComparison,
+  ) =>
     [
       ...appKeys.detail(id),
       "visibility",
       params,
       ...marketKey(country),
+      ...(compare ? [compare] : []),
     ] as const,
   rankDistribution: (id: string, params: RangeParams, country?: string) =>
     [
@@ -235,7 +278,17 @@ export const appKeys = {
       ...appKeys.metadataAuditRoot(id),
       { market, ...(localization === undefined ? {} : { localization }) },
     ] as const,
-  serp: (keywordId: string) => ["serp", keywordId] as const,
+  coveragePreviewRoot: (id: string) =>
+    [...appKeys.detail(id), "coverage-preview"] as const,
+  coveragePreview: (id: string, request: CoveragePreviewRequest) =>
+    [...appKeys.coveragePreviewRoot(id), request] as const,
+  listingTargetsRoot: (id: string) =>
+    [...appKeys.detail(id), "listing-targets"] as const,
+  listingTargets: (id: string, localization: AppStoreLocalization | null) =>
+    [...appKeys.listingTargetsRoot(id), localization] as const,
+  serpRoot: () => ["serp"] as const,
+  serp: (keywordId: string, date: string | null = null) =>
+    [...appKeys.serpRoot(), keywordId, date] as const,
 };
 
 export const setupKey = (id: string) => ["setup", id] as const;
@@ -246,8 +299,21 @@ export const storeSearchKey = (store: Store, country: string, q: string) =>
   ["store-search", store, country, q] as const;
 export const portfolioInsightsKey = [...portfolioKey, "insights"] as const;
 
+export const portfolioHistoryKey = (
+  days: PortfolioHistoryDays,
+  scope: PortfolioHistoryScope = {},
+) =>
+  [
+    ...portfolioKey,
+    "history",
+    days,
+    { appId: scope.appId ?? null, store: scope.store ?? null },
+  ] as const;
+
+const recentChangesRoot = ["changes", "recent"] as const;
+
 export const recentChangesKey = (limit?: number) =>
-  ["changes", "recent", { limit }] as const;
+  [...recentChangesRoot, { limit }] as const;
 
 export const webhookKeys = {
   all: ["webhooks"] as const,
@@ -266,6 +332,29 @@ export const deliveryKeys = {
   list: (channel: AlertChannel, id: string) =>
     ["alert-deliveries", channel, id] as const,
 };
+
+export interface AlertEventFilters {
+  appId?: string;
+  type?: AlertFeedEvent[];
+}
+
+export const alertEventKeys = {
+  all: ["alert-events"] as const,
+  list: (filters: AlertEventFilters) =>
+    ["alert-events", "list", filters] as const,
+  newest: ["alert-events", "newest"] as const,
+  recent: (since: string) => ["alert-events", "recent", since] as const,
+};
+
+export function alertEventFilters(view: {
+  app: string | null;
+  type: readonly AlertFeedEvent[];
+}): AlertEventFilters {
+  return {
+    ...(view.app ? { appId: view.app } : {}),
+    ...(view.type.length > 0 ? { type: [...view.type].sort() } : {}),
+  };
+}
 
 export const healthKey = ["health"] as const;
 
@@ -300,9 +389,14 @@ export const billingCatalogKey = ["billing", "catalog"] as const;
 export const adminKeys = {
   all: ["admin"] as const,
   overview: () => [...adminKeys.all, "overview"] as const,
+  conversion: (days: AdminConversionWindow) =>
+    [...adminKeys.all, "conversion", days] as const,
+  departures: () => [...adminKeys.all, "departures"] as const,
   capacity: () => [...adminKeys.all, "capacity"] as const,
   proxyPool: () => [...adminKeys.all, "proxy-pool"] as const,
   workspaces: () => [...adminKeys.all, "workspaces"] as const,
+  workspace: (workspaceId: string) =>
+    [...adminKeys.workspaces(), workspaceId] as const,
   users: (workspaceId?: string) =>
     [...adminKeys.all, "users", workspaceId ?? null] as const,
   apps: (workspaceId?: string) =>
@@ -314,6 +408,19 @@ const ADMIN_STALE_MS = 60 * 1000;
 export const adminOverviewOptions = queryOptions({
   queryKey: adminKeys.overview(),
   queryFn: getAdminOverview,
+  staleTime: ADMIN_STALE_MS,
+});
+
+export const adminConversionOptions = (days: AdminConversionWindow) =>
+  queryOptions({
+    queryKey: adminKeys.conversion(days),
+    queryFn: () => getAdminConversion(days),
+    staleTime: ADMIN_STALE_MS,
+  });
+
+export const adminDeparturesOptions = queryOptions({
+  queryKey: adminKeys.departures(),
+  queryFn: getAdminDepartures,
   staleTime: ADMIN_STALE_MS,
 });
 
@@ -334,6 +441,15 @@ export const adminWorkspacesOptions = queryOptions({
   queryFn: getSupportWorkspaces,
   staleTime: ADMIN_STALE_MS,
 });
+
+export const adminWorkspaceOptions = (workspaceId: string) =>
+  queryOptions({
+    queryKey: adminKeys.workspace(workspaceId),
+    queryFn: () => getSupportWorkspace(workspaceId),
+    staleTime: ADMIN_STALE_MS,
+    retry: false,
+    refetchOnReconnect: false,
+  });
 
 export const adminUsersOptions = (workspaceId?: string) =>
   queryOptions({
@@ -360,6 +476,12 @@ export const authMeOptions = queryOptions({
   queryFn: getAuthMe,
   retry: false,
   refetchOnWindowFocus: true,
+});
+
+export const confirmEmailViewerOptions = queryOptions({
+  ...authMeOptions,
+  staleTime: 0,
+  refetchOnWindowFocus: "always",
 });
 
 export const accountPlanOptions = queryOptions({
@@ -394,10 +516,17 @@ export const apiTokensOptions = queryOptions({
   queryFn: getApiTokens,
 });
 
+export async function refetchAuth(client: QueryClient): Promise<void> {
+  await client.cancelQueries({ queryKey: authMeKey });
+  await Promise.all([
+    client.invalidateQueries({ queryKey: authStatusKey }),
+    client.invalidateQueries({ queryKey: authMeKey }),
+    client.invalidateQueries({ queryKey: accountPlanKey }),
+  ]);
+}
+
 export function invalidateAuth(client: QueryClient): void {
-  void client.invalidateQueries({ queryKey: authStatusKey });
-  void client.invalidateQueries({ queryKey: authMeKey });
-  void client.invalidateQueries({ queryKey: accountPlanKey });
+  void refetchAuth(client);
 }
 
 export function refetchFailedQueries(client: QueryClient): Promise<void> {
@@ -414,6 +543,11 @@ export function invalidateWorkspaceDeletion(client: QueryClient): void {
   void client.invalidateQueries({ queryKey: workspaceDeletionKey });
 }
 
+export function invalidateSupportAction(client: QueryClient): void {
+  void client.invalidateQueries({ queryKey: adminKeys.workspaces() });
+  void client.invalidateQueries({ queryKey: adminKeys.overview() });
+}
+
 export const storeConnectionsOptions = queryOptions({
   queryKey: storeConnectionKeys.all,
   queryFn: getStoreConnections,
@@ -425,10 +559,12 @@ export function invalidateStoreConnectionMutation(client: QueryClient): void {
   void client.invalidateQueries({
     predicate: (query) => query.queryKey.includes("funnel"),
   });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateApiTokenMutation(client: QueryClient): void {
   void client.invalidateQueries({ queryKey: apiTokenKeys.all });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidatePasswordChange(client: QueryClient): void {
@@ -450,6 +586,23 @@ export const portfolioInsightsOptions = queryOptions({
   queryFn: getPortfolioInsights,
   staleTime: 60_000,
 });
+
+export function invalidateDailyRunResults(client: QueryClient): void {
+  void client.invalidateQueries({ queryKey: portfolioKey });
+  void client.invalidateQueries({ queryKey: actionKeys.all });
+  void client.invalidateQueries({ queryKey: alertEventKeys.all });
+  void client.invalidateQueries({ queryKey: recentChangesRoot });
+}
+
+export const portfolioHistoryOptions = (
+  days: PortfolioHistoryDays,
+  scope: PortfolioHistoryScope = {},
+) =>
+  queryOptions({
+    queryKey: portfolioHistoryKey(days, scope),
+    queryFn: () => getPortfolioHistory(days, scope),
+    staleTime: 60_000,
+  });
 
 export const chartKeys = {
   all: ["charts"] as const,
@@ -500,6 +653,45 @@ export function seedChartCapture(client: QueryClient, page: ChartPage): void {
     queryKey: chartKeys.all,
     predicate: (query) => query.queryHash !== hashKey(seeded),
   });
+}
+
+export const keywordInspectionKeys = {
+  all: ["keyword-inspections"] as const,
+  list: ["keyword-inspections", "list"] as const,
+  detail: (id: string) => ["keyword-inspections", "detail", id] as const,
+};
+
+export const keywordInspectionsOptions = queryOptions({
+  queryKey: keywordInspectionKeys.list,
+  queryFn: () => listKeywordInspections(),
+  refetchInterval: (query) => inspectionListPollInterval(query.state),
+});
+
+export const keywordInspectionOptions = (id: string) =>
+  queryOptions({
+    queryKey: keywordInspectionKeys.detail(id),
+    queryFn: () => getKeywordInspection(id),
+    refetchInterval: (query) => inspectionPollInterval(query.state),
+  });
+
+export function seedKeywordInspection(
+  client: QueryClient,
+  inspection: KeywordInspection,
+): void {
+  client.setQueryData(keywordInspectionKeys.detail(inspection.id), inspection);
+  void refreshKeywordInspections(client);
+}
+
+export const refreshKeywordInspections = (client: QueryClient): Promise<void> =>
+  client.invalidateQueries({ queryKey: keywordInspectionKeys.list });
+
+export function forgetKeywordInspection(client: QueryClient, id: string): void {
+  client.setQueryData<KeywordInspectionList>(
+    keywordInspectionKeys.list,
+    (list) => list && { items: list.items.filter((item) => item.id !== id) },
+  );
+  client.removeQueries({ queryKey: keywordInspectionKeys.detail(id) });
+  void client.invalidateQueries({ queryKey: keywordInspectionKeys.list });
 }
 
 export const actionKeys = {
@@ -603,6 +795,31 @@ export const metadataAuditOptions = (
     queryFn: () => getMetadataAudit(id, market, localization),
   });
 
+export const coveragePreviewOptions = (
+  id: string,
+  request: CoveragePreviewRequest,
+) =>
+  queryOptions({
+    queryKey: appKeys.coveragePreview(id, request),
+    queryFn: () => previewListingCoverage(id, request),
+    staleTime: 30_000,
+    retry: false,
+    placeholderData: keepPreviousData,
+  });
+
+export const listingTargetsOptions = (
+  id: string,
+  localization: AppStoreLocalization | null,
+) =>
+  queryOptions({
+    queryKey: appKeys.listingTargets(id, localization),
+    queryFn:
+      localization === null
+        ? skipToken
+        : () => getListingTargets(id, localization),
+    staleTime: 30_000,
+  });
+
 export const appSummaryOptions = (id: string, country?: string) =>
   queryOptions({
     queryKey: appKeys.summary(id, country),
@@ -623,11 +840,26 @@ export const keywordsOptions = (id: string, country?: string) =>
       keywordsPollInterval(query.state.data, query.state.dataUpdateCount),
   });
 
+export const keywordDiscoveriesOptions = (id: string, country?: string) =>
+  queryOptions({
+    queryKey: appKeys.keywordDiscoveries(id, country),
+    queryFn: () => getKeywordDiscoveries(id, country),
+    refetchInterval: (query) =>
+      keywordDiscoveriesPollInterval(
+        query.state.data,
+        query.state.dataUpdateCount,
+      ),
+  });
+
 export const keywordCountriesOptions = (id: string) =>
   queryOptions({
     queryKey: appKeys.keywordCountries(id),
     queryFn: () => getKeywordCountries(id),
   });
+
+export const importPreviewRequest = ([, , , request]: ReturnType<
+  typeof appKeys.importPreview
+>): KeywordImportRequest | null => request;
 
 export const keywordImportPreviewOptions = (
   id: string,
@@ -654,12 +886,15 @@ export const appLocalizationsOptions = (id: string) =>
   queryOptions({
     queryKey: appKeys.localizations(id),
     queryFn: () => getAppLocalizations(id),
+    refetchInterval: (query) =>
+      localizationsPollInterval(query.state.data, query.state.dataUpdateCount),
   });
 
 export const marketKeywordFieldsOptions = (id: string, country: string) =>
   queryOptions({
     queryKey: appKeys.marketKeywordFields(id, country),
     queryFn: () => getMarketKeywordFields(id, country),
+    refetchOnWindowFocus: "always",
   });
 
 const STORE_LOOKUP_OPTIONS = { staleTime: ONE_DAY_MS, retry: false } as const;
@@ -710,20 +945,38 @@ export const rankingsOptions = (id: string, params: RankingParams) =>
     queryFn: () => getRankings(id, params),
   });
 
-export const serpMoversOptions = (id: string, days: number) =>
+export const serpMoversOptions = (
+  id: string,
+  days: number,
+  country: string | null,
+) =>
   queryOptions({
-    queryKey: appKeys.serpMovers(id, days),
-    queryFn: () => getSerpMovers(id, days),
+    queryKey: appKeys.serpMovers(id, days, country),
+    queryFn: () => getSerpMovers(id, days, country ?? undefined),
   });
 
 export const visibilityOptions = (
   id: string,
   params: RangeParams,
   country?: string,
+  compare?: VisibilityComparison,
 ) =>
   queryOptions({
-    queryKey: appKeys.visibility(id, params, country),
-    queryFn: () => getVisibilityHistory(id, params, country),
+    queryKey: appKeys.visibility(id, params, country, compare),
+    queryFn: () => getVisibilityHistory(id, params, country, compare),
+  });
+
+const VISIBILITY_MARKET_AT = appKeys.visibility("", {}).length;
+
+export const isVisibilityOfMarket = (
+  key: QueryKey | undefined,
+  country: string,
+): boolean => key?.[VISIBILITY_MARKET_AT] === country;
+
+export const competitorAnalysisOptions = (id: string) =>
+  queryOptions({
+    queryKey: appKeys.competitorAnalysis(id),
+    queryFn: () => getCompetitorAnalysis(id),
   });
 
 export const categoryRanksOptions = (id: string, params: RangeParams) =>
@@ -904,10 +1157,24 @@ export const setupOptions = (id: string) =>
     refetchOnWindowFocus: true,
   });
 
-export const serpOptions = (keywordId: string) =>
+export const workspaceChecklistKey = ["workspace-checklist"] as const;
+
+export const workspaceChecklistOptions = queryOptions({
+  queryKey: workspaceChecklistKey,
+  queryFn: getWorkspaceChecklist,
+  staleTime: 60 * 1000,
+  retry: false,
+  refetchOnWindowFocus: true,
+});
+
+export function invalidateWorkspaceChecklist(client: QueryClient): void {
+  void client.invalidateQueries({ queryKey: workspaceChecklistKey });
+}
+
+export const serpOptions = (keywordId: string, date: string | null = null) =>
   queryOptions({
-    queryKey: appKeys.serp(keywordId),
-    queryFn: () => getSerp(keywordId),
+    queryKey: appKeys.serp(keywordId, date),
+    queryFn: () => getSerp(keywordId, date ?? undefined),
   });
 
 export const webhooksOptions = queryOptions({
@@ -928,6 +1195,45 @@ export const alertsConfigOptions = queryOptions({
 export const alertDeliveryOptions = queryOptions({
   queryKey: alertDeliveryKey,
   queryFn: getAlertDeliveryStatus,
+});
+
+const ALERT_NEWEST_POLL_MS = 5 * 60_000;
+
+export const ALERT_EVENTS_PAGE = QUERY_BOUNDS.alertEventsLimit.default;
+
+export const alertEventsOptions = (filters: AlertEventFilters) =>
+  infiniteQueryOptions({
+    queryKey: alertEventKeys.list(filters),
+    queryFn: ({ pageParam }) =>
+      getAlertEvents({
+        ...filters,
+        cursor: pageParam,
+        limit: ALERT_EVENTS_PAGE,
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+
+export const RECENT_ALERTS = 5;
+
+export const alertRecentOptions = (since: string) =>
+  queryOptions({
+    queryKey: alertEventKeys.recent(since),
+    queryFn: () => getAlertEvents({ since, limit: RECENT_ALERTS }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+export const alertNewestOptions = queryOptions({
+  queryKey: alertEventKeys.newest,
+  queryFn: () => getAlertEvents({ limit: 1 }),
+  staleTime: 60_000,
+  refetchInterval: ALERT_NEWEST_POLL_MS,
+});
+
+export const alertNewestOnVisitOptions = queryOptions({
+  ...alertNewestOptions,
+  refetchOnMount: "always",
 });
 
 export const healthOptions = queryOptions({
@@ -1006,6 +1312,24 @@ export function invalidateKeywordMutation(
   });
   void client.invalidateQueries({ queryKey: appKeys.marketSuggestions(id) });
   void client.invalidateQueries({ queryKey: appKeys.firstRun(id) });
+  void client.invalidateQueries({
+    queryKey: appKeys.keywordDiscoveriesRoot(id),
+  });
+  void client.invalidateQueries({ queryKey: appKeys.rankingsRoot(id) });
+  void client.invalidateQueries({ queryKey: appKeys.listingTargetsRoot(id) });
+  void client.invalidateQueries({ queryKey: appKeys.coveragePreviewRoot(id) });
+  invalidateWorkspaceChecklist(client);
+}
+
+export function invalidateKeywordDiscoveries(
+  client: QueryClient,
+  id: string,
+): void {
+  void client.invalidateQueries({
+    queryKey: appKeys.keywordDiscoveriesRoot(id),
+  });
+  void client.invalidateQueries({ queryKey: appKeys.summary(id) });
+  void client.invalidateQueries({ queryKey: portfolioKey });
 }
 
 export function invalidateMarketSeed(
@@ -1027,6 +1351,18 @@ export function invalidateKeywordFieldMutation(
   void client.invalidateQueries({ queryKey: appKeys.metadataAuditRoot(id) });
 }
 
+export function invalidateMetadataAudit(client: QueryClient, id: string): void {
+  void client.invalidateQueries({ queryKey: appKeys.metadataAuditRoot(id) });
+}
+
+export function invalidateListingTargetsMutation(
+  client: QueryClient,
+  id: string,
+): void {
+  invalidateKeywordMutation(client, id);
+  invalidateMetadataAudit(client, id);
+}
+
 export function invalidateLocalizationMutation(
   client: QueryClient,
   id: string,
@@ -1038,6 +1374,18 @@ export function invalidateLocalizationMutation(
 export function invalidateKeywordImport(client: QueryClient, id: string): void {
   invalidateKeywordMutation(client, id);
   void client.invalidateQueries({ queryKey: appKeys.importPreviewRoot(id) });
+}
+
+export function seedStoreImport(
+  client: QueryClient,
+  id: string,
+  result: AppLocalizationsResult,
+): void {
+  client.setQueryData(appKeys.localizations(id), result);
+}
+
+export function invalidateStoreImport(client: QueryClient, id: string): void {
+  void client.invalidateQueries({ queryKey: appKeys.localizations(id) });
 }
 
 function invalidateLocalSuggestions(client: QueryClient, id: string): void {
@@ -1053,12 +1401,16 @@ export function invalidateRunResults(client: QueryClient, id: string): void {
     queryKey: appKeys.detail(id),
     predicate: (query) => JSON.stringify(query.queryKey) !== runStatus,
   });
+  void client.invalidateQueries({ queryKey: alertEventKeys.all });
   invalidateLocalSuggestions(client, id);
 }
 
 export function removeAppQueries(client: QueryClient, id: string): void {
   client.removeQueries({ queryKey: appKeys.detail(id) });
   client.removeQueries({ queryKey: appKeys.suggestionsRoot(id) });
+  void client.invalidateQueries({ queryKey: alertEventKeys.all });
+  void client.invalidateQueries({ queryKey: recentChangesRoot });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateAppListing(client: QueryClient, id: string): void {
@@ -1143,6 +1495,7 @@ export function invalidateReviewReplyMutation(
     refetchType: "none",
   });
   void client.invalidateQueries({ queryKey: appKeys.reviewThemesRoot(id) });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateReviewReplyPost(
@@ -1164,9 +1517,11 @@ export function invalidateCompetitorMutation(
     refetchType: "none",
   });
   void client.invalidateQueries({ queryKey: appKeys.serpMoversRoot(id) });
+  void client.invalidateQueries({ queryKey: appKeys.serpRoot() });
   void client.invalidateQueries({ queryKey: portfolioKey });
   void client.invalidateQueries({ queryKey: appKeys.firstRun(id) });
   invalidateLocalSuggestions(client, id);
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateLinkMutation(
@@ -1182,10 +1537,12 @@ export function invalidateLinkMutation(
 
 export function invalidateWebhookMutation(client: QueryClient): void {
   void client.invalidateQueries({ queryKey: webhookKeys.all });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateEmailAlertMutation(client: QueryClient): void {
   void client.invalidateQueries({ queryKey: emailAlertKeys.all });
+  invalidateWorkspaceChecklist(client);
 }
 
 export function invalidateAnnotationMutation(

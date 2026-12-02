@@ -7,6 +7,7 @@ import {
   seedCookies,
   SIGNED_IN_ROUTES,
   SIGNED_OUT_ROUTES,
+  TRIAL_ROUTES,
   WORKSPACE_ROUTES,
 } from "./routes.mts";
 import {
@@ -131,6 +132,16 @@ for (const [name, path] of SIGNED_IN_ROUTES) {
   });
 }
 
+for (const [name, path, cookies] of TRIAL_ROUTES) {
+  test(`${name} hydrates without an uncaught error`, async ({
+    page,
+    context,
+  }) => {
+    await seedCookies(context, cookies);
+    await expectHydratesCleanly(page, name, path);
+  });
+}
+
 for (const [name, path, cookies] of SIGNED_OUT_ROUTES) {
   signedOut(
     `${name} hydrates without an uncaught error when signed out`,
@@ -185,14 +196,17 @@ test("the dashboard open action count is in the html the server sent", async ({
 }) => {
   const html = await page.request.get("/").then((response) => response.text());
 
-  const { critical, high } = ACTION_SUMMARY.openByPriority;
-  expect(sectionText(html, "Open actions", "</div>")).toBe(
-    `${ACTION_SUMMARY.open} ${critical} critical · ${high} high`,
+  const { critical, high, medium, low } = ACTION_SUMMARY.openByPriority;
+  expect(sectionText(html, "Open actions</span>", "</div>")).toBe(
+    `${ACTION_SUMMARY.open} ${critical} critical ${high} high · ${medium} medium · ${low} low`,
   );
 
   await page.goto("/");
   await expect(
-    page.getByText("Open actions").locator("xpath=following-sibling::span[1]"),
+    page
+      .locator('[data-slot="stat-tile"]')
+      .getByText("Open actions", { exact: true })
+      .locator("xpath=following-sibling::span[1]/span/span[1]"),
   ).toHaveText(String(ACTION_SUMMARY.open));
 });
 
@@ -276,7 +290,7 @@ test("the ratings histogram is in the html the server sent", async ({
   const html = await page.request
     .get("/apps/app-1/reviews")
     .then((response) => response.text());
-  expect(sectionText(html, "Ratings distribution", "</ul>")).toContain(
+  expect(sectionText(html, "Ratings distribution", "</section>")).toContain(
     `${total} ratings`,
   );
 
@@ -328,9 +342,8 @@ test.describe("while the api is slow", () => {
       await page.goto(path);
       await page.waitForLoadState("networkidle");
 
-      expect(new URL(page.url()).pathname, `${name} redirected away`).toBe(
-        path,
-      );
+      const { pathname, search } = new URL(page.url());
+      expect(`${pathname}${search}`, `${name} redirected away`).toBe(path);
       expect(errors, `${name} (${path}) threw: ${errors.join(", ")}`).toEqual(
         [],
       );

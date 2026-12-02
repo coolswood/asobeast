@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { keywordsOptions } from "@/lib/queries";
 import { firstPositions, positionLabel } from "./first-positions";
+import { QuotedKeywordRow } from "./QuotedKeywordRow";
 
 function FirstPositionsBody({
   id,
@@ -39,17 +40,16 @@ function FirstPositionsBody({
   const summary = firstPositions(keywords.data);
   return (
     <>
-      <p className="text-sm font-medium">{summary.headline}</p>
+      <p className="text-dense font-medium">{summary.headline}</p>
       {summary.rows.length > 0 ? (
         <>
           <ul aria-labelledby={headingId} className="flex flex-col gap-1">
             {summary.rows.map((row) => (
-              <li
+              <QuotedKeywordRow
                 key={row.keywordId}
-                className="numeric font-mono text-sm text-muted-foreground"
-              >
-                “{row.text}” · {positionLabel(row)}
-              </li>
+                text={row.text}
+                tail={positionLabel(row)}
+              />
             ))}
           </ul>
           <Button asChild variant="link" className="h-auto w-fit px-0">
@@ -72,7 +72,7 @@ export function FirstPositions({
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <h3 id={headingId} className="text-sm font-medium">
+      <h3 id={headingId} className="text-dense font-medium">
         First positions
       </h3>
       <FirstPositionsBody id={id} country={country} headingId={headingId} />

@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogBody,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -141,19 +142,23 @@ export function AddKeywordsDialog({
               country={market}
             />
           </div>
-          <Textarea
-            value={raw}
-            onChange={(event) => {
-              setRaw(event.target.value);
-              setError(null);
-            }}
-            rows={4}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="fitness tracker, workout log…"
-            autoFocus
-            aria-invalid={error !== null}
-          />
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="add-keywords-text">Keywords</Label>
+            <Textarea
+              id="add-keywords-text"
+              value={raw}
+              onChange={(event) => {
+                setRaw(event.target.value);
+                setError(null);
+              }}
+              rows={4}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="One phrase per line, or separated by commas"
+              autoFocus
+              aria-invalid={error !== null}
+            />
+          </div>
           {chips.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {chips.map((chip) => (
@@ -163,14 +168,20 @@ export function AddKeywordsDialog({
               ))}
             </div>
           ) : null}
-          <p className="text-xs text-muted-foreground tabular-nums">
-            {chips.length} of {KEYWORD_BULK_ADD_LIMIT} keyword
-            {chips.length === 1 ? "" : "s"} ready
+          <p className="numeric text-caption text-muted-foreground">
+            {`${chips.length} of ${KEYWORD_BULK_ADD_LIMIT} keyword${chips.length === 1 ? "" : "s"} ready`}
           </p>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          {error ? (
+            <p role="alert" className="text-body text-destructive">
+              {error}
+            </p>
+          ) : null}
         </DialogBody>
 
         <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
           <Button
             disabled={mutation.isPending || chips.length === 0 || !validMarket}
             onClick={submit}

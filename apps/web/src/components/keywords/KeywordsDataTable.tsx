@@ -4,7 +4,9 @@ import { useRef } from "react";
 import { flexRender, type Table as TableInstance } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { TrackedKeywordItem } from "@asobeast/shared";
+import { DataTableFooter } from "@/components/data-table/DataTableFooter";
 import { FilteredEmpty } from "@/components/data-table/FilteredEmpty";
+import { keywordTableCaption } from "./keyword-caption";
 import type { KeywordTableFeatures } from "./keyword-table-features";
 import {
   Table,
@@ -15,23 +17,29 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { isNumericColumn } from "@/lib/table/column-visibility";
 import { ariaSort } from "@/lib/table/sorting";
 import { cn } from "@/lib/utils";
 
 const STICKY_COLUMNS: Record<string, string | undefined> = {
   select: "sticky left-0 z-10 w-10 min-w-10 bg-inherit",
   keyword: "sticky left-10 z-10 bg-inherit",
+  actions: "md:sticky md:right-0 md:z-10 md:bg-inherit md:pl-0!",
 };
 
-const ROW_HEIGHT = 41;
+const ROW_HEIGHT = 45;
 const OVERSCAN = 12;
 const VIRTUALIZE_ABOVE = 50;
 
 export function KeywordsDataTable({
   table,
+  chartedSet,
+  emptyBody,
   onClearFilters,
 }: {
   table: TableInstance<KeywordTableFeatures, TrackedKeywordItem>;
+  chartedSet: ReadonlySet<string>;
+  emptyBody?: string;
   onClearFilters: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -59,18 +67,23 @@ export function KeywordsDataTable({
   const playInstalls = table
     .getAllLeafColumns()
     .some((column) => column.id === "acquisitions");
+  const shown = (id: string) => table.getColumn(id)?.getIsVisible() === true;
 
   return (
     <Table
       containerRef={scrollRef}
-      containerClassName="max-h-[70svh] overflow-y-auto overscroll-contain rounded-xl border bg-card"
-      aria-rowcount={rows.length + 1}
+      containerClassName="@container/keywords max-h-[70svh] overflow-y-auto rounded-lg border bg-card"
+      className="[&_td]:md:px-3 [&_td]:md:keywords-snug:px-2.5 [&_td]:md:keywords-tight:px-2 [&_td]:md:keywords-cramped:px-1.5 [&_th]:md:px-3 [&_th]:md:keywords-snug:px-2.5 [&_th]:md:keywords-tight:px-2 [&_th]:md:keywords-cramped:px-1.5 keywords-cramped:[&_[data-sort-idle]]:hidden"
+      aria-rowcount={rows.length + (rows.length > 0 ? 2 : 1)}
     >
       <TableCaption className="sr-only">
-        Tracked keywords with source, position and its daily change, popularity,
-        difficulty, opportunity,{" "}
-        {playInstalls ? "Play installs per search term, " : ""}7 day change and
-        top 10 volatility.
+        {keywordTableCaption({
+          added: shown("added"),
+          playInstalls,
+          competitors: shown("competitors"),
+          insights: shown("insights"),
+          totals: rows.length > 0,
+        })}
       </TableCaption>
       <TableHeader className="sticky top-0 z-20">
         {table.getHeaderGroups().map((headerGroup) => (
@@ -79,6 +92,7 @@ export function KeywordsDataTable({
               <TableHead
                 key={header.id}
                 aria-sort={ariaSort(header.column.getIsSorted())}
+                numeric={isNumericColumn(header.column.columnDef.meta)}
                 className={cn(
                   "max-md:whitespace-normal",
                   header.column.id === "actions" && "w-0",
@@ -102,6 +116,7 @@ export function KeywordsDataTable({
             <TableCell colSpan={columnCount}>
               <FilteredEmpty
                 title="No keywords match these filters"
+                body={emptyBody}
                 onClear={onClearFilters}
               />
             </TableCell>
@@ -119,14 +134,17 @@ export function KeywordsDataTable({
             data-index={index}
             aria-rowindex={index + 2}
             data-state={row.getIsSelected() ? "selected" : undefined}
+            data-charted={chartedSet.has(row.id) || undefined}
             className={cn(
               "group/row",
+              "data-[charted]:bg-accent",
               !row.original.active && "text-muted-foreground",
             )}
           >
             {row.getVisibleCells().map((cell) => (
               <TableCell
                 key={cell.id}
+                numeric={isNumericColumn(cell.column.columnDef.meta)}
                 className={cn(STICKY_COLUMNS[cell.column.id])}
               >
                 {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -140,6 +158,13 @@ export function KeywordsDataTable({
           </tr>
         ) : null}
       </TableBody>
+      {rows.length > 0 ? (
+        <DataTableFooter
+          table={table}
+          rowIndex={rows.length + 2}
+          cellClassName={(id) => STICKY_COLUMNS[id]}
+        />
+      ) : null}
     </Table>
   );
 }

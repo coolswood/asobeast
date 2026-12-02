@@ -1,4 +1,5 @@
 import {
+  hashKey,
   QueryClient,
   QueryObserver,
   type QueryKey,
@@ -7,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { QUERY_BOUNDS, STORE_SUGGESTION_STRATEGIES } from "@asobeast/shared";
 import type {
   AppAuditResult,
+  AuthUser,
   ChartPage,
   AuditAiRunState,
   EmailAlertItem,
@@ -17,9 +19,11 @@ import { queryMarket } from "./market";
 import {
   chartKeys,
   chartPageOptions,
+  listingTargetsOptions,
   invalidateChartMutation,
   seedChartCapture,
   adminKeys,
+  adminWorkspaceOptions,
   actionActivityOptions,
   actionDetailOptions,
   actionKeys,
@@ -27,8 +31,15 @@ import {
   actionSummaryOptions,
   actionSummaryFor,
   alertsConfigKey,
+  alertEventFilters,
+  alertEventKeys,
+  alertEventsOptions,
+  alertNewestOnVisitOptions,
+  alertNewestOptions,
   apiTokenKeys,
   appKeys,
+  coveragePreviewOptions,
+  importPreviewRequest,
   appDetailOptions,
   appSummaryOptions,
   AUDIT_RUN_POLL_MS,
@@ -36,13 +47,16 @@ import {
   auditOptions,
   accountPlanKey,
   authMeKey,
+  authMeOptions,
   authStatusKey,
+  refetchAuth,
   budgetKey,
   categoryRanksOptions,
   changeImpactOptions,
   changesOptions,
   competitorsOptions,
   comparisonOptions,
+  competitorAnalysisOptions,
   keywordBreakdownOptions,
   discoveryOptions,
   competitorSuggestionsOptions,
@@ -55,6 +69,7 @@ import {
   invalidateAiUsage,
   invalidateAppListing,
   invalidateRunResults,
+  recentChangesKey,
   removeAppQueries,
   invalidateAuth,
   invalidatePasswordChange,
@@ -65,18 +80,25 @@ import {
   invalidateKeywordImport,
   invalidateKeywordFieldMutation,
   invalidateLocalizationMutation,
+  invalidateKeywordDiscoveries,
   invalidateKeywordMutation,
+  invalidateListingTargetsMutation,
   invalidateMarketSeed,
   invalidateKeywords,
   invalidateLinkMutation,
   invalidateSetupMutation,
   invalidateWebhookMutation,
+  invalidateWorkspaceChecklist,
+  invalidateStoreConnectionMutation,
+  workspaceChecklistKey,
+  workspaceChecklistOptions,
   seedEmailAlert,
   seedWebhook,
   keywordCountriesOptions,
   keywordFieldOptions,
   appLocalizationsOptions,
   marketKeywordFieldsOptions,
+  keywordDiscoveriesOptions,
   keywordsOptions,
   appListingOptions,
   listingMarketsOptions,
@@ -101,6 +123,7 @@ import {
   spiderOptions,
   pickerSuggestionsOptions,
   suggestionsOptions,
+  isVisibilityOfMarket,
   visibilityOptions,
   webhookKeys,
   refetchFailedQueries,
@@ -110,15 +133,29 @@ const APP = "app-1";
 const OTHER_APP = "app-2";
 const RANGE = { from: "2026-01-01", to: "2026-01-31" };
 
-function invalidatedKeys(
+function recordInvalidations(
   invalidate: (client: QueryClient) => void,
-): QueryKey[] {
+): () => QueryKey[] {
   const client = new QueryClient();
   const spy = vi
     .spyOn(client, "invalidateQueries")
     .mockResolvedValue(undefined);
   invalidate(client);
-  return spy.mock.calls.map(([filters]) => filters!.queryKey as QueryKey);
+  return () => spy.mock.calls.map(([filters]) => filters!.queryKey as QueryKey);
+}
+
+function invalidatedKeys(
+  invalidate: (client: QueryClient) => void,
+): QueryKey[] {
+  return recordInvalidations(invalidate)();
+}
+
+async function settledInvalidatedKeys(
+  invalidate: (client: QueryClient) => void,
+): Promise<QueryKey[]> {
+  const keys = recordInvalidations(invalidate);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return keys();
 }
 
 function isPrefixOf(prefix: QueryKey, key: QueryKey): boolean {
@@ -133,6 +170,11 @@ const APP_SCOPED_OPTIONS = [
   ["summary", appSummaryOptions(APP), appKeys.summary(APP)],
   ["market summary", appSummaryOptions(APP, "de"), appKeys.summary(APP, "de")],
   ["keywords", keywordsOptions(APP, "us"), appKeys.keywords(APP, "us")],
+  [
+    "keywordDiscoveries",
+    keywordDiscoveriesOptions(APP, "us"),
+    appKeys.keywordDiscoveries(APP, "us"),
+  ],
   [
     "keywordCountries",
     keywordCountriesOptions(APP),
@@ -161,8 +203,22 @@ const APP_SCOPED_OPTIONS = [
     appKeys.keywordBreakdown(APP, "kw-1"),
   ],
   ["rankings", rankingsOptions(APP, RANGE), appKeys.rankings(APP, RANGE)],
-  ["serpMovers", serpMoversOptions(APP, 7), appKeys.serpMovers(APP, 7)],
+  [
+    "serpMovers",
+    serpMoversOptions(APP, 7, null),
+    appKeys.serpMovers(APP, 7, null),
+  ],
   ["visibility", visibilityOptions(APP, RANGE), appKeys.visibility(APP, RANGE)],
+  [
+    "compared visibility",
+    visibilityOptions(APP, RANGE, undefined, "competitors"),
+    appKeys.visibility(APP, RANGE, undefined, "competitors"),
+  ],
+  [
+    "competitor analysis",
+    competitorAnalysisOptions(APP),
+    appKeys.competitorAnalysis(APP),
+  ],
   [
     "market visibility",
     visibilityOptions(APP, RANGE, "de"),
@@ -297,7 +353,21 @@ const ROOT_TO_LEAF = [
     appKeys.marketKeywordFields(APP, "de"),
   ],
   ["compareRoot", appKeys.compareRoot(APP), appKeys.compare(APP, true)],
-  ["serpMoversRoot", appKeys.serpMoversRoot(APP), appKeys.serpMovers(APP, 7)],
+  [
+    "compare to analysis",
+    appKeys.compareRoot(APP),
+    appKeys.competitorAnalysis(APP),
+  ],
+  [
+    "visibility to compared",
+    appKeys.visibility(APP, RANGE),
+    appKeys.visibility(APP, RANGE, undefined, "competitors"),
+  ],
+  [
+    "serpMoversRoot",
+    appKeys.serpMoversRoot(APP),
+    appKeys.serpMovers(APP, 7, null),
+  ],
   ["discoveryRoot", appKeys.discoveryRoot(APP), appKeys.discovery(APP, 30)],
   ["changesRoot", appKeys.changesRoot(APP), appKeys.changes(APP, 90)],
   [
@@ -369,6 +439,24 @@ describe("appKeys", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it("keys a compared visibility apart from every market and the plain one", () => {
+    const keys = [
+      appKeys.visibility(APP, RANGE),
+      appKeys.visibility(APP, RANGE, "de"),
+      appKeys.visibility(APP, RANGE, undefined, "competitors"),
+      appKeys.visibility(APP, RANGE, "de", "competitors"),
+    ].map((key) => JSON.stringify(key));
+
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("refreshes the gap analysis with keywords, competitors and runs", () => {
+    const analysis = appKeys.competitorAnalysis(APP);
+
+    expect(isPrefixOf(appKeys.compareRoot(APP), analysis)).toBe(true);
+    expect(isPrefixOf(appKeys.detail(APP), analysis)).toBe(true);
+  });
+
   it("keys a reviews export apart from the list it was filtered from", () => {
     expect(reviewsExportOptions(APP, { score: 1 }).queryKey).not.toEqual(
       reviewsOptions(APP, { score: 1 }).queryKey,
@@ -427,6 +515,29 @@ describe("appKeys", () => {
     expect(requested[0]).toMatch(/\/apps\/app-1\/metadata\/audit$/);
   });
 
+  it("keys the coverage preview under the app", () => {
+    const key = appKeys.coveragePreview(APP, {
+      localization: "en-US",
+      title: "Habit Tracker",
+    });
+
+    expect(key.slice(0, appKeys.detail(APP).length)).toEqual(
+      appKeys.detail(APP),
+    );
+  });
+
+  it("keys two drafts apart", () => {
+    expect(
+      hashKey(appKeys.coveragePreview(APP, { title: "Habit Tracker" })),
+    ).not.toEqual(
+      hashKey(appKeys.coveragePreview(APP, { title: "Habit Tracker Pro" })),
+    );
+  });
+
+  it("never retries a coverage preview", () => {
+    expect(coveragePreviewOptions(APP, { title: "Habit" }).retry).toBe(false);
+  });
+
   it("keys the metadata audit and the listing of each market apart", () => {
     expect(appKeys.metadataAudit(APP, "de")).not.toEqual(
       appKeys.metadataAudit(APP, "pl"),
@@ -462,8 +573,13 @@ describe("appKeys", () => {
     client.setQueryData(appKeys.keywords(APP, "de"), []);
     client.setQueryData(appKeys.listing(APP, "de"), {});
     client.setQueryData(appKeys.runStatus(APP), {});
+    client.setQueryData(alertEventKeys.newest, {});
 
     invalidateRunResults(client, APP);
+
+    expect(client.getQueryState(alertEventKeys.newest)?.isInvalidated).toBe(
+      true,
+    );
 
     expect(
       client.getQueryState(appKeys.keywords(APP, "de"))?.isInvalidated,
@@ -545,6 +661,48 @@ describe("appKeys", () => {
   it("keys a serp by its keyword rather than by an app", () => {
     expect(serpOptions("kw-1").queryKey).toEqual(appKeys.serp("kw-1"));
     expect(isPrefixOf(appKeys.all, appKeys.serp("kw-1"))).toBe(false);
+  });
+
+  it("keys each captured day of a serp apart under one root", () => {
+    const newest = serpOptions("kw-1").queryKey;
+    const older = serpOptions("kw-1", "2026-10-30").queryKey;
+
+    expect(newest).not.toEqual(older);
+    for (const key of [newest, older]) {
+      expect(isPrefixOf(appKeys.serpRoot(), key)).toBe(true);
+      expect(isPrefixOf(appKeys.all, key)).toBe(false);
+    }
+  });
+
+  it("asks for the captured day a serp names", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return Promise.resolve(
+        new Response("{}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+
+    await new QueryClient().fetchQuery(serpOptions("kw-1", "2026-10-30"));
+    await new QueryClient().fetchQuery(serpOptions("kw-1"));
+    vi.unstubAllGlobals();
+
+    expect(requested[0]).toMatch(/\/keywords\/kw-1\/serp\?date=2026-10-30$/);
+    expect(requested[1]).toMatch(/\/keywords\/kw-1\/serp$/);
+  });
+});
+
+describe("importPreviewRequest", () => {
+  it("reads the request back from a preview key", () => {
+    const request = { rows: [{ keyword: "habit" }], country: "us" };
+
+    expect(importPreviewRequest(appKeys.importPreview("a", request))).toBe(
+      request,
+    );
+    expect(importPreviewRequest(appKeys.importPreview("a", null))).toBeNull();
   });
 });
 
@@ -718,6 +876,63 @@ describe("invalidation sets", () => {
       appKeys.marketKeywordFieldsRoot(APP),
       appKeys.marketSuggestions(APP),
       appKeys.firstRun(APP),
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.rankingsRoot(APP),
+      appKeys.listingTargetsRoot(APP),
+      appKeys.coveragePreviewRoot(APP),
+      workspaceChecklistKey,
+    ]);
+  });
+
+  it("keys the targets under the app", () => {
+    const key = listingTargetsOptions(APP, "en-US").queryKey;
+
+    expect(isPrefixOf(appKeys.detail(APP), key)).toBe(true);
+    expect(isPrefixOf(appKeys.listingTargetsRoot(APP), key)).toBe(true);
+    expect(key).not.toEqual(listingTargetsOptions(APP, "en-GB").queryKey);
+  });
+
+  it("refreshes the targets, the keywords, the audit and the draft coverage after a targets save", () => {
+    const keys = invalidatedKeys((client) =>
+      invalidateListingTargetsMutation(client, APP),
+    );
+
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        appKeys.listingTargetsRoot(APP),
+        appKeys.keywordsRoot(APP),
+        appKeys.metadataAuditRoot(APP),
+        appKeys.coveragePreviewRoot(APP),
+      ]),
+    );
+  });
+
+  it("keys every rankings read under the app's rankings root", () => {
+    const key = rankingsOptions(APP, {
+      country: "gb",
+      includePaused: true,
+    }).queryKey;
+
+    expect(isPrefixOf(appKeys.rankingsRoot(APP), key)).toBe(true);
+    expect(isPrefixOf(appKeys.detail(APP), key)).toBe(true);
+  });
+
+  it("keys the keyword discoveries per market under the app and their root", () => {
+    const key = keywordDiscoveriesOptions(APP, "us").queryKey;
+
+    expect(isPrefixOf(appKeys.detail(APP), key)).toBe(true);
+    expect(isPrefixOf(appKeys.keywordDiscoveriesRoot(APP), key)).toBe(true);
+    expect(isPrefixOf(appKeys.keywordsRoot(APP), key)).toBe(false);
+    expect(key).not.toEqual(keywordDiscoveriesOptions(APP, "de").queryKey);
+  });
+
+  it("invalidates the discoveries and their counts after a dismiss or a refresh", () => {
+    expect(
+      invalidatedKeys((client) => invalidateKeywordDiscoveries(client, APP)),
+    ).toEqual([
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.summary(APP),
+      portfolioKey,
     ]);
   });
 
@@ -738,6 +953,11 @@ describe("invalidation sets", () => {
       appKeys.marketKeywordFieldsRoot(APP),
       appKeys.marketSuggestions(APP),
       appKeys.firstRun(APP),
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.rankingsRoot(APP),
+      appKeys.listingTargetsRoot(APP),
+      appKeys.coveragePreviewRoot(APP),
+      workspaceChecklistKey,
       appKeys.listingMarkets(APP),
       budgetKey,
     ]);
@@ -758,6 +978,11 @@ describe("invalidation sets", () => {
       appKeys.marketKeywordFieldsRoot(APP),
       appKeys.marketSuggestions(APP),
       appKeys.firstRun(APP),
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.rankingsRoot(APP),
+      appKeys.listingTargetsRoot(APP),
+      appKeys.coveragePreviewRoot(APP),
+      workspaceChecklistKey,
       appKeys.metadataAuditRoot(APP),
     ]);
   });
@@ -777,6 +1002,11 @@ describe("invalidation sets", () => {
       appKeys.marketKeywordFieldsRoot(APP),
       appKeys.marketSuggestions(APP),
       appKeys.firstRun(APP),
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.rankingsRoot(APP),
+      appKeys.listingTargetsRoot(APP),
+      appKeys.coveragePreviewRoot(APP),
+      workspaceChecklistKey,
       appKeys.metadataAuditRoot(APP),
       accountPlanKey,
     ]);
@@ -797,6 +1027,11 @@ describe("invalidation sets", () => {
       appKeys.marketKeywordFieldsRoot(APP),
       appKeys.marketSuggestions(APP),
       appKeys.firstRun(APP),
+      appKeys.keywordDiscoveriesRoot(APP),
+      appKeys.rankingsRoot(APP),
+      appKeys.listingTargetsRoot(APP),
+      appKeys.coveragePreviewRoot(APP),
+      workspaceChecklistKey,
       appKeys.importPreviewRoot(APP),
     ]);
   });
@@ -812,7 +1047,11 @@ describe("invalidation sets", () => {
   it("marks the review lists and the themes stale after a reply change", () => {
     expect(
       invalidatedKeys((client) => invalidateReviewReplyMutation(client, APP)),
-    ).toEqual([appKeys.reviewsRoot(APP), appKeys.reviewThemesRoot(APP)]);
+    ).toEqual([
+      appKeys.reviewsRoot(APP),
+      appKeys.reviewThemesRoot(APP),
+      workspaceChecklistKey,
+    ]);
   });
 
   it("invalidates everything a competitor mutation changes", () => {
@@ -823,9 +1062,11 @@ describe("invalidation sets", () => {
       appKeys.discoveryRoot(APP),
       appKeys.competitorSuggestions(APP),
       appKeys.serpMoversRoot(APP),
+      appKeys.serpRoot(),
       portfolioKey,
       appKeys.firstRun(APP),
       appKeys.suggestionsRoot(APP),
+      workspaceChecklistKey,
     ]);
   });
 
@@ -854,20 +1095,21 @@ describe("invalidation sets", () => {
     ).toEqual([actionKeys.all, portfolioInsightsKey, actionKeys.appRoot(APP)]);
   });
 
-  it("invalidates every account query when the session changes", () => {
-    expect(invalidatedKeys(invalidateAuth)).toEqual([
+  it("invalidates every account query when the session changes", async () => {
+    expect(await settledInvalidatedKeys(invalidateAuth)).toEqual([
       authStatusKey,
       authMeKey,
       accountPlanKey,
     ]);
   });
 
-  it("also invalidates the api token list when the password changes", () => {
-    expect(invalidatedKeys(invalidatePasswordChange)).toEqual([
+  it("also invalidates the api token list when the password changes", async () => {
+    expect(await settledInvalidatedKeys(invalidatePasswordChange)).toEqual([
+      apiTokenKeys.all,
+      workspaceChecklistKey,
       authStatusKey,
       authMeKey,
       accountPlanKey,
-      apiTokenKeys.all,
     ]);
   });
 
@@ -875,9 +1117,42 @@ describe("invalidation sets", () => {
     ["api token", invalidateApiTokenMutation, apiTokenKeys.all],
     ["webhook", invalidateWebhookMutation, webhookKeys.all],
     ["email alert", invalidateEmailAlertMutation, emailAlertKeys.all],
-    ["ai allowance", invalidateAiUsage, accountPlanKey],
-  ] as const)("invalidates only the %s list", (_name, invalidate, key) => {
-    expect(invalidatedKeys(invalidate)).toEqual([key]);
+  ] as const)(
+    "invalidates the %s list and the workspace checklist",
+    (_name, invalidate, key) => {
+      expect(invalidatedKeys(invalidate)).toEqual([key, workspaceChecklistKey]);
+    },
+  );
+
+  it("invalidates only the ai allowance", () => {
+    expect(invalidatedKeys(invalidateAiUsage)).toEqual([accountPlanKey]);
+  });
+
+  it("refreshes the connections, the funnels and the checklist after a store connection change", () => {
+    const client = new QueryClient();
+    const funnel = ["apps", APP, "funnel"];
+    client.setQueryData(funnel, {});
+    client.setQueryData(workspaceChecklistKey, {});
+
+    invalidateStoreConnectionMutation(client);
+
+    expect(client.getQueryState(funnel)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(workspaceChecklistKey)?.isInvalidated).toBe(
+      true,
+    );
+  });
+
+  it("reads the workspace checklist once a minute and never retries it", () => {
+    expect(workspaceChecklistOptions.queryKey).toEqual(["workspace-checklist"]);
+    expect(workspaceChecklistOptions.staleTime).toBe(60_000);
+    expect(workspaceChecklistOptions.retry).toBe(false);
+    expect(workspaceChecklistOptions.refetchOnWindowFocus).toBe(true);
+  });
+
+  it("invalidates exactly the workspace checklist", () => {
+    expect(invalidatedKeys(invalidateWorkspaceChecklist)).toEqual([
+      workspaceChecklistKey,
+    ]);
   });
 });
 
@@ -949,6 +1224,14 @@ describe("setup key", () => {
   });
 });
 
+describe("market keyword fields", () => {
+  it("reads the field again when the viewer returns from another tab", () => {
+    expect(marketKeywordFieldsOptions(APP, "us").refetchOnWindowFocus).toBe(
+      "always",
+    );
+  });
+});
+
 describe("admin keys", () => {
   it("keeps every admin key under the admin root", () => {
     for (const key of [
@@ -956,6 +1239,7 @@ describe("admin keys", () => {
       adminKeys.capacity(),
       adminKeys.proxyPool(),
       adminKeys.workspaces(),
+      adminKeys.workspace("ws_ana"),
       adminKeys.users(),
       adminKeys.users("ws_1"),
       adminKeys.apps(),
@@ -969,6 +1253,15 @@ describe("admin keys", () => {
   it("caches one workspace's list apart from the whole list", () => {
     expect(adminKeys.users("ws_1")).not.toEqual(adminKeys.users());
     expect(adminKeys.apps("ws_1")).not.toEqual(adminKeys.apps());
+  });
+
+  it("reads a workspace's details once per opening, because every read is audited", () => {
+    const options = adminWorkspaceOptions("ws_ana");
+
+    expect(options.retry).toBe(false);
+    expect(options.refetchOnReconnect).toBe(false);
+    expect(options.staleTime).toBe(60_000);
+    expect(isPrefixOf(adminKeys.workspaces(), options.queryKey)).toBe(true);
   });
 });
 
@@ -1111,6 +1404,43 @@ describe("keyword suggestion keys", () => {
   });
 });
 
+describe("removing an app", () => {
+  it("refreshes the workspace checklist that may link to it", () => {
+    const client = new QueryClient();
+    client.setQueryData(workspaceChecklistKey, {});
+
+    removeAppQueries(client, APP);
+
+    expect(client.getQueryState(workspaceChecklistKey)?.isInvalidated).toBe(
+      true,
+    );
+  });
+
+  it("refreshes the listing changes that may name it", () => {
+    const client = new QueryClient();
+    client.setQueryData(recentChangesKey(), { events: [] });
+
+    removeAppQueries(client, APP);
+
+    expect(client.getQueryState(recentChangesKey())?.isInvalidated).toBe(true);
+  });
+
+  it("refreshes the alert events that may name it", () => {
+    const client = new QueryClient();
+    client.setQueryData(alertEventKeys.newest, {});
+    client.setQueryData(alertEventKeys.list({}), {});
+
+    removeAppQueries(client, APP);
+
+    expect(client.getQueryState(alertEventKeys.newest)?.isInvalidated).toBe(
+      true,
+    );
+    expect(client.getQueryState(alertEventKeys.list({}))?.isInvalidated).toBe(
+      true,
+    );
+  });
+});
+
 describe("refetchFailedQueries", () => {
   it("refetches the queries in error and nothing else", async () => {
     const client = new QueryClient();
@@ -1170,5 +1500,153 @@ describe("refetchFailedQueries", () => {
     await refetchFailedQueries(client);
 
     expect(page).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("alert event queries", () => {
+  it("keys two filter sets apart and the same filters together", () => {
+    const left = alertEventFilters({
+      app: "app-1",
+      type: ["rank.dropped", "chart.entered"],
+    });
+    const right = alertEventFilters({
+      app: "app-1",
+      type: ["chart.entered", "rank.dropped"],
+    });
+
+    expect(hashKey(alertEventKeys.list(left))).toBe(
+      hashKey(alertEventKeys.list(right)),
+    );
+    expect(hashKey(alertEventKeys.list(left))).not.toBe(
+      hashKey(alertEventKeys.list(alertEventFilters({ app: null, type: [] }))),
+    );
+  });
+
+  it("drops an empty app and an empty type list", () => {
+    expect(alertEventFilters({ app: "", type: [] })).toEqual({});
+    expect(alertEventFilters({ app: null, type: [] })).toEqual({});
+  });
+
+  it("keeps the newest event outside the lists and inside the feed", () => {
+    const list = alertEventKeys.list({});
+
+    expect(isPrefixOf(list, alertEventKeys.newest)).toBe(false);
+    expect(isPrefixOf(alertEventKeys.all, alertEventKeys.newest)).toBe(true);
+    expect(isPrefixOf(alertEventKeys.all, list)).toBe(true);
+  });
+
+  it("pages by the cursor the previous page answered", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return Promise.resolve(
+        new Response(JSON.stringify({ events: [], nextCursor: "c2" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    const options = alertEventsOptions({ appId: "app-1" });
+
+    const page = await new QueryClient().fetchInfiniteQuery({
+      ...options,
+      initialPageParam: "c1",
+    });
+    vi.unstubAllGlobals();
+
+    const query = new URL(requested[0], "http://localhost").searchParams;
+    expect(query.get("cursor")).toBe("c1");
+    expect(query.get("appId")).toBe("app-1");
+    expect(query.get("limit")).toBe(
+      String(QUERY_BOUNDS.alertEventsLimit.default),
+    );
+    expect(
+      options.getNextPageParam(page.pages[0], page.pages, "c1", ["c1"]),
+    ).toBe("c2");
+    expect(
+      options.getNextPageParam(
+        { events: [], nextCursor: null },
+        page.pages,
+        "c1",
+        ["c1"],
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("the newest alert event", () => {
+  it("is polled every five minutes while the app is open", () => {
+    expect(alertNewestOptions.refetchInterval).toBe(5 * 60_000);
+    expect(alertNewestOptions.refetchIntervalInBackground).not.toBe(true);
+  });
+
+  it("is read again whenever the alerts page opens", () => {
+    expect(alertNewestOnVisitOptions.queryKey).toEqual(alertEventKeys.newest);
+    expect(alertNewestOnVisitOptions.refetchOnMount).toBe("always");
+  });
+});
+
+describe("isVisibilityOfMarket", () => {
+  it("reads the market of a visibility key, compared or not", () => {
+    expect(
+      isVisibilityOfMarket(appKeys.visibility(APP, RANGE, "de"), "de"),
+    ).toBe(true);
+    expect(
+      isVisibilityOfMarket(
+        appKeys.visibility(APP, RANGE, "de", "competitors"),
+        "de",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses another market, a key without one and no key", () => {
+    expect(
+      isVisibilityOfMarket(appKeys.visibility(APP, RANGE, "us"), "de"),
+    ).toBe(false);
+    expect(isVisibilityOfMarket(appKeys.visibility(APP, RANGE), "de")).toBe(
+      false,
+    );
+    expect(isVisibilityOfMarket(undefined, "de")).toBe(false);
+  });
+});
+
+describe("refetching the account after a change", () => {
+  const userOf = (over: Partial<AuthUser>): AuthUser => ({
+    id: "u1",
+    email: "owner@example.com",
+    emailVerified: true,
+    name: null,
+    role: "owner",
+    plan: "free",
+    trialEndsAt: null,
+    planExpiresAt: null,
+    entitled: false,
+    platformOperator: false,
+    ...over,
+  });
+
+  it("answers with a request sent after the change, not one still in flight", async () => {
+    const client = new QueryClient();
+    const before = userOf({ entryStep: "choose-plan" });
+    const after = userOf({ entitled: true });
+    let answerFirst: (user: AuthUser) => void = () => undefined;
+    const queryFn = vi
+      .fn<() => Promise<AuthUser>>()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (answerFirst = resolve)),
+      )
+      .mockResolvedValueOnce(after);
+    const unsubscribe = new QueryObserver(client, {
+      ...authMeOptions,
+      queryFn,
+    }).subscribe(() => undefined);
+
+    const refetched = refetchAuth(client);
+    answerFirst(before);
+    await refetched;
+
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(client.getQueryData(authMeKey)).toEqual(after);
+    unsubscribe();
   });
 });

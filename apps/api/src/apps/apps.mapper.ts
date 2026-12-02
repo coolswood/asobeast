@@ -4,18 +4,28 @@ import {
   AppGroupSummary,
   AppListItem,
   AppSetupState,
+  AppSnapshotDetail,
   AppSnapshotSummary,
   CompetitorItem,
+  type DefaultingListing,
+  defaultLocalizationIn,
+  isAppStoreLocalization,
   ListingMarket,
   SETUP_STATUSES,
   SETUP_STEPS,
   SetupStatus,
 } from '@asobeast/shared';
 import { rawListedInIphoneSearch } from '../store-providers/iphone-search';
-import { currencyOf, extractRawFacts } from '../store-providers/raw-facts';
+import {
+  currencyOf,
+  extractRawFacts,
+  ratingHistogram,
+} from '../store-providers/raw-facts';
 import { NormalizedApp } from '../store-providers/types';
 import { listingMarket } from './listing';
+import { listingFactsOf, listingTextsOf } from './listing-facts';
 import { capturedLocalizations } from './market-localizations';
+import { rawWithUnreadSubtitle } from './unread-subtitle';
 
 const STORE_ORDER: Record<App['store'], number> = {
   APP_STORE: 0,
@@ -24,7 +34,7 @@ const STORE_ORDER: Record<App['store'], number> = {
 
 export function toSnapshotSummary(
   snapshot: AppSnapshot,
-  home: string,
+  app: Pick<App, 'store' | 'country'>,
 ): AppSnapshotSummary {
   return {
     id: snapshot.id,
@@ -38,7 +48,18 @@ export function toSnapshotSummary(
     currency: currencyOf(snapshot.raw),
     version: snapshot.version,
     capturedAt: snapshot.capturedAt.toISOString(),
-    country: listingMarket(home, snapshot.country),
+    country: listingMarket(app.country, snapshot.country),
+    ...listingFactsOf(app.store, snapshot),
+  };
+}
+
+function toSnapshotDetail(
+  snapshot: AppSnapshot,
+  app: Pick<App, 'store' | 'country'>,
+): AppSnapshotDetail {
+  return {
+    ...toSnapshotSummary(snapshot, app),
+    ...listingTextsOf(app.store, snapshot),
   };
 }
 
@@ -49,10 +70,11 @@ export interface ListingMarketRow {
 }
 
 function localizationsByMarket(
-  home: string,
+  app: DefaultingListing,
   rows: readonly ListingMarketRow[],
   shipped: readonly string[],
 ): Map<string, string[]> {
+  const home = app.country;
   const captured = new Map<string, Set<string>>();
   for (const row of rows) {
     if (!row.localization) continue;
@@ -65,20 +87,23 @@ function localizationsByMarket(
   return new Map(
     [...captured].map(([market, tags]) => [
       market,
-      capturedLocalizations(market, shipped).filter((tag) => tags.has(tag)),
+      capturedLocalizations(market, shipped).filter(
+        (tag) => tags.has(tag) && tag !== defaultLocalizationIn(app, market),
+      ),
     ]),
   );
 }
 
 export function toListingMarkets(
-  home: string,
+  app: DefaultingListing,
   rows: readonly ListingMarketRow[],
   shipped: readonly string[],
 ): ListingMarket[] {
+  const home = app.country;
   const capturedAt = (row: ListingMarketRow | undefined) =>
     row?._max.capturedAt?.toISOString() ?? null;
   const defaults = rows.filter((row) => !row.localization);
-  const localizations = localizationsByMarket(home, rows, shipped);
+  const localizations = localizationsByMarket(app, rows, shipped);
   const withLocalizations = (market: ListingMarket): ListingMarket => {
     const captured = localizations.get(market.country) ?? [];
     return captured.length > 0
@@ -122,7 +147,7 @@ export function toCompetitorItem(
     name: app.name,
     iconUrl: app.iconUrl,
     delistedAt: delistedAt(app),
-    latestSnapshot: snapshot ? toSnapshotSummary(snapshot, app.country) : null,
+    latestSnapshot: snapshot ? toSnapshotSummary(snapshot, app) : null,
   };
 }
 
@@ -187,12 +212,16 @@ export function toAppDetail(
     searchable: snapshot
       ? rawListedInIphoneSearch(app.store, snapshot.raw)
       : true,
-    latestSnapshot: snapshot ? toSnapshotSummary(snapshot, app.country) : null,
+    latestSnapshot: snapshot ? toSnapshotDetail(snapshot, app) : null,
     competitors: competitors.map((competitor) =>
       toCompetitorItem(competitor, competitor.snapshots[0] ?? null),
     ),
     group: group ? toAppGroupSummary(group) : null,
     ...(localization ? { localization } : {}),
+    ...(app.defaultLocalization &&
+    isAppStoreLocalization(app.defaultLocalization)
+      ? { defaultLocalization: app.defaultLocalization }
+      : {}),
     isCompetitor: app.isCompetitor,
   };
 }
@@ -207,6 +236,7 @@ export function toSnapshotData(
   market: string | null = null,
   localization: string | null = null,
 ): Prisma.AppSnapshotCreateInput {
+  const starCounts = ratingHistogram(normalized.store, normalized.raw);
   return {
     app: { connect: { id: appId } },
     country: market,
@@ -222,7 +252,8 @@ export function toSnapshotData(
     version: normalized.version,
     releasedAt: normalized.releasedAt,
     storeUpdatedAt: normalized.storeUpdatedAt,
-    raw: normalized.raw as Prisma.InputJsonValue,
+    raw: rawWithUnreadSubtitle(normalized),
+    ...(starCounts ? { ratingHistogram: starCounts } : {}),
   };
 }
 

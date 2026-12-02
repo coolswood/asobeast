@@ -8,7 +8,10 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { addDays, utcToday } from '../src/analytics/analytics.support';
 import { DEFAULT_WORKSPACE_ID } from '../src/common/tenancy/default-workspace';
-import { StoreRequestError } from '../src/store-providers/errors';
+import {
+  StorePoolBusyError,
+  StoreRequestError,
+} from '../src/store-providers/errors';
 import { StoreProviderRegistry } from '../src/store-providers/store-provider.registry';
 import type {
   NormalizedApp,
@@ -42,22 +45,22 @@ const PLAY_SIMILAR: SearchItem[] = [
   {
     storeAppId: 'com.video.app',
     title: 'Video Tube',
-    summary: 'Watch videos and listen to music every day.',
+    listingText: 'Watch videos and listen to music every day.',
   },
   {
     storeAppId: 'com.pins.app',
     title: 'Pin Board',
-    summary: 'Discover recipes, home ideas and style inspiration.',
+    listingText: 'Discover recipes, home ideas and style inspiration.',
   },
   {
     storeAppId: 'com.speak.app',
     title: 'Speak Easy',
-    summary: 'Practice Spanish conversation with friendly tutors.',
+    listingText: 'Practice Spanish conversation with friendly tutors.',
   },
   {
     storeAppId: 'com.words.app',
     title: 'Word Lab: Language Lessons',
-    summary:
+    listingText:
       'Learn Spanish, French and English with fun lessons from native speakers.',
   },
 ];
@@ -416,14 +419,28 @@ describe('Competitor suggestions (e2e)', () => {
     expect(body.items.map((item) => item.storeAppId)).toEqual(['222000222']);
   });
 
+  it('degrades when the proxy pool is busy', async () => {
+    registry.failure = new StorePoolBusyError(Store.APP_STORE, 1_000);
+    const primary = await createPrimary();
+    await seedSerp(primary.id, [
+      { storeAppId: '222000222', position: 3, date: D1 },
+    ]);
+
+    const res = await suggest(primary.id).expect(200);
+
+    const body = res.body as CompetitorSuggestions;
+    expect(body.similar).toBe('unavailable');
+    expect(body.items.map((item) => item.storeAppId)).toEqual(['222000222']);
+  });
+
   it('caps the list at ten', async () => {
     const primary = await createPrimary();
     await seedSerp(
       primary.id,
       Array.from({ length: 12 }, (_, index) => ({
         storeAppId: `9000000${String(index).padStart(2, '0')}`,
-        position: index + 2,
-        date: D1,
+        position: (index % 10) + 1,
+        date: index < 10 ? D1 : D2,
       })),
     );
 

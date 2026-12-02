@@ -7,15 +7,10 @@ import { Check, Copy, Loader2, Plug } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import type { ApiTokenCreated } from "@asobeast/shared";
+import { FOOTER_LINK } from "@/components/layout/panel-classes";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { PanelBody, SettingsPanel } from "@/components/settings/SettingsPanel";
 import {
   Dialog,
   DialogBody,
@@ -30,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, createApiToken } from "@/lib/api";
+import { armFocusHandoff, useFocusClaim } from "@/lib/focus-handoff";
 import {
   Select,
   SelectContent,
@@ -76,7 +72,7 @@ function CopyBlock({ snippet }: { snippet: ConnectSnippet }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <Label className="text-xs font-medium">{label}</Label>
+        <Label className="text-label">{label}</Label>
         <Button
           type="button"
           variant="outline"
@@ -87,8 +83,8 @@ function CopyBlock({ snippet }: { snippet: ConnectSnippet }) {
           {copied ? <Check /> : <Copy />}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">{location}</p>
-      <pre className="overflow-x-auto rounded-lg border bg-muted p-3 font-mono text-xs">
+      <p className="text-caption text-muted-foreground">{location}</p>
+      <pre className="overflow-x-auto rounded-lg border bg-muted p-3 font-mono text-caption">
         {value}
       </pre>
     </div>
@@ -147,13 +143,13 @@ function ConnectionSnippets({ token }: { token: string }) {
         <TabsTrigger value="stdio">Local server</TabsTrigger>
       </TabsList>
       <TabsContent value="remote" className="flex flex-col gap-4">
-        <p className="text-sm text-muted-foreground">
+        <p className="text-dense text-muted-foreground">
           Your client connects straight to this instance. Nothing to install.
         </p>
         <AgentSnippets id="mcp-hosted-agent" snippets={hostedSnippets(token)} />
       </TabsContent>
       <TabsContent value="stdio" className="flex flex-col gap-4">
-        <p className="text-sm text-muted-foreground">
+        <p className="text-dense text-muted-foreground">
           For a checkout of the repository. Hosted users need nothing here.
         </p>
         <AgentSnippets id="mcp-local-agent" snippets={localSnippets(token)} />
@@ -162,6 +158,8 @@ function ConnectionSnippets({ token }: { token: string }) {
   );
 }
 
+const MINTED_DONE_FOCUS_KEY = "mcp-token-done";
+
 function ConnectDialog() {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -169,6 +167,7 @@ function ConnectDialog() {
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [allowChanges, setAllowChanges] = useState(false);
+  const claimFocus = useFocusClaim(MINTED_DONE_FOCUS_KEY);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -207,6 +206,7 @@ function ConnectDialog() {
       setError("Give the token a name.");
       return;
     }
+    armFocusHandoff(MINTED_DONE_FOCUS_KEY);
     createOnce();
   }
 
@@ -231,7 +231,11 @@ function ConnectDialog() {
               <ConnectionSnippets token={created.token} />
             </DialogBody>
             <DialogFooter>
-              <Button type="button" onClick={() => reset(false)}>
+              <Button
+                ref={claimFocus}
+                type="button"
+                onClick={() => reset(false)}
+              >
                 Done
               </Button>
             </DialogFooter>
@@ -272,18 +276,21 @@ function ConnectDialog() {
                   </Label>
                   <p
                     id="mcp-allow-changes-hint"
-                    className="text-xs text-muted-foreground"
+                    className="text-caption text-muted-foreground"
                   >
                     {MCP_CHANGES_HINT}
                   </p>
                 </div>
               </div>
               {error ? (
-                <p className="text-sm text-destructive">{error}</p>
+                <p className="text-dense text-destructive">{error}</p>
               ) : null}
             </DialogBody>
             <DialogFooter>
-              <Button type="submit" disabled={mutation.isPending}>
+              <Button
+                type="submit"
+                aria-disabled={mutation.isPending || undefined}
+              >
                 {mutation.isPending ? (
                   <Loader2 className="animate-spin" />
                 ) : null}
@@ -297,46 +304,79 @@ function ConnectDialog() {
   );
 }
 
+function EndpointField() {
+  const endpoint = remoteEndpoint();
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      if (!navigator.clipboard) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(endpoint);
+      setCopied(true);
+      toast.success("Endpoint copied");
+    } catch {
+      toast.error("Copy failed — select the text and copy it manually.");
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-label">Endpoint</span>
+      <div className="flex min-w-0 items-center gap-2 rounded-md border bg-muted py-1 pr-1 pl-3">
+        <code
+          translate="no"
+          className="min-w-0 flex-1 py-1 font-mono text-caption wrap-anywhere"
+        >
+          {endpoint}
+        </code>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Copy endpoint"
+          onClick={() => void copy()}
+        >
+          {copied ? <Check /> : <Copy />}
+          Copy
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function McpServerCard() {
   const { status, isLoading } = useAuth();
 
   if (isLoading || !status?.authenticated) return null;
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-start justify-between gap-4">
-        <div className="flex flex-col gap-1.5">
-          <CardDescription>Automation</CardDescription>
-          <CardTitle>MCP server</CardTitle>
-        </div>
-        <ConnectDialog />
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <p className="text-sm text-muted-foreground">
-          Point any MCP client at this instance to ask about your apps,
-          keywords, rankings and audits in plain language. Tools are read-only
-          unless you allow an agent to make changes when you connect it, and
-          every connection is authenticated with a personal API token.{" "}
+    <SettingsPanel
+      title="MCP server"
+      action={<ConnectDialog />}
+      footer={
+        <>
+          <p className="min-w-0 flex-1 basis-64">
+            Every connection is authenticated with a personal API token.
+          </p>
           <a
             href={DOCS_URL}
             target="_blank"
             rel="noreferrer"
-            className="font-medium text-foreground underline underline-offset-4"
+            className={FOOTER_LINK}
           >
             Read the setup guide
           </a>
-          .
+        </>
+      }
+    >
+      <PanelBody className="gap-4">
+        <p className="max-w-[70ch] text-body text-muted-foreground">
+          Point any MCP client at this instance to ask about your apps,
+          keywords, rankings and audits in plain language. Tools are read-only
+          unless you allow an agent to make changes when you connect it.
         </p>
-        <div className="flex flex-col gap-1.5">
-          <Label className="text-xs font-medium">Endpoint</Label>
-          <code
-            translate="no"
-            className="block overflow-x-auto rounded-lg border bg-muted px-3 py-2 font-mono text-xs"
-          >
-            {remoteEndpoint()}
-          </code>
-        </div>
-      </CardContent>
-    </Card>
+        <EndpointField />
+      </PanelBody>
+    </SettingsPanel>
   );
 }

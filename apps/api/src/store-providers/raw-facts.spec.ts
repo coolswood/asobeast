@@ -1,5 +1,6 @@
 import { Store } from '@prisma/client';
 import {
+  contentRatingOf,
   currencyOf,
   developerId,
   extractAppStoreRawFacts,
@@ -9,11 +10,14 @@ import {
   primaryGenreId,
   primaryGenreKey,
   primaryGenreName,
+  ratingCountsOf,
   ratingHistogram,
   releaseNotesFor,
   screenshotsCount,
+  storeDeveloperNameOf,
 } from './raw-facts';
 import { scrapedAppStoreRaw } from './app-store-scraped.fixture';
+import { omitStar, starCountsOf } from './star-counts.fixture';
 
 const realPayload = {
   id: 1234567890,
@@ -70,6 +74,7 @@ describe('extractAppStoreRawFacts', () => {
       genreName: 'Health & Fitness',
       videoUrl: null,
       featureGraphicUrl: null,
+      previewVideoCount: null,
       supportsIpad: true,
       developerName: 'Habit Labs',
       currentVersionScore: 4.2,
@@ -95,6 +100,7 @@ describe('extractAppStoreRawFacts', () => {
       genreName: null,
       videoUrl: null,
       featureGraphicUrl: null,
+      previewVideoCount: null,
       supportsIpad: false,
       developerName: null,
       currentVersionScore: null,
@@ -132,6 +138,7 @@ describe('extractGooglePlayRawFacts', () => {
       genreName: 'Tools',
       videoUrl: 'https://video',
       featureGraphicUrl: 'https://play-lh.googleusercontent.com/header',
+      previewVideoCount: null,
       supportsIpad: false,
       developerName: 'Example Labs',
       currentVersionScore: null,
@@ -170,6 +177,7 @@ describe('extractGooglePlayRawFacts', () => {
       genreName: null,
       videoUrl: null,
       featureGraphicUrl: null,
+      previewVideoCount: null,
       supportsIpad: false,
       developerName: null,
       currentVersionScore: null,
@@ -178,6 +186,42 @@ describe('extractGooglePlayRawFacts', () => {
       iconUrl: null,
       screenshotUrls: [],
     });
+  });
+});
+
+describe('previewVideoCount', () => {
+  it('counts the preview videos of the stored page extract', () => {
+    expect(
+      extractAppStoreRawFacts({
+        pageExtract: { previewVideoUrls: ['a.mp4', 'b.mp4'] },
+      }).previewVideoCount,
+    ).toBe(2);
+    expect(
+      extractAppStoreRawFacts({ pageExtract: { previewVideoUrls: [] } })
+        .previewVideoCount,
+    ).toBe(0);
+  });
+
+  it('answers null when the extract is absent or unreadable', () => {
+    for (const raw of [
+      {},
+      { pageExtract: null },
+      { pageExtract: 'nope' },
+      { pageExtract: {} },
+      { pageExtract: { previewVideoUrls: 'not-an-array' } },
+      { pageExtract: { previewVideoUrls: null } },
+    ]) {
+      expect(extractAppStoreRawFacts(raw).previewVideoCount).toBeNull();
+    }
+  });
+
+  it('stays null for Google Play snapshots', () => {
+    expect(
+      extractGooglePlayRawFacts({
+        video: 'https://video',
+        pageExtract: { previewVideoUrls: ['a.mp4'] },
+      }).previewVideoCount,
+    ).toBeNull();
   });
 });
 
@@ -424,6 +468,43 @@ describe('ratingHistogram', () => {
   });
 });
 
+describe('ratingCountsOf', () => {
+  it('parses five buckets', () => {
+    expect(ratingCountsOf(starCountsOf(1000))).toEqual(starCountsOf(1000));
+  });
+
+  it('reads a bucket stored as digits', () => {
+    expect(ratingCountsOf({ ...starCountsOf(100), '2': '20' })).toMatchObject({
+      '2': 20,
+    });
+  });
+
+  it('answers null for anything that is not five whole buckets', () => {
+    for (const garbage of [
+      null,
+      undefined,
+      'nope',
+      [],
+      {},
+      omitStar(starCountsOf(100), '5'),
+      { ...starCountsOf(100), '3': 'many' },
+      { ...starCountsOf(100), '3': 3.7 },
+      { ...starCountsOf(100), '3': -1 },
+      { ...starCountsOf(100), '3': true },
+    ]) {
+      expect(ratingCountsOf(garbage)).toBeNull();
+    }
+  });
+
+  it('is what ratingHistogram reads for Google Play', () => {
+    const histogram = starCountsOf(500);
+
+    expect(ratingHistogram(Store.GOOGLE_PLAY, { histogram })).toEqual(
+      ratingCountsOf(histogram),
+    );
+  });
+});
+
 describe('primary genre on the payload the App Store scraper maps', () => {
   it("reads the genre from the scraper's own output", async () => {
     const scraped = await scrapedAppStoreRaw();
@@ -507,5 +588,45 @@ describe('currencyOf', () => {
     { currency: '€' },
   ])('answers null for %j', (raw) => {
     expect(currencyOf(raw)).toBeNull();
+  });
+});
+
+describe('contentRatingOf', () => {
+  it("reads the store's own wording", () => {
+    expect(contentRatingOf(realPayload)).toBe('4+');
+    expect(contentRatingOf(gplayPayload)).toBe('Everyone');
+  });
+
+  it.each([
+    null,
+    undefined,
+    'nope',
+    {},
+    { contentRating: '' },
+    { contentRating: '   ' },
+    { contentRating: 12 },
+  ])('answers null for %j', (raw) => {
+    expect(contentRatingOf(raw)).toBeNull();
+  });
+});
+
+describe('storeDeveloperNameOf', () => {
+  it('reads the developer name trimmed', () => {
+    expect(storeDeveloperNameOf({ developer: '  Habit Labs ' })).toBe(
+      'Habit Labs',
+    );
+    expect(storeDeveloperNameOf(gplayPayload)).toBe('Example Labs');
+  });
+
+  it.each([
+    null,
+    undefined,
+    'nope',
+    {},
+    { developer: '' },
+    { developer: '   ' },
+    { developer: 7 },
+  ])('answers null for %j', (raw) => {
+    expect(storeDeveloperNameOf(raw)).toBeNull();
   });
 });

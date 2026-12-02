@@ -1,6 +1,6 @@
-# Contributing to asobeast
+# Contributing to AsoBeast
 
-Thank you for helping improve asobeast. The project is a self-hosted App Store Optimization toolkit built as a TypeScript monorepo.
+Thank you for helping improve AsoBeast. The project is a self-hosted App Store Optimization toolkit built as a TypeScript monorepo.
 
 ## Prerequisites
 
@@ -104,11 +104,11 @@ Every fix must include a test that fails before the correction and passes afterw
 
 ## Review and QA before merge
 
-A pull request is ready for review only after three passes, run in this order once the implementation and its tests are finished. They are written for Claude Code, which is how most of this repository is built. A contributor using other tools runs the equivalent and says so under **How it was verified**.
+A pull request is ready for review only after three passes, run in this order once the implementation and its tests are finished. They are written for Claude Code, which is how most of this repository is built. A contributor using other tools runs the equivalent and says so under **How it was checked**.
 
 1. **Agent code review.** After everything is done, run the code review skills from the `agent-skills` plugin (`agent-skills:review` and `agent-skills:code-review-and-quality`) over the branch. Make sure everything is correct, every edge case is handled, there are no errors or bugs, and the code quality is very good. Fix what it finds and run it again until it finds nothing new.
 2. **OpenCodeReview against `main`.** After all changes are in, run `/open-code-review:review` and ask it to review this pull request against `main`. Run it again after any fix it leads to.
-3. **Manual QA by a subagent.** Have a subagent on Sonnet 5.5 test the functionality the plan or issue describes, and every edge case of it, on a running stack. Driving the browser with `agent-browser` costs far fewer tokens than screenshots and is preferred. Record what was tested and the outcome in the pull request description.
+3. **Manual QA by a subagent.** Have a subagent on Sonnet 5.5 test the functionality the plan or issue describes, and every edge case of it, on a running stack. Driving the browser with `agent-browser` costs far fewer tokens than screenshots and is preferred. When the change is visible, keep one screenshot of the main state for the description. Either way, summarize what was tested, what failed and what was not run under **How it was checked**.
 
 A fix made in any pass sends the work back through the reviews, so both code reviews run once more after the last fix and the final review covers the final diff.
 
@@ -133,7 +133,9 @@ A remote store layout change should be contained to one file under `apps/api/src
 
 ## Licensing of contributions
 
-asobeast is licensed under [AGPL-3.0-only](LICENSE), declared as `AGPL-3.0-only` in every package manifest so that automated scanners read the same answer the repository gives.
+AsoBeast is licensed under [AGPL-3.0-only](LICENSE), declared as `AGPL-3.0-only` in every package manifest so that automated scanners read the same answer the repository gives.
+
+The licence grants no rights in the AsoBeast name and logo; [TRADEMARKS.md](TRADEMARKS.md) says how they may be used.
 
 **There is no contributor licence agreement, and there will not be one.** Opening a pull request licenses your contribution under AGPL-3.0-only, and nothing more is asked of you. No copyright is assigned, and no separate signature is collected.
 
@@ -149,17 +151,48 @@ The hosted service is therefore charged for hosting, never for features. Self-ho
 
 ## Roadmap and compatibility
 
-The compatibility promise for the `1.x` line is the thing to check before you start: the HTTP contract, the `@asobeast/shared` contract types and the MCP tool surface stay compatible throughout `1.x`. Adding an endpoint, an optional field or a tool is fine. Removing or renaming anything on those three surfaces, or narrowing what a request accepts or a response guarantees, needs `2.0.0` and will not be merged into `1.x`. Environment variables, the database schema and internal modules sit outside the promise, and schema changes always ship as forward Prisma migrations.
+The compatibility promise of the current major version is the thing to check before you start: the HTTP contract, the `@asobeast/shared` contract types and the MCP tool surface stay compatible throughout a major version. Adding an endpoint, an optional field or a tool is fine. Removing or renaming anything on those three surfaces, or narrowing what a request accepts or a response guarantees, needs the next major version and will not be merged into the current one. Environment variables, the database schema and internal modules sit outside the promise, and schema changes always ship as forward Prisma migrations.
 
-Open a feature request issue before a large `feat` so the design is agreed before you write it.
+Open a feature request issue before a large `feat` so the design is agreed before you write it. An idea that still needs shaping starts in [Ideas](https://github.com/AsoBeast/asobeast/discussions/categories/ideas), and a question about how the code works goes to [Q&A](https://github.com/AsoBeast/asobeast/discussions/categories/q-a).
 
 Use one branch and one pull request per change, with each commit a single logical step. Pull requests are squash merged: the title becomes the commit subject on `main` and the description becomes its body, so keep the description free of paragraphs that begin with a commit type unless they are meant as extra changelog lines.
+
+### Writing the description
+
+The description is read by a person deciding whether the change is right, and it stays in `git log` as the squash commit body. Keep it to one screen, about 250 words outside `<details>` blocks, and follow `.github/PULL_REQUEST_TEMPLATE.md`:
+
+- **What changes** comes first, in one to three sentences about what a person can now do or no longer runs into. How it works belongs in the code, `AGENTS.md` or `/docs`.
+- **Screenshot**: every change a person can see in the web app carries at least one image of the main state, and a fix shows before and after. Reference the file in the body and attach it with `gh` 2.99 or later, which uploads it and rewrites the reference:
+
+  ```bash
+  gh pr create --body-file body.md --attach './after.png#Discovered tab in the light theme'
+  gh pr edit 123 --attach './after.png#Discovered tab in the light theme'
+  ```
+
+  The text after `#` is the alt text. `gh` uploads only for accounts with write access to this repository, so a pull request from a fork uploads the image against the fork instead, through the endpoint `gh` itself calls, and pastes the printed address into `![Discovered tab in the light theme](…)`. The image renders in this repository like any other attachment:
+
+  ```bash
+  FORK=your-name/asobeast
+  FORK_ID=$(gh api "repos/$FORK" --jq .id)
+  gh api --method POST -H 'Content-Type: application/octet-stream' \
+    "https://uploads.github.com/user-attachments/assets?name=after.png&content_type=image/png&repository_id=$FORK_ID" \
+    --input after.png --jq .url
+  ```
+
+  `FORK` is the owner and name of your fork, which an organization or a rename can make differ from your login and `asobeast`. Paste the printed address straight into the description: until a description or comment references it, it answers 404 to everyone but the uploader, so checking the link before that proves nothing. The endpoint is undocumented, so when it refuses, drag the image into the description in the browser instead. Never capture real customer data, a token or a console key.
+
+- **Worth a look** names at most three decisions or risky spots, one line each.
+- **How it was checked** says in two or three sentences what was tested by hand, where, what failed and was fixed, and what was not run. CI reports the suites, so pass counts do not belong here. A long QA table goes in a `<details>` block.
+
+Delete the template's comments before opening the pull request.
 
 ## Versions and changelog
 
 Release Please owns package versions and `CHANGELOG.md`. Never bump a version or edit the changelog by hand. If the release pipeline ever wedges, `docs/operations/release-recovery.mdx` records how to recover it.
 
 A release ships when the generated release pull request is merged. Mark a breaking change with `feat!` in the pull request title or a `BREAKING CHANGE:` footer at the end of the description so Release Please includes it in the generated changelog and computes the correct version; reserve it for the three surfaces the compatibility promise covers. Only the pull request title and that footer reach the changelog, so anything an operator must read before upgrading belongs in one of those. A pull request that ships more than one notable change lists each extra `feat:` or `fix:` line as its own paragraph at the end of the description, and Release Please records each of them. Refactors, documentation, build, test and chore changes stay out of the changelog. To correct a line after the merge, add a `BEGIN_COMMIT_OVERRIDE` block to the merged pull request description as the Release Please README describes.
+
+The app's **What's New** page reads its own notes, written for the people who use AsoBeast, from [`apps/web/src/lib/whats-new/`](apps/web/src/lib/whats-new). A pull request whose `feat` changes something a person sees adds one line there under the next version: what they can now do, in plain words, with no code, paths, variables or issue numbers. `release-notes.test.ts` refuses an entry that breaks those rules, and an entry for a version newer than the one running stays hidden until the release. To correct a published line, edit its entry in that folder in a new pull request.
 
 ### Before a release
 

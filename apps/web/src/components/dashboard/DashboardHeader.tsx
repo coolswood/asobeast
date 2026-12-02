@@ -1,17 +1,33 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { ImportAppDialog } from "@/components/apps/ImportAppDialog";
+import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { DashboardRange } from "./DashboardRange";
 
-export function DashboardHeader({ children }: { children?: ReactNode }) {
+export function DashboardHeader({
+  lede,
+  children,
+}: {
+  lede?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-display tracking-tight text-balance">Dashboard</h1>
-        <ImportAppDialog>
-          <Button>Import app</Button>
-        </ImportAppDialog>
-      </div>
+    <PageHeader
+      title="Dashboard"
+      controls={
+        <>
+          <Suspense fallback={<Skeleton className="h-9 w-36" />}>
+            <DashboardRange />
+          </Suspense>
+          <ImportAppDialog>
+            <Button>Import app</Button>
+          </ImportAppDialog>
+        </>
+      }
+    >
+      {lede}
       {children}
-    </div>
+    </PageHeader>
   );
 }

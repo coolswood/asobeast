@@ -5,7 +5,7 @@ import type { SortDirection } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-interface SortableColumn {
+export interface SortableColumn {
   getIsSorted: () => SortDirection | false;
   getToggleSortingHandler: () => ((event: unknown) => void) | undefined;
 }
@@ -28,13 +28,17 @@ export function SortableHeader({
       type="button"
       onClick={column.getToggleSortingHandler()}
       className={cn(
-        "inline-flex items-center gap-1 transition-colors",
+        "inline-flex min-h-6 items-center gap-1 transition-colors",
         sorted ? "text-foreground" : "hover:text-foreground",
         className,
       )}
     >
       {label}
-      <Icon className={cn("size-3.5", !sorted && "opacity-40")} aria-hidden />
+      <Icon
+        className={cn("size-3.5", !sorted && "opacity-40")}
+        data-sort-idle={sorted ? undefined : ""}
+        aria-hidden
+      />
     </button>
   );
 }

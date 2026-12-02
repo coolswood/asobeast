@@ -1,4 +1,4 @@
-import { ACTION_RULE_TITLES } from '@asobeast/shared';
+import { ACTION_RULE_TITLES, type DigestWeeklyPayload } from '@asobeast/shared';
 import {
   actionOpened,
   digest,
@@ -8,9 +8,23 @@ import {
   improved,
   metadata,
   negative,
+  newReview,
 } from '../email-fixtures.fixture';
+import {
+  chartEntered,
+  chartLeft,
+  chartMilestone,
+} from '../chart-events.fixture';
 import { firstRanking, milestone, overtake } from '../rank-events.fixture';
+import {
+  appDelisted,
+  appUnlistedMarket,
+  ratingDropped,
+  reviewSpike,
+  rival,
+} from '../listing-events.fixture';
 import { buildAlert } from './build-alert';
+import { factsOf } from './report-facts';
 import type { ReportFact } from './report';
 
 const ORIGIN = 'https://aso.example.com';
@@ -18,6 +32,15 @@ const ICON = 'https://play-lh.googleusercontent.com/icon';
 
 const factMap = (facts: ReportFact[]) =>
   Object.fromEntries(facts.map((fact) => [fact.label, fact.value]));
+
+const digestWithMovers = (
+  movers: Partial<DigestWeeklyPayload['apps'][number]>,
+): DigestWeeklyPayload => ({
+  ...digest,
+  apps: digest.apps.map((app, index) =>
+    index === 1 ? { ...app, ...movers } : app,
+  ),
+});
 
 describe('buildAlert', () => {
   it('heads a rank drop with its sentence, instant and app', () => {
@@ -155,6 +178,46 @@ describe('buildAlert', () => {
     ).toBe('no written review');
   });
 
+  it('lists the facts of a new review with its author', () => {
+    expect(buildAlert(newReview, null).facts).toEqual([
+      { label: 'Rating', value: '★★★★★' },
+      { label: 'Author', value: 'Alex' },
+      { label: 'Version', value: '2.0.0' },
+      { label: 'Title', value: 'Love it' },
+      { label: 'Review', value: 'Best habit tracker I have used' },
+    ]);
+    expect(
+      factMap(
+        buildAlert(
+          { ...newReview, review: { ...newReview.review, author: null } },
+          null,
+        ).facts,
+      ),
+    ).not.toHaveProperty('Author');
+  });
+
+  it('opens the reviews page at the score of a new review', () => {
+    expect(buildAlert(newReview, ORIGIN).link).toEqual({
+      href: `${ORIGIN}/apps/app_1/reviews?score=5`,
+      label: 'Open reviews',
+    });
+    expect(buildAlert(newReview, null).link).toBeNull();
+    expect(buildAlert(negative, ORIGIN).link).toEqual({
+      href: `${ORIGIN}/apps/app_1`,
+      label: 'Open app',
+    });
+  });
+
+  it('tones a new review by its score', () => {
+    const scored = (score: number) =>
+      buildAlert({ ...newReview, review: { ...newReview.review, score } }, null)
+        .tone;
+
+    expect(scored(5)).toBe('up');
+    expect(scored(1)).toBe('down');
+    expect(scored(3)).toBe('neutral');
+  });
+
   it('dates the entrants of a top 10 and opens the home page', () => {
     const report = buildAlert(
       {
@@ -216,6 +279,46 @@ describe('buildAlert', () => {
     });
   });
 
+  it('says No apps on a digest mover side whose search listed no apps', () => {
+    const withMovers = digestWithMovers({
+      moversDown: [
+        {
+          keywordId: 'kw_1',
+          text: 'falling kw',
+          from: 4,
+          to: null,
+          fromDepth: 100,
+          toDepth: 200,
+          fromResultCount: 120,
+          toResultCount: 0,
+        },
+      ],
+    });
+
+    expect(factMap(buildAlert(withMovers, null).facts)['App 1']).toBe(
+      'vis 41 (—) · ↓ falling kw #4 → No apps · 1 change',
+    );
+  });
+
+  it('keeps the depth bound on a digest mover side without a result count', () => {
+    const withMovers = digestWithMovers({
+      moversUp: [
+        {
+          keywordId: 'kw_2',
+          text: 'climbing kw',
+          from: null,
+          to: 30,
+          fromDepth: 200,
+          toDepth: 200,
+        },
+      ],
+    });
+
+    expect(factMap(buildAlert(withMovers, null).facts)['App 1']).toBe(
+      'vis 41 (—) · ↑ climbing kw >200 → #30 · 1 change',
+    );
+  });
+
   it('dates the digest window, lists linked apps and caps the apps at ten', () => {
     const report = buildAlert(digestWithGroups, ORIGIN);
 
@@ -243,5 +346,109 @@ describe('buildAlert', () => {
     expect(buildAlert(overtake(), null).tone).toBe('down');
     expect(buildAlert(negative, null).tone).toBe('down');
     expect(buildAlert(metadata, null).tone).toBe('neutral');
+  });
+
+  it('lists the facts of a chart move', () => {
+    expect(factMap(buildAlert(chartEntered(), null).facts)).toEqual({
+      Chart: 'Top free · Productivity (US)',
+      From: '>100',
+      To: '#7',
+      Date: '22 Jul 2026',
+    });
+    expect(buildAlert(chartMilestone(), null).facts).toEqual([
+      { label: 'Chart', value: 'Top free · Productivity (US)' },
+      { label: 'Milestone', value: 'entered the top 10' },
+      { label: 'From', value: '#14' },
+      { label: 'To', value: '#8' },
+      { label: 'Date', value: '22 Jul 2026' },
+    ]);
+  });
+
+  it('tones a chart move by its direction', () => {
+    expect(buildAlert(chartEntered(), null).tone).toBe('up');
+    expect(buildAlert(chartMilestone(), null).tone).toBe('up');
+    expect(buildAlert(chartLeft(), null).tone).toBe('down');
+    expect(
+      buildAlert(chartMilestone({ direction: 'left', from: 8, to: 12 }), null)
+        .tone,
+    ).toBe('down');
+  });
+
+  it('reports a chart move on its app and opens the chart of that day', () => {
+    const report = buildAlert(chartEntered(), ORIGIN);
+
+    expect(report.kind).toBe('single');
+    expect(report.apps).toHaveLength(1);
+    expect(report.apps[0].groups).toEqual([]);
+    expect(report.link).toEqual({
+      href: `${ORIGIN}/charts?store=APP_STORE&country=us&genre=6007&device=iphone&view=table&collection=free&date=2026-07-22`,
+      label: 'Open the chart',
+    });
+    expect(buildAlert(chartEntered(), null).link).toBeNull();
+  });
+});
+
+describe('buildAlert for the rating and review events', () => {
+  it('tones a rating drop down and links its action when it has one', () => {
+    const withAction = buildAlert(ratingDropped({ actionId: 'act_1' }), ORIGIN);
+
+    expect(withAction).toMatchObject({
+      tone: 'down',
+      emoji: '📉',
+      link: {
+        href: `${ORIGIN}/actions?action=act_1`,
+        label: 'Open the action',
+      },
+    });
+    expect(withAction.apps[0].identity.role).toBe('primary');
+    expect(buildAlert(ratingDropped(), ORIGIN).link).toEqual({
+      href: `${ORIGIN}/apps/a/reviews`,
+      label: 'Open reviews',
+    });
+    expect(buildAlert(ratingDropped(), null).link).toBeNull();
+  });
+
+  it('links a review spike to the reviews page', () => {
+    expect(buildAlert(reviewSpike(), ORIGIN).link).toEqual({
+      href: `${ORIGIN}/apps/a/reviews`,
+      label: 'Open reviews',
+    });
+    expect(buildAlert(reviewSpike({ lowShare: 0.2 }), null).tone).toBe(
+      'neutral',
+    );
+  });
+
+  it('lists the facts its wording gives, with the flag only for chat', () => {
+    expect(buildAlert(ratingDropped(), null).facts).toEqual(
+      factsOf(ratingDropped()),
+    );
+    expect(factMap(buildAlert(ratingDropped(), null, false).facts).Market).toBe(
+      'US',
+    );
+    expect(buildAlert(reviewSpike(), null).facts).toEqual(
+      factsOf(reviewSpike()),
+    );
+  });
+});
+
+describe('buildAlert for the availability events', () => {
+  it('names the role, tone and link of an own delisting', () => {
+    const report = buildAlert(appDelisted(), ORIGIN);
+
+    expect(report.apps[0].identity.role).toBe('primary');
+    expect(report.tone).toBe('down');
+    expect(report.link).toEqual({
+      href: `${ORIGIN}/apps/a`,
+      label: 'Open app',
+    });
+    expect(report.facts).toEqual(factsOf(appDelisted()));
+    expect(buildAlert(appDelisted(), null).link).toBeNull();
+  });
+
+  it('gives a competitor the competitor role and a neutral tone', () => {
+    const report = buildAlert(appUnlistedMarket({ app: rival }), ORIGIN);
+
+    expect(report.apps[0].identity.role).toBe('competitor');
+    expect(report.tone).toBe('neutral');
   });
 });

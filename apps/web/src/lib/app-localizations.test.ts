@@ -13,17 +13,23 @@ import {
   type MarketSuggestion,
   type MarketSuggestionsResult,
   type LocalizedKeywordFieldResult,
+  type StoreImportState,
 } from "@asobeast/shared";
 import {
   addableGroups,
   addedSentence,
   droppedSentence,
   editLocalizationHref,
+  LOCALIZATIONS_POLL_LIMIT,
+  LOCALIZATIONS_POLL_MS,
+  PENDING_READ_SLOW_POLL_MS,
+  localizationsPollInterval,
   hasMarketReads,
   keywordFieldDraft,
   localizationMatrix,
   localizationsSectionHref,
   ownsKeywordFields,
+  unlistedHome,
   suggestedHint,
   openLocalization,
   readingStorefrontNames,
@@ -99,6 +105,9 @@ const MX = market("mx", "default", []);
 const RESULT: AppLocalizationsResult = {
   home: "us",
   markets: ["us", "mx"],
+  storeManaged: false,
+  storeSync: null,
+  storeImport: "unavailable",
   localizations: [
     item("en-US", "home", [reader("us", "default", true)]),
     item("es-MX", "manual", [
@@ -124,6 +133,9 @@ describe("localizationMatrix", () => {
       localizationMatrix({
         home: "us",
         markets: ["us"],
+        storeManaged: false,
+        storeSync: null,
+        storeImport: "unavailable",
         localizations: [RESULT.localizations[0]],
       }),
     ).toBeNull();
@@ -238,6 +250,9 @@ describe("localizationMatrix", () => {
           {
             home: "us",
             markets: ["us"],
+            storeManaged: false,
+            storeSync: null,
+            storeImport: "unavailable",
             localizations: [RESULT.localizations[0]],
           },
           suggestions(suggestion("gb", "en-GB")),
@@ -375,6 +390,9 @@ describe("unlistedReads", () => {
   ): AppLocalizationsResult => ({
     home: "us",
     markets,
+    storeManaged: false,
+    storeSync: null,
+    storeImport: "unavailable",
     localizations: shipped.map((localization) =>
       item(localization, "manual", []),
     ),
@@ -746,5 +764,113 @@ describe("what a market reads", () => {
     expect(localizationsSectionHref("app-1")).toBe(
       "/apps/app-1/metadata#app-localizations",
     );
+  });
+});
+
+describe("localizationsPollInterval", () => {
+  const result = (
+    storeImport: StoreImportState,
+    at: string | null,
+    error: string | null = null,
+  ): Pick<AppLocalizationsResult, "storeImport" | "storeSync"> => ({
+    storeImport,
+    storeSync: { at, version: null, error },
+  });
+
+  it("W-IMP-01 polls a following app until its first read lands, within the budget", () => {
+    expect(localizationsPollInterval(result("following", null), 0)).toBe(
+      LOCALIZATIONS_POLL_MS,
+    );
+    expect(
+      localizationsPollInterval(
+        result("following", null),
+        LOCALIZATIONS_POLL_LIMIT - 1,
+      ),
+    ).toBe(LOCALIZATIONS_POLL_MS);
+    expect(
+      localizationsPollInterval(
+        result("following", null),
+        LOCALIZATIONS_POLL_LIMIT,
+      ),
+    ).toBe(false);
+  });
+
+  it("W-IMP-02 stops once the first read is stored or an error explains its absence", () => {
+    expect(
+      localizationsPollInterval(result("following", "2026-10-31T12:00:00Z"), 0),
+    ).toBe(false);
+    expect(
+      localizationsPollInterval(
+        result(
+          "following",
+          null,
+          "App Store Connect has no released iOS version for this app yet",
+        ),
+        0,
+      ),
+    ).toBe(false);
+    expect(localizationsPollInterval(result("available", null), 0)).toBe(false);
+    expect(localizationsPollInterval(result("paused", null), 0)).toBe(false);
+    expect(localizationsPollInterval(undefined, 0)).toBe(false);
+  });
+
+  it("polls while the native localizations are still being read, within the budget", () => {
+    const reading = { ...result("unavailable", null), pending: true };
+
+    expect(localizationsPollInterval(reading, 0)).toBe(LOCALIZATIONS_POLL_MS);
+    expect(
+      localizationsPollInterval(reading, LOCALIZATIONS_POLL_LIMIT - 1),
+    ).toBe(LOCALIZATIONS_POLL_MS);
+    expect(localizationsPollInterval(reading, LOCALIZATIONS_POLL_LIMIT)).toBe(
+      PENDING_READ_SLOW_POLL_MS,
+    );
+  });
+
+  it("keeps polling slowly while a read starts after the fast budget is spent", () => {
+    const reading = { ...result("unavailable", null), pending: true };
+    const settled = { ...result("unavailable", null), pending: false };
+
+    expect(
+      localizationsPollInterval(reading, LOCALIZATIONS_POLL_LIMIT * 3),
+    ).toBe(PENDING_READ_SLOW_POLL_MS);
+    expect(
+      localizationsPollInterval(settled, LOCALIZATIONS_POLL_LIMIT * 3),
+    ).toBe(false);
+  });
+
+  it("stops once the native localizations are read or the flag is absent", () => {
+    expect(
+      localizationsPollInterval(
+        { ...result("unavailable", null), pending: false },
+        0,
+      ),
+    ).toBe(false);
+    expect(localizationsPollInterval(result("unavailable", null), 0)).toBe(
+      false,
+    );
+  });
+});
+
+describe("unlistedHome", () => {
+  const homeIn = (home: string, localization: AppStoreLocalization) => ({
+    home,
+    localizations: [item(localization, "home", [])],
+  });
+
+  it.each([
+    ["de", "en-US", "en-US"],
+    ["de", "pl", "pl"],
+    ["de", "en-GB", null],
+    ["pl", "pl", null],
+    ["zz", "en-GB", null],
+  ] as const)(
+    "names a %s home localization %s the storefront does not list: %s",
+    (home, localization, expected) => {
+      expect(unlistedHome(homeIn(home, localization))).toBe(expected);
+    },
+  );
+
+  it("names nothing without a home item", () => {
+    expect(unlistedHome({ home: "de", localizations: [] })).toBeNull();
   });
 });

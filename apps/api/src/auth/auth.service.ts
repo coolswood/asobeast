@@ -28,6 +28,8 @@ import { CrossTenantAccess } from '../common/tenancy/cross-tenant-access';
 import { EmailVerificationService } from './email-verification.service';
 import { sha256 } from './password-hash';
 import { canStartTrial } from './trial-grant';
+import { TrialOffers } from './trial-offers';
+import { EntrySteps } from './entry-steps';
 import { sessionClaimsOf } from './session-claims';
 import { endSessions, SessionStore } from './session-store';
 import { DEFAULT_WORKSPACE_ID } from '../common/tenancy/default-workspace';
@@ -38,6 +40,7 @@ import { isEntitled } from './entitlement';
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { RegisterDto } from './dto/register.dto';
 import { SignupCapacityGate } from './signup-capacity.gate';
+import { termsAcceptance } from './terms-acceptance';
 import { lockRegistration } from './registration-lock';
 import type { LoginDto } from './dto/login.dto';
 
@@ -55,6 +58,8 @@ export class AuthService {
     private readonly signupCapacity: SignupCapacityGate,
     private readonly verification: EmailVerificationService,
     private readonly sessions: SessionStore,
+    private readonly trialOffers: TrialOffers,
+    private readonly entrySteps: EntrySteps,
   ) {}
 
   private beforeSignIn<T>(work: () => Promise<T>): Promise<T> {
@@ -108,6 +113,7 @@ export class AuthService {
           passwordHash,
           name: dto.name ?? null,
           role: bootstrap || ownWorkspace ? 'owner' : 'member',
+          ...termsAcceptance(this.billing),
         },
         include: { workspace: true },
       });
@@ -150,7 +156,7 @@ export class AuthService {
     if (!canStartTrial(existing, new Date())) return DEFAULT_WORKSPACE_ID;
     const opening = await this.verification.openingTerms(tx, email);
     if (opening) {
-      await this.verification.writeTerms(tx, existing, email, opening);
+      await this.verification.writeTerms(tx, existing, opening);
     }
     return DEFAULT_WORKSPACE_ID;
   }
@@ -290,6 +296,7 @@ export class AuthService {
     const users = await this.beforeSignIn(() => this.prisma.user.count());
     return {
       billing: this.billing,
+      confirmsEmail: this.verification.required,
       registrationOpen: this.registrationAllowed() || users === 0,
       setupRequired: users === 0,
       authenticated: (await this.resolveSessionUser(token)) !== null,
@@ -324,7 +331,11 @@ export class AuthService {
     return this.config.get('AUTH_SESSION_DAYS', { infer: true }) * DAY_MS;
   }
 
-  toAuthUser(user: AccountUser, tokenScope?: ApiTokenScope): AuthUser {
+  async toAuthUser(
+    user: AccountUser,
+    tokenScope?: ApiTokenScope,
+  ): Promise<AuthUser> {
+    const entryStep = this.entrySteps.stepFor(user);
     return {
       id: user.id,
       email: user.email,
@@ -336,10 +347,13 @@ export class AuthService {
       planExpiresAt: user.workspace.planExpiresAt?.toISOString() ?? null,
       entitled: this.entitled(user),
       trialAwaitsConfirmation: this.verification.awaitsConfirmation(user),
+      trialAwaitsCheckout: (await this.trialOffers.offerFor(user)) !== null,
+      trialing: user.workspace.subscriptionStatus === 'trialing',
       platformOperator: isPlatformOperator(user),
       suspendedAt: user.workspace.suspendedAt?.toISOString() ?? null,
       suspendedReason: user.workspace.suspendedReason,
       ...(tokenScope === undefined ? {} : { tokenScope }),
+      ...(entryStep === undefined ? {} : { entryStep }),
     };
   }
 

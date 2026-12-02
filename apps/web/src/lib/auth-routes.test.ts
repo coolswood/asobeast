@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { loginUrl, signInTarget, signedInDestination } from "./auth-routes";
+import type { AuthUser } from "@asobeast/shared";
+import {
+  REGISTRATION_CLOSED_LOGIN,
+  saysRegistrationClosed,
+  entryDestination,
+  loginUrl,
+  signInTarget,
+  signedInDestination,
+} from "./auth-routes";
 
 describe("signedInDestination", () => {
   it.each([null, undefined, ""])("sends %p to the dashboard", (next) => {
@@ -72,5 +80,49 @@ describe("loginUrl", () => {
     expect(loginUrl("/apps/app-1/keywords", "?sort=position")).toBe(
       "/login?next=%2Fapps%2Fapp-1%2Fkeywords%3Fsort%3Dposition",
     );
+  });
+});
+
+describe("entryDestination", () => {
+  const user = (over: Partial<AuthUser>) =>
+    ({ entitled: false, ...over }) as AuthUser;
+
+  it("sends an unconfirmed owner to confirm the address and drops the plan", () => {
+    expect(
+      entryDestination(user({ entryStep: "confirm-email" }), "ultimate"),
+    ).toBe("/confirm-email");
+  });
+
+  it("lands an owner who owes a plan on the wall with the plan it chose", () => {
+    expect(
+      entryDestination(user({ entryStep: "choose-plan" }), "ultimate"),
+    ).toBe("/upgrade?plan=ultimate");
+    expect(entryDestination(user({ entryStep: "choose-plan" }), null)).toBe(
+      "/upgrade",
+    );
+  });
+
+  it("lands an entitled account in the application", () => {
+    expect(entryDestination(user({ entitled: true }), "ultimate")).toBe("/");
+  });
+
+  it("lets an account that owes no step in, entitled or not", () => {
+    expect(entryDestination(user({}), "indie")).toBe("/");
+  });
+});
+
+describe("saysRegistrationClosed", () => {
+  it("reads the notice the closed registration redirect carries", () => {
+    const { pathname, searchParams } = new URL(
+      REGISTRATION_CLOSED_LOGIN,
+      "http://placeholder",
+    );
+
+    expect(pathname).toBe("/login");
+    expect(saysRegistrationClosed(searchParams)).toBe(true);
+  });
+
+  it("stays quiet on a plain sign in address", () => {
+    expect(saysRegistrationClosed(new URLSearchParams())).toBe(false);
   });
 });

@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { UnrecoverableError } from 'bullmq';
 import { toDateKey } from '../../analytics/analytics.support';
 import { WorkspaceContext } from '../../common/tenancy/workspace-context';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -7,7 +6,12 @@ import type { FunnelRow } from '../discovery-report';
 import { StoreConnectionService } from '../store-connection.service';
 import { PLAY_ALL_MARKETS } from '../store-funnel';
 import { funnelUpserts, reportTransaction } from '../store-funnel-rows';
-import { emptySummary, type SyncSummary } from '../store-sync-summary';
+import {
+  StoreConnectionRejectedError,
+  emptySummary,
+  retriesFailures,
+  type SyncSummary,
+} from '../store-sync-summary';
 import {
   GcsBucketError,
   GcsError,
@@ -25,6 +29,7 @@ import {
   pivotCountryFile,
   pivotTrafficFile,
   PlayHeaderError,
+  PLAY_REPORT_PARSER_VERSION,
   searchTermsOf,
   type SearchTermRow,
 } from './play-store-performance';
@@ -56,6 +61,9 @@ interface Imported {
   rows: FunnelRow[];
   terms: SearchTermRow[];
 }
+
+const lastErrorOf = ({ failed, skipped }: SyncSummary): string | null =>
+  failed + skipped > 0 ? PLAY_PARTIAL_SYNC : null;
 
 const dateValue = (key: string): Date => new Date(`${key}T00:00:00.000Z`);
 
@@ -151,7 +159,7 @@ function monthRange(month: string): { gte: Date; lt: Date } {
 }
 
 const remoteIdOf = (object: GcsObject): string =>
-  `${object.name}#${object.generation}`;
+  `${object.name}#${object.generation}#parser-${PLAY_REPORT_PARSER_VERSION}`;
 
 const processedOn = (object: GcsObject): string => {
   const updated = new Date(object.updated);
@@ -168,7 +176,10 @@ export class PlayReportSync {
     private readonly connections: StoreConnectionService,
   ) {}
 
-  async run(now = new Date()): Promise<SyncSummary | null> {
+  async run(
+    now = new Date(),
+    finalAttempt = true,
+  ): Promise<SyncSummary | null> {
     const connection = await this.connections.openPlay();
     if (!connection || connection.status === 'rejected') return null;
     const summary = emptySummary();
@@ -201,7 +212,9 @@ export class PlayReportSync {
       await this.connections.markSynced(
         STORE,
         'admin',
-        summary.failed > 0 ? PLAY_PARTIAL_SYNC : null,
+        retriesFailures(summary, finalAttempt) && summary.skipped === 0
+          ? connection.lastError
+          : lastErrorOf(summary),
       );
     } catch (error) {
       await this.failed(error, connection.api, summary, connection.lastError);
@@ -216,7 +229,7 @@ export class PlayReportSync {
   ): Promise<void> {
     for (const file of files) {
       if (file.object.size > PLAY_REPORT_MAX_BYTES) {
-        summary.failed += 1;
+        summary.skipped += 1;
         this.logger.warn(
           `${file.object.name} is ${file.object.size} bytes, above the ${PLAY_REPORT_MAX_BYTES} byte ceiling, and is skipped`,
         );
@@ -228,7 +241,7 @@ export class PlayReportSync {
         const outcome = fileOutcome(error);
         if (!outcome) throw error;
         this.logger.warn(
-          `${file.object.name} waits for the next sync: ${error instanceof Error ? error.message : String(error)}`,
+          `${file.object.name} waits for the next try: ${error instanceof Error ? error.message : String(error)}`,
         );
         if (outcome === 'forbidden') {
           await this.prisma.storeReportRequest.update({
@@ -251,7 +264,7 @@ export class PlayReportSync {
     const refusal = playRefusal(error, api);
     if (refusal) {
       await this.connections.markRejected(STORE, refusal);
-      throw new UnrecoverableError(refusal);
+      throw new StoreConnectionRejectedError(refusal);
     }
     if (!(error instanceof GcsRateLimitedError)) throw error;
     summary.rateLimited = true;

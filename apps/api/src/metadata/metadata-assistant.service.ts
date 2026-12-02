@@ -7,22 +7,22 @@ import {
 import { Store } from '@prisma/client';
 import {
   AppStoreLocalization,
+  DefaultingListing,
   LintContext,
   MetadataAssistantResult,
   MetadataAssistantStatus,
   MetadataField,
-  storefrontsReading,
   tokenize,
 } from '@asobeast/shared';
 import { AiGateway } from '../ai/ai-gateway.service';
 import { storedKeywordFields } from '../keywords/keyword-field-index';
+import { readersOf } from '../keywords/localization-markets';
 import { KeywordsService } from '../keywords/keywords.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MetadataAssistantDto } from './dto/metadata-assistant.dto';
 import {
   buildAssistantContext,
   currentValue,
-  DRAFT_MAX_OUTPUT_TOKENS,
   draftSchema,
   LocalizationTarget,
   SYSTEM_PROMPT,
@@ -31,6 +31,7 @@ import {
 import { fieldPhrases, keywordFieldOf } from './listing-surfaces';
 import { MetadataService } from './metadata.service';
 import { LATEST_HOME_LISTING } from '../apps/listing';
+import { fitsOwnListing } from '../keywords/keyword-class';
 
 const DEFAULT_FIELDS: Record<Store, MetadataField[]> = {
   APP_STORE: ['title', 'subtitle', 'keywordField'],
@@ -61,7 +62,9 @@ export class MetadataAssistantService {
     const fields = this.resolveFields(app.store, dto.fields);
     const [audit, tracked, competitors] = await Promise.all([
       this.metadata.audit(appId, app.country),
-      this.keywords.listTracked(appId, undefined, app.country),
+      this.keywords.listTracked(appId, undefined, app.country, {
+        brandFacts: true,
+      }),
       this.prisma.app.findMany({
         where: { primaryAppId: appId },
         select: {
@@ -74,7 +77,9 @@ export class MetadataAssistantService {
       }),
     ]);
 
-    const active = tracked.filter((item) => item.active);
+    const targets = tracked.filter(
+      (item) => item.active && fitsOwnListing(item.keywordClass),
+    );
     const competitorTitles = competitors
       .map((competitor) => competitor.snapshots[0]?.title)
       .filter((title): title is string => Boolean(title));
@@ -93,7 +98,7 @@ export class MetadataAssistantService {
               app.store,
               fields,
               audit,
-              active,
+              targets,
               competitorTitles,
               dto.instructions,
               target,
@@ -101,7 +106,6 @@ export class MetadataAssistantService {
           },
         ],
         schema: draftSchema(fields),
-        maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS,
       },
     );
 
@@ -110,7 +114,7 @@ export class MetadataAssistantService {
       subtitleWords: tokenize(currentValue(audit, 'subtitle')),
       brandTokens: tokenize(app.name ?? ''),
       competitorNames,
-      trackedKeywords: active.map((item) => item.text),
+      trackedKeywords: targets.map((item) => item.text),
     };
 
     const drafts = validateDrafts(output, app.store, fields, base);
@@ -148,7 +152,7 @@ export class MetadataAssistantService {
   }
 
   private async localizationTarget(
-    app: { id: string; store: Store },
+    app: { id: string; store: Store } & DefaultingListing,
     localization?: AppStoreLocalization,
   ): Promise<LocalizationTarget | undefined> {
     if (!localization) {
@@ -165,10 +169,11 @@ export class MetadataAssistantService {
     ]);
     return {
       localization,
-      storefronts: storefrontsReading(
+      storefronts: readersOf(
+        app,
         localization,
         markets.map((market) => market.country),
-      ),
+      ).map(({ country }) => country),
       keywordField: keywordFieldOf(fieldPhrases(stored), localization),
     };
   }
@@ -177,11 +182,18 @@ export class MetadataAssistantService {
     id: string;
     store: Store;
     country: string;
+    defaultLocalization: string | null;
     name: string | null;
   }> {
     const app = await this.prisma.app.findFirst({
       where: { id: appId },
-      select: { id: true, store: true, country: true, name: true },
+      select: {
+        id: true,
+        store: true,
+        country: true,
+        defaultLocalization: true,
+        name: true,
+      },
     });
     if (!app) {
       throw new NotFoundException(`App ${appId} not found`);

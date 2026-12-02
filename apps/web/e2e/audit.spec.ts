@@ -2,6 +2,7 @@ import type { AppAuditResult, AuditAiRunResult } from "@asobeast/shared";
 import type { Response } from "@playwright/test";
 import { expect, test } from "./session.mts";
 import { seedCookies } from "./routes.mts";
+import { layoutBox } from "./layout-box.mts";
 
 test("shows one score with its grade, measured share and potential", async ({
   page,
@@ -11,11 +12,102 @@ test("shows one score with its grade, measured share and potential", async ({
   const hero = page.getByRole("region", { name: "ASO score" });
   await expect(
     hero.getByRole("img", {
-      name: "ASO score 72 out of 100, grade B, Good, 82% measured",
+      name: "ASO score 74 out of 100, grade B, Good, 82% measured",
     }),
   ).toBeVisible();
   await expect(hero.getByText("Reach 86 by finishing the plan")).toBeVisible();
   await expect(hero.getByText("82% of the rubric measured")).toBeVisible();
+});
+
+test("opens with the score, its move over the week and what the top fixes are worth", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-1/audit");
+
+  await expect(
+    page
+      .getByRole("main")
+      .getByText(
+        "Score 74, up 9 since last week. The top 3 fixes are worth +9.7 points.",
+      ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "ASO score" }).getByText("+9 7d"),
+  ).toBeVisible();
+});
+
+test("says a falling score fell", async ({ page, context }) => {
+  await seedCookies(context, { e2e_audit: "provisional" });
+  await page.goto("/apps/app-1/audit");
+
+  await expect(
+    page.getByRole("main").getByText(/^Score 58, down 3 since last week\./),
+  ).toBeVisible();
+});
+
+test("leaves the week out when no score is a week old", async ({ page }) => {
+  await page.goto("/apps/app-gp/audit");
+
+  await expect(
+    page
+      .getByRole("main")
+      .getByText("Score 74. The top 2 fixes are worth +5.8 points."),
+  ).toBeVisible();
+  await expect(page.getByText("since last week")).toHaveCount(0);
+});
+
+test("counts the checks by result", async ({ page }) => {
+  await page.goto("/apps/app-1/audit");
+
+  await expect(page.getByText("7 of 12 pass")).toBeVisible();
+  await expect(
+    page.getByRole("img", {
+      name: "Checks by result: 7 pass, 3 need work, 1 fail, 1 not scored",
+    }),
+  ).toBeVisible();
+  await expect(page.getByText("12 checks across 10 factors")).toBeVisible();
+});
+
+test("opens the checks of a factor in its row and names the control with it", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-1/audit");
+  const title = page.getByRole("article", { name: "Title" });
+
+  await title.getByRole("button", { name: "Show checks for Title" }).click();
+
+  await expect(title.getByText(/^Worth 20 points of 110/)).toBeVisible();
+  await expect(title.getByText("Primary keyword in title")).toBeVisible();
+  await expect(
+    title.getByRole("button", { name: "Hide checks for Title" }),
+  ).toBeFocused();
+});
+
+test("keeps the range in the address and focus on its control", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-1/audit");
+  const range = page.getByRole("tablist", { name: "Date range" });
+
+  await range.getByRole("tab", { name: "90d" }).click();
+
+  await expect(page).toHaveURL(/[?&]range=90d/);
+  await expect(range.getByRole("tab", { name: "90d" })).toBeFocused();
+  await expect(
+    page.getByRole("region", { name: "Score history" }),
+  ).toBeVisible();
+});
+
+test("draws the score the plan leads to beside the history", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-1/audit");
+
+  await expect(
+    page
+      .getByRole("list", { name: "Score history key" })
+      .getByText("Reachable 86"),
+  ).toBeVisible();
 });
 
 test("never labels the history snapshot as the latest score", async ({
@@ -29,12 +121,28 @@ test("never labels the history snapshot as the latest score", async ({
   ).toBeVisible();
 });
 
+test("marks every rubric version change and keeps the labels inside the chart", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-gp/audit");
+
+  const chart = page.getByRole("region", { name: "Score history" });
+  await expect(chart.getByText("Rubric v2")).toBeVisible();
+  const newest = chart.getByText("Rubric v3");
+  await expect(newest).toBeVisible();
+
+  const label = await layoutBox(newest);
+  const bounds = await layoutBox(chart);
+  expect(label.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(label.x + label.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+});
+
 test("shows the score without scrolling on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/apps/app-1/audit");
 
   await expect(
-    page.getByRole("img", { name: /^ASO score 72/ }),
+    page.getByRole("img", { name: /^ASO score 74/ }),
   ).toBeInViewport();
 });
 
@@ -46,7 +154,7 @@ test("labels a low confidence grade provisional", async ({ page, context }) => {
 });
 
 test("names the date of the history snapshot it shows", async ({ page }) => {
-  await page.goto("/apps/app-gp/audit");
+  await page.goto("/apps/app-long/audit");
 
   await expect(page.getByText(/Last daily snapshot · /)).toBeVisible();
 });
@@ -159,7 +267,7 @@ test("says what the audit cannot see", async ({ page }) => {
   await page.goto("/apps/app-1/audit");
 
   await page.getByText("What this audit cannot see").click();
-  await expect(page.getByText("App previews")).toBeVisible();
+  await expect(page.getByText("Replies to reviews")).toBeVisible();
 });
 
 test("reports an audit that failed to load instead of hiding it", async ({
@@ -188,6 +296,35 @@ test("explains how to enable the analysis when no key is configured", async ({
     panel.getByRole("link", { name: /AI features guide/ }),
   ).toHaveAttribute("href", "https://docs.asobeast.com/guides/ai-features");
   await expect(panel.getByRole("button")).toHaveCount(0);
+});
+
+test("says the icon and screenshots go to OpenAI before an analysis", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-gp/audit");
+  const panel = page.getByRole("region", { name: "AI creative analysis" });
+
+  await expect(
+    panel.getByText(
+      "Sends the icon and screenshots to OpenAI with gpt-5.6-luna.",
+    ),
+  ).toBeVisible();
+});
+
+test("never names OpenAI when another provider is configured", async ({
+  page,
+  context,
+}) => {
+  await seedCookies(context, { e2e_ai_provider: "compatible" });
+  await page.goto("/apps/app-gp/audit");
+  const panel = page.getByRole("region", { name: "AI creative analysis" });
+
+  await expect(
+    panel.getByText(
+      "Sends the icon and screenshots to gpt-5.6-luna on the AI provider this instance is configured with.",
+    ),
+  ).toBeVisible();
+  await expect(panel.getByText(/OpenAI/)).toHaveCount(0);
 });
 
 test("queues an analysis, shows progress, then the new score", async ({
@@ -294,6 +431,39 @@ test("offers to analyze again when the creative changed", async ({
   await expect(
     panel.getByRole("button", { name: "Analyze again" }),
   ).toBeEnabled();
+});
+
+test("says where the icon and screenshots go before analyzing again", async ({
+  page,
+  context,
+}) => {
+  await seedCookies(context, {
+    e2e_ai_stale: "1",
+    e2e_ai_provider: "compatible",
+  });
+  await page.goto("/apps/app-1/audit");
+  const panel = page.getByRole("region", { name: "AI creative analysis" });
+
+  await expect(
+    panel.getByText(
+      "Sends the icon and screenshots to the AI provider this instance is configured with.",
+    ),
+  ).toBeVisible();
+  await expect(panel.getByText(/OpenAI/)).toHaveCount(0);
+});
+
+test("says where the icon and screenshots go before trying again", async ({
+  page,
+  context,
+}) => {
+  await seedCookies(context, { e2e_ai_failed: "1" });
+  await page.goto("/apps/app-gp/audit");
+  const panel = page.getByRole("region", { name: "AI creative analysis" });
+
+  await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(
+    panel.getByText("Sends the icon and screenshots to OpenAI."),
+  ).toBeVisible();
 });
 
 test("says an unchanged listing is already analyzed", async ({
@@ -464,13 +634,62 @@ test("keeps the skeleton and the loaded hero the same height", async ({
 
   const skeleton = page.locator('[data-slot="score-ring-skeleton"]');
   await expect(skeleton).toBeVisible();
-  const before = await skeleton.boundingBox();
+  const before = await layoutBox(skeleton);
 
   const ring = page.locator('[data-slot="score-ring"]').first();
   await expect(ring).toBeVisible();
-  const after = await ring.boundingBox();
+  const after = await layoutBox(ring);
 
-  expect(before).not.toBeNull();
-  expect(after).not.toBeNull();
-  expect(Math.abs(before!.height - after!.height)).toBeLessThanOrEqual(8);
+  expect(Math.abs(before.height - after.height)).toBeLessThanOrEqual(8);
+});
+
+test("answers featuring readiness beside the score", async ({ page }) => {
+  await page.goto("/apps/app-1/audit");
+
+  const readiness = page.getByRole("region", { name: "Featuring readiness" });
+  await expect(readiness.getByText("6 of 8 pass")).toBeVisible();
+  await expect(
+    readiness.getByText("The store page shows 2 preview videos."),
+  ).toBeVisible();
+  await expect(
+    readiness.getByText("The store page lists 1 in-app event."),
+  ).toBeVisible();
+  await expect(
+    readiness.getByText("Submitted 45 days before the publish window."),
+  ).toBeVisible();
+  await expect(
+    readiness.getByText("Promotional text is set for 19 of 21 localizations."),
+  ).toBeVisible();
+  await expect(readiness.getByText("Not measured")).toHaveCount(1);
+  await expect(
+    readiness.getByRole("link", { name: "About in-app events" }),
+  ).toBeVisible();
+  await expect(
+    readiness.getByText("In 1 featured story · Editors' Choice badge"),
+  ).toBeVisible();
+  await expect(readiness.getByText("Page read Nov 14")).toBeVisible();
+});
+
+test("sends the readiness rows to where the audit scores them", async ({
+  page,
+}) => {
+  await page.goto("/apps/app-1/audit");
+
+  await page
+    .getByRole("region", { name: "Featuring readiness" })
+    .getByRole("link", {
+      name: /Where the audit scores it\s*,\s*Average rating/,
+    })
+    .click();
+
+  await expect(page).toHaveURL(/#factors-conversion$/);
+  await expect(page.locator("#factors-conversion")).toBeInViewport();
+});
+
+test("hides featuring readiness on a Google Play app", async ({ page }) => {
+  await page.goto("/apps/app-gp/audit");
+
+  await expect(
+    page.getByRole("region", { name: "Featuring readiness" }),
+  ).toHaveCount(0);
 });

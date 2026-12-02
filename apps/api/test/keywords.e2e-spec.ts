@@ -39,7 +39,11 @@ import { SpiderService } from '../src/keywords/spider.service';
 import { RankingsService } from '../src/rankings/rankings.service';
 import { ScoringService } from '../src/scoring/scoring.service';
 import { StoreProviderRegistry } from '../src/store-providers/store-provider.registry';
-import { NormalizedApp, StoreProvider } from '../src/store-providers/types';
+import {
+  NormalizedApp,
+  SearchItem,
+  StoreProvider,
+} from '../src/store-providers/types';
 
 const FIXTURE: NormalizedApp = {
   store: Store.APP_STORE,
@@ -68,13 +72,16 @@ class FakeRegistry {
   suggestCalls: Array<{ term: string; country: string | undefined }> = [];
   failingTerms: (term: string) => boolean = () => false;
   answers: Record<string, string[]> = {};
+  appStoreSearch: SearchItem[] = [];
 
   get(store: Store): StoreProvider {
     return {
       store,
       getApp: () => Promise.resolve(FIXTURE),
       search: () =>
-        Promise.resolve(store === Store.GOOGLE_PLAY ? PLAY_SERP : []),
+        Promise.resolve(
+          store === Store.GOOGLE_PLAY ? PLAY_SERP : this.appStoreSearch,
+        ),
       suggest: (term: string, country?: string) => {
         this.suggestCalls.push({ term, country });
         if (this.failingTerms(term)) {
@@ -1336,7 +1343,7 @@ describe('KeywordsController (e2e)', () => {
         .expect(502);
 
       expect((response.body as ApiErrorEnvelope).message).toBe(
-        'The App Store did not answer. Try again in a few minutes.',
+        'The App Store could not be reached. Try again in a few minutes.',
       );
     } finally {
       registry.failingTerms = () => false;
@@ -1777,10 +1784,12 @@ describe('KeywordsController (e2e)', () => {
       where: { appId: you.id, keywordId: keyword.id },
     });
     expect(ranking?.position).toBe(1);
-    expect(ranking?.depth).toBe(200);
+    expect(ranking?.depth).toBe(PLAY_SERP.length);
 
     const tracked = await api.get(`/apps/${you.id}/keywords`).expect(200);
-    expect((tracked.body as TrackedKeywordItem[])[0].latestDepth).toBe(200);
+    expect((tracked.body as TrackedKeywordItem[])[0].latestDepth).toBe(
+      PLAY_SERP.length,
+    );
     expect((tracked.body as TrackedKeywordItem[])[0].latestCheckedOn).toBe(
       ranking && utcDayOf(ranking.date),
     );
@@ -1792,6 +1801,178 @@ describe('KeywordsController (e2e)', () => {
     expect(serp).toHaveLength(2);
     expect(serp[0].storeAppId).toBe('com.example.game');
     expect(serp[0].ratingCount).toBeNull();
+  });
+
+  it('records the depth a short store list reached for a keyword it misses', async () => {
+    const you = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: 'missing-1',
+        country: 'us',
+        name: 'Missing One',
+      },
+    });
+    const keyword = await prisma.keyword.create({
+      data: { text: 'short list', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: {
+        appId: you.id,
+        keywordId: keyword.id,
+        source: 'MANUAL',
+        active: true,
+      },
+    });
+    registry.appStoreSearch = Array.from({ length: 30 }, (_, index) => ({
+      storeAppId: `listed-${index + 1}`,
+      title: `Listed ${index + 1}`,
+    }));
+
+    try {
+      await asWorkspace(app, () =>
+        app.get(RankingsService).checkKeyword(keyword.id),
+      );
+    } finally {
+      registry.appStoreSearch = [];
+    }
+
+    const ranking = await prisma.keywordRanking.findFirst({
+      where: { appId: you.id, keywordId: keyword.id },
+    });
+    expect(ranking?.position).toBeNull();
+    expect(ranking?.depth).toBe(30);
+    const tracked = await api.get(`/apps/${you.id}/keywords`).expect(200);
+    expect((tracked.body as TrackedKeywordItem[])[0]).toMatchObject({
+      latestPosition: null,
+      latestDepth: 30,
+    });
+  });
+
+  it('carries the result count of the latest check on the list', async () => {
+    const you = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: 'empty-list-1',
+        country: 'us',
+        name: 'Empty List',
+      },
+    });
+    const keyword = await prisma.keyword.create({
+      data: { text: 'empty results', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: {
+        appId: you.id,
+        keywordId: keyword.id,
+        source: 'MANUAL',
+        active: true,
+      },
+    });
+
+    await asWorkspace(app, () =>
+      app.get(RankingsService).checkKeyword(keyword.id),
+    );
+
+    const ranking = await prisma.keywordRanking.findFirst({
+      where: { appId: you.id, keywordId: keyword.id },
+    });
+    expect(ranking).toMatchObject({
+      position: null,
+      depth: 200,
+      resultCount: 0,
+    });
+    const tracked = await api.get(`/apps/${you.id}/keywords`).expect(200);
+    expect((tracked.body as TrackedKeywordItem[])[0]).toMatchObject({
+      latestPosition: null,
+      latestDepth: 200,
+      latestResultCount: 0,
+    });
+  });
+
+  it('returns a null result count for a row stored without the field', async () => {
+    const you = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: 'uncounted-1',
+        country: 'us',
+        name: 'Uncounted',
+      },
+    });
+    const keyword = await prisma.keyword.create({
+      data: { text: 'uncounted', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: {
+        appId: you.id,
+        keywordId: keyword.id,
+        source: 'MANUAL',
+        active: true,
+      },
+    });
+    await prisma.keywordRanking.create({
+      data: {
+        appId: you.id,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        keywordId: keyword.id,
+        date: new Date(),
+        position: 5,
+        depth: 100,
+      },
+    });
+
+    const tracked = await api.get(`/apps/${you.id}/keywords`).expect(200);
+    expect((tracked.body as TrackedKeywordItem[])[0]).toMatchObject({
+      latestPosition: 5,
+      latestDepth: 100,
+      latestResultCount: null,
+    });
+  });
+
+  it('keeps the top 50 results of an app store check', async () => {
+    const you = await prisma.app.create({
+      data: {
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        store: Store.APP_STORE,
+        storeAppId: 'deep-1',
+        country: 'us',
+        name: 'Deep One',
+      },
+    });
+    const keyword = await prisma.keyword.create({
+      data: { text: 'deep results', store: Store.APP_STORE, country: 'us' },
+    });
+    await prisma.trackedKeyword.create({
+      data: {
+        appId: you.id,
+        keywordId: keyword.id,
+        source: 'MANUAL',
+        active: true,
+      },
+    });
+    registry.appStoreSearch = Array.from({ length: 60 }, (_, index) => ({
+      storeAppId: `deep-${index + 1}`,
+      title: `Deep ${index + 1}`,
+    }));
+
+    try {
+      await asWorkspace(app, () =>
+        app.get(RankingsService).checkKeyword(keyword.id),
+      );
+    } finally {
+      registry.appStoreSearch = [];
+    }
+
+    const serp = await prisma.serpEntry.findMany({
+      where: { keywordId: keyword.id },
+      orderBy: { position: 'asc' },
+      select: { position: true },
+    });
+    expect(serp.map((row) => row.position)).toEqual(
+      Array.from({ length: 50 }, (_, index) => index + 1),
+    );
   });
 
   it('rejects empty and overly long keyword phrases', async () => {
@@ -2831,6 +3012,114 @@ describe('KeywordsController (e2e)', () => {
         .patch(`/apps/${id}/keywords/missing`)
         .send({ tags: ['core'] })
         .expect(404);
+    });
+  });
+
+  describe('keyword class', () => {
+    const tracked = async (): Promise<{ id: string; keywordId: string }> => {
+      const id = await importApp();
+      const added = await api
+        .post(`/apps/${id}/keywords`)
+        .send({ keywords: ['streak counter'] })
+        .expect(201);
+      const [item] = added.body as TrackedKeywordItem[];
+      return { id, keywordId: item.keywordId };
+    };
+
+    const patch = (id: string, keywordId: string, body: object) =>
+      api.patch(`/apps/${id}/keywords/${keywordId}`).send(body);
+
+    const listed = async (id: string, keywordId: string) =>
+      (
+        (await api.get(`/apps/${id}/keywords`).expect(200))
+          .body as TrackedKeywordItem[]
+      ).find((item) => item.keywordId === keywordId);
+
+    const stored = (keywordId: string) =>
+      prisma.trackedKeyword.findFirstOrThrow({
+        where: { keywordId },
+        select: { keywordClass: true },
+      });
+
+    it("keeps the owner's class across reads and other edits", async () => {
+      const { id, keywordId } = await tracked();
+      expect((await listed(id, keywordId))?.keywordClass).toBe('generic');
+
+      const patched = await patch(id, keywordId, {
+        keywordClass: 'ownBrand',
+      }).expect(200);
+      expect(patched.body).toMatchObject({
+        keywordClass: 'ownBrand',
+        keywordClassSource: 'owner',
+      });
+      expect(await listed(id, keywordId)).toMatchObject({
+        keywordClass: 'ownBrand',
+        keywordClassSource: 'owner',
+      });
+
+      await patch(id, keywordId, { note: 'x' }).expect(200);
+      expect(await listed(id, keywordId)).toMatchObject({
+        keywordClass: 'ownBrand',
+        keywordClassSource: 'owner',
+      });
+    });
+
+    it('goes back to the detected class with null', async () => {
+      const { id, keywordId } = await tracked();
+      await patch(id, keywordId, { keywordClass: 'ownBrand' }).expect(200);
+
+      const cleared = await patch(id, keywordId, {
+        keywordClass: null,
+      }).expect(200);
+
+      expect(cleared.body).toMatchObject({
+        keywordClass: 'generic',
+        keywordClassSource: 'detected',
+      });
+      await expect(stored(keywordId)).resolves.toEqual({ keywordClass: null });
+    });
+
+    it.each(['brand', '', 3])(
+      'refuses %j as a class and stores nothing',
+      async (keywordClass) => {
+        const { id, keywordId } = await tracked();
+
+        await patch(id, keywordId, { keywordClass }).expect(400);
+
+        await expect(stored(keywordId)).resolves.toEqual({
+          keywordClass: null,
+        });
+      },
+    );
+
+    it('sets the class of a paused keyword', async () => {
+      const { id, keywordId } = await tracked();
+      await patch(id, keywordId, { active: false }).expect(200);
+
+      const patched = await patch(id, keywordId, {
+        keywordClass: 'competitorBrand',
+      }).expect(200);
+
+      expect(patched.body).toMatchObject({
+        active: false,
+        keywordClass: 'competitorBrand',
+        keywordClassSource: 'owner',
+      });
+    });
+
+    it('answers 404 for a keyword another app tracks', async () => {
+      const { keywordId } = await tracked();
+      const other = await prisma.app.create({
+        data: {
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          store: Store.APP_STORE,
+          storeAppId: 'other-app',
+          country: 'us',
+        },
+      });
+
+      await patch(other.id, keywordId, { keywordClass: 'generic' }).expect(404);
+      await expect(stored(keywordId)).resolves.toEqual({ keywordClass: null });
     });
   });
 });

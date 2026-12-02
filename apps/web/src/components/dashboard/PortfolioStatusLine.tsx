@@ -9,6 +9,7 @@ import type {
   RunState,
   WorkspaceRunStatus,
 } from "@asobeast/shared";
+import { META_LINE } from "@/components/layout/panel-classes";
 import { Separated } from "@/components/ui/separated";
 import { formatDate, pluralize } from "@/lib/format";
 import {
@@ -54,7 +55,7 @@ function freshness(
     state,
     budget && budget.utilization > 0 ? (
       <Link href="/settings" className="underline-offset-4 hover:underline">
-        {budgetShare(budget.utilization)} of the daily request budget
+        {`${budgetShare(budget.utilization)} of the daily request budget`}
       </Link>
     ) : null,
   ].filter((part) => part !== null);
@@ -75,18 +76,8 @@ function StatusLine({ budget }: { budget: DailyBudget | null }) {
   const fresh = freshness(run, budget);
 
   return (
-    <div
-      data-slot="portfolio-status"
-      className="flex flex-col gap-1 text-body text-muted-foreground"
-    >
-      <p>
-        <Separated parts={inventory(portfolio.totals)} />
-      </p>
-      {fresh.length > 0 ? (
-        <p>
-          <Separated parts={fresh} />
-        </p>
-      ) : null}
-    </div>
+    <p data-slot="portfolio-status" className={META_LINE}>
+      <Separated parts={[...inventory(portfolio.totals), ...fresh]} />
+    </p>
   );
 }

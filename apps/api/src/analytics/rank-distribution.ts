@@ -1,5 +1,6 @@
 import { RankDistribution, RankDistributionPoint } from '@asobeast/shared';
-import { positionAt, TrackedRow } from './analytics.support';
+import type { TrackedRow } from './analytics.support';
+import { positionsNow } from './baseline';
 
 export type RankDistributionBands = Omit<RankDistributionPoint, 'date'>;
 
@@ -32,9 +33,8 @@ export const bucketPositions = (
   return bands;
 };
 
-export const rankDistributionAt = (
-  rows: TrackedRow[],
-  date: Date | null,
+export const rankDistributionOf = (
+  positions: Array<number | null>,
 ): RankDistribution => {
   const distribution: RankDistribution = {
     top1: 0,
@@ -44,8 +44,7 @@ export const rankDistributionAt = (
     beyond: 0,
     unranked: 0,
   };
-  for (const row of rows) {
-    const position = date ? positionAt(row.keyword.rankings, date) : null;
+  for (const position of positions) {
     if (position === null) {
       distribution.unranked += 1;
       continue;
@@ -58,3 +57,11 @@ export const rankDistributionAt = (
   }
   return distribution;
 };
+
+export const rankDistributionNow = (
+  rows: TrackedRow[],
+  reference: Date | null,
+): RankDistribution =>
+  rankDistributionOf(
+    reference ? positionsNow(rows, reference) : rows.map(() => null),
+  );

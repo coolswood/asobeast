@@ -1,4 +1,24 @@
+import type { ChartMovement } from './charts';
+import type { KeywordBreakdownSegment } from './keyword-breakdown';
 import type { KeywordScope } from './keywords';
+
+export const SERP_TITLE_MATCHES = [
+  'phrase',
+  'words',
+  'partial',
+  'none',
+] as const;
+export type SerpTitleMatch = (typeof SERP_TITLE_MATCHES)[number];
+
+export const SERP_KEYWORD_PLACEMENTS = [
+  'title',
+  'subtitle',
+  'both',
+  'split',
+  'none',
+] as const;
+export type SerpKeywordPlacement = (typeof SERP_KEYWORD_PLACEMENTS)[number];
+
 export interface SerpEntryItem {
   position: number;
   storeAppId: string;
@@ -8,6 +28,27 @@ export interface SerpEntryItem {
   ratingCount: number | null;
   appId: string | null;
   isCompetitor: boolean;
+  iconUrl?: string | null;
+  titleMatch?: SerpTitleMatch;
+  titleSegments?: KeywordBreakdownSegment[];
+  subtitle?: string | null;
+  subtitleSegments?: KeywordBreakdownSegment[];
+  shortDescription?: string;
+  shortDescriptionSegments?: KeywordBreakdownSegment[];
+  placement?: SerpKeywordPlacement;
+  previous?: number | null;
+  delta?: number | null;
+  movement?: ChartMovement;
+}
+
+export interface SerpExitItem {
+  previous: number;
+  storeAppId: string;
+  title: string;
+  developer: string | null;
+  iconUrl: string | null;
+  appId: string | null;
+  isCompetitor: boolean;
 }
 
 export interface SerpSnapshot {
@@ -15,6 +56,9 @@ export interface SerpSnapshot {
   text: string;
   date: string | null;
   entries: SerpEntryItem[];
+  comparedTo?: string | null;
+  exits?: SerpExitItem[];
+  dates?: string[];
 }
 
 export interface CompetitorDiscoveryItem {

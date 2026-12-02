@@ -9,7 +9,10 @@ import {
   formatCount,
   FUNNEL_COPY,
   funnelState,
+  funnelTrend,
   funnelTiles,
+  noSearchTermsFact,
+  refusalBody,
   searchShare,
   trendValue,
   windowOf,
@@ -115,6 +118,42 @@ describe("funnel helpers", () => {
   });
 });
 
+describe("funnelTrend", () => {
+  it("lists a metric over the newest complete days", () => {
+    expect(funnelTrend(REPORT, "impressions", 3)).toEqual([100, 100, 500]);
+    expect(funnelTrend(REPORT, "gets", 28)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("leaves out a day still filling in and draws nothing over a missing day", () => {
+    const report = {
+      ...REPORT,
+      points: [
+        point("2026-10-12", 0, 0),
+        point("2026-10-13", 200, 100),
+        { ...point("2026-10-14", 900, 0), complete: false },
+      ],
+    };
+
+    expect(funnelTrend(report, "impressions", 28)).toEqual([0, 200]);
+    expect(funnelTrend(report, "conversion", 28)).toEqual([]);
+    expect(funnelTrend(report, "conversion", 1)).toEqual([1 / 200]);
+  });
+});
+
+describe("noSearchTermsFact", () => {
+  it("states the report fact with the console and the month it names", () => {
+    expect(noSearchTermsFact("2026-09-01")).toBe(
+      "Google Play Console's September 2026 report named no search terms for this app.",
+    );
+  });
+
+  it("stays silent without a month, as when nothing was imported", () => {
+    expect(noSearchTermsFact(null)).toBeNull();
+    expect(noSearchTermsFact(undefined)).toBeNull();
+    expect(noSearchTermsFact("")).toBeNull();
+  });
+});
+
 describe("refused connection copy", () => {
   it("names the key of an app store connection", () => {
     expect(FUNNEL_COPY.APP_STORE.refusedTitle).toBe(
@@ -137,6 +176,30 @@ describe("refused connection copy", () => {
     for (const line of lines) {
       expect(line).not.toMatch(/\bkey\b|service account/i);
     }
+  });
+});
+
+describe("refusalBody", () => {
+  const AGREEMENT =
+    "Apple asks the account holder to accept the latest agreement in App Store Connect, under Business. Accept it, then verify the key again.";
+
+  it("tells the owner the reason the store gave", () => {
+    expect(refusalBody("APP_STORE", AGREEMENT, true)).toBe(AGREEMENT);
+  });
+
+  it("tells a member the reason and who can act on it", () => {
+    expect(refusalBody("APP_STORE", AGREEMENT, false)).toBe(
+      `${AGREEMENT} Ask the workspace owner to verify the key in Integrations.`,
+    );
+  });
+
+  it("falls back to the general copy when no reason was kept", () => {
+    expect(refusalBody("GOOGLE_PLAY", null, true)).toBe(
+      FUNNEL_COPY.GOOGLE_PLAY.refusedBody,
+    );
+    expect(refusalBody("GOOGLE_PLAY", null, false)).toBe(
+      FUNNEL_COPY.GOOGLE_PLAY.refusedAskOwner,
+    );
   });
 });
 

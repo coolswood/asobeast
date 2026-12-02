@@ -22,14 +22,17 @@ export function seriesDash(index: number): string | undefined {
 }
 
 export const CHART_HEIGHT = {
-  compact: "h-[240px]",
-  tall: "h-[300px]",
-  hero: "h-[360px]",
+  compact: "h-[200px]",
+  tall: "h-[200px] md:h-[268px]",
+  hero: "h-[300px] md:h-[360px]",
 } as const;
 
 export const CHART_MARGIN = { left: 4, right: 8, top: 8 } as const;
 
-export const GRID_PROPS = { vertical: false } as const;
+export const GRID_PROPS = {
+  vertical: false,
+  stroke: "var(--border-subtle)",
+} as const;
 
 export const TIME_AXIS_PROPS = {
   dataKey: "date",
@@ -59,9 +62,93 @@ export const LINE_PROPS = {
   type: "monotone",
   strokeWidth: 2,
   dot: false,
-  activeDot: { r: 4 },
+  activeDot: { r: 3.5, strokeWidth: 2, stroke: "var(--card)" },
+  isAnimationActive: false,
 } as const;
+
+export const COUNT_LINE_PROPS = {
+  ...LINE_PROPS,
+  type: "stepAfter",
+} as const;
+
+export const PREVIOUS_LINE_PROPS = {
+  type: "monotone",
+  stroke: "var(--chart-previous)",
+  strokeWidth: 1.5,
+  dot: false,
+  activeDot: false,
+  isAnimationActive: false,
+} as const;
+
+export const PENDING_LINE_PROPS = {
+  strokeDasharray: "4 4",
+  dot: false,
+  activeDot: false,
+  isAnimationActive: false,
+} as const;
+
+export const PENDING_DOT_PROPS = {
+  r: 3.5,
+  fill: "var(--card)",
+  strokeWidth: 2,
+} as const;
+
+export const MOVEMENT_COLORS = {
+  climbed: "var(--signal-up)",
+  fell: "var(--signal-down)",
+} as const;
+
+export const ACTION_COLORS = {
+  opened: "var(--chart-1)",
+  closed: "var(--chart-previous)",
+} as const;
+
+export const BAR_PROPS = {
+  radius: 2,
+  maxBarSize: 14,
+  fillOpacity: 0.85,
+  isAnimationActive: false,
+} as const;
+
+export const ZERO_LINE_PROPS = {
+  stroke: "var(--border)",
+} as const;
+
+export const TOP_TEN_EDGE_PROPS = {
+  stroke: "var(--foreground)",
+  strokeWidth: 2,
+  dot: false,
+  activeDot: false,
+  isAnimationActive: false,
+} as const;
+
+export const CHANGE_MARKER_PROPS = {
+  stroke: "var(--faint-foreground)",
+  strokeDasharray: "3 3",
+} as const;
+
+export const FADE_STOPS = [
+  { offset: "0%", opacity: 0.16 },
+  { offset: "100%", opacity: 0 },
+] as const;
 
 export const TIME_TOOLTIP_PROPS = {
   labelFormatter: (value: unknown) => formatDayMonth(String(value)),
+} as const;
+
+export const SCORE_AXIS_TICKS = [0, 25, 50, 75, 100];
+
+export const SCORE_AXIS_PROPS = {
+  type: "number",
+  domain: [0, 100],
+  ticks: SCORE_AXIS_TICKS,
+  allowDecimals: false,
+  tickLine: false,
+  axisLine: false,
+  tickMargin: 8,
+} as const;
+
+export const THRESHOLD_LINE_PROPS = {
+  stroke: "var(--faint-foreground)",
+  strokeDasharray: "3 3",
 } as const;

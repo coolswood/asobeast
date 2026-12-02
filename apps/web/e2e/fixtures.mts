@@ -14,7 +14,10 @@ import type {
   ChartMover,
   ChartPage,
   CategoryRankSeriesItem,
+  CompetitorAnalysis,
   CompetitorDiscovery,
+  CompetitorGapKeyword,
+  CompetitorGaps,
   DailyBudget,
   EmailAlertItem,
   FirstRunStatus,
@@ -32,19 +35,29 @@ import type {
   ChangeImpactWindowDays,
   ChangeTimeline,
   CompetitorItem,
+  Store,
   HealthStatus,
   StoreHealthReport,
   StoreSearchResult,
   CompetitorSuggestion,
   SimilarLookupState,
   WorkspaceRunStatus,
+  PortfolioHistory,
+  PortfolioHistoryDays,
+  PortfolioHistoryPoint,
   PortfolioSummary,
+  PortfolioVisibility,
   RankDistributionHistory,
   RankingPoint,
   RankingSeries,
+  RankingSeriesItem,
+  ScoreProvenance,
+  ScoreSignals,
+  RatingCounts,
   RatingsHistogram,
   ReviewThemes,
   RatingsHistory,
+  RatingsPoint,
   ReviewItem,
   ReviewList,
   SerpMovers,
@@ -57,18 +70,23 @@ import type {
   ListingMarket,
   MetadataAuditResult,
   MetadataDraft,
+  KeywordMarkSegment,
   TrackedKeywordItem,
   VisibilityHistory,
   WebhookItem,
+  KeywordRecentPosition,
+  KeywordTopApp,
 } from "@asobeast/shared";
 import { summarizeActions } from "./actions-summary.mts";
 import {
+  ESSENTIAL_ALERT_EVENTS,
   FIRST_RUN_HISTORY_DAYS,
   FIRST_RUN_STAGES,
   APP_RUN_STAGES,
   OVERALL_GENRE,
   PLAN_LIMITS,
   RANK_DEPTH,
+  RATING_STARS,
 } from "@asobeast/shared";
 
 export function utcDaysAgo(days: number): string {
@@ -85,13 +103,52 @@ export function utcTimestampDaysAgo(days: number): string {
   return date.toISOString();
 }
 
+export const TOP_APP_ICON_URLS = {
+  focus: "https://is1-ssl.mzstatic.com/image/thumb/e2e-top-focus/512x512bb.png",
+  tomato:
+    "https://is1-ssl.mzstatic.com/image/thumb/e2e-top-tomato/512x512bb.png",
+  rival: "https://is1-ssl.mzstatic.com/image/thumb/e2e-top-rival/512x512bb.png",
+  sand: "https://is1-ssl.mzstatic.com/image/thumb/e2e-top-sand/512x512bb.png",
+  grid: "https://is1-ssl.mzstatic.com/image/thumb/e2e-top-grid/512x512bb.png",
+} as const;
+
+type TopAppKey = keyof typeof TOP_APP_ICON_URLS;
+
+const TOP_APP_FACTS: Record<
+  TopAppKey,
+  Pick<KeywordTopApp, "storeAppId" | "title" | "role">
+> = {
+  focus: { storeAppId: "111", title: "Focus Timer", role: "own" },
+  tomato: { storeAppId: "222", title: "Tomato Clock", role: "competitor" },
+  rival: { storeAppId: "333", title: "Rival Focus", role: "competitor" },
+  sand: { storeAppId: "444", title: "Sandglass", role: "other" },
+  grid: { storeAppId: "555", title: "Blocks Planner", role: "other" },
+};
+
+const topApps = (...keys: TopAppKey[]): KeywordTopApp[] =>
+  keys.map((key, index) => ({
+    ...TOP_APP_FACTS[key],
+    iconUrl: TOP_APP_ICON_URLS[key],
+    position: index + 1,
+  }));
+
+const recentPositions = (
+  oldestFirst: readonly (number | null)[],
+): KeywordRecentPosition[] =>
+  oldestFirst.map((position, index) => ({
+    date: utcDaysAgo(oldestFirst.length - 1 - index),
+    position,
+  }));
+
 function pointsFrom(
   positions: Array<number | null>,
   depths?: number[],
   unchecked: readonly number[] = [],
+  counts?: Array<number | null>,
 ): RankingPoint[] {
   return positions.flatMap((position, index) => {
     const daysAgo = positions.length - 1 - index;
+    const count = counts?.[index];
     return unchecked.includes(daysAgo)
       ? []
       : [
@@ -99,6 +156,7 @@ function pointsFrom(
             date: utcDaysAgo(daysAgo),
             position,
             depth: depths?.[index] ?? RANK_DEPTH,
+            ...(count === undefined ? {} : { resultCount: count }),
           },
         ];
   });
@@ -269,6 +327,18 @@ export const APP_RUN_PAUSED: AppRunStatus = {
   paused: true,
 };
 
+export const RUN_STATUS_RUNNING: WorkspaceRunStatus = {
+  state: "running",
+  startedAt: `${utcDaysAgo(0)}T00:00:04.000Z`,
+  lastCaptureAt: `${utcDaysAgo(0)}T00:00:30.000Z`,
+  tracked: 11,
+  captured: 9,
+  stores: [
+    { store: "APP_STORE", tracked: 8, captured: 8 },
+    { store: "GOOGLE_PLAY", tracked: 3, captured: 1 },
+  ],
+};
+
 export const RUN_STATUS_DELAYED: WorkspaceRunStatus = {
   state: "delayed",
   startedAt: new Date(Date.now() - 22 * 60 * 60 * 1000).toISOString(),
@@ -318,10 +388,47 @@ export const STORE_HEALTH_BROKEN: StoreHealthReport = {
   degraded: true,
 };
 
+export function manualKeyword(
+  appId: string,
+  text: string,
+  country: string,
+  index: number,
+): TrackedKeywordItem {
+  return {
+    keywordId: `kw-${appId}-added-${index}`,
+    text,
+    country,
+    serpVolatility7d: null,
+    source: "MANUAL",
+    active: true,
+    latestPosition: null,
+    latestDepth: null,
+    latestCheckedOn: null,
+    previousPosition: null,
+    positionDelta1d: null,
+    positionDelta7d: null,
+    traffic: null,
+    difficulty: null,
+    volume: null,
+    relevance: null,
+    opportunity: null,
+    bucket: null,
+    scoredAt: null,
+    scoreProvenance: null,
+    trackedAt: new Date().toISOString(),
+    competitorsInTop10: null,
+  };
+}
+
 export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
   {
     keywordId: "kw-1",
+    keywordClass: "ownBrand",
+    keywordClassSource: "detected",
     text: "focus timer",
+    trackedAt: utcTimestampDaysAgo(30),
+    uncovered: false,
+    competitorsInTop10: 2,
     tags: ["core", "testing", "students", "exam season", "brand"],
     country: "us",
     serpVolatility7d: 8,
@@ -330,9 +437,16 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
     latestPosition: 3,
     latestDepth: RANK_DEPTH,
     latestCheckedOn: utcDaysAgo(0),
+    bestPosition: 3,
+    positionDeltaFromBest: 0,
+    daysInTier: 1,
+    heldTier: 3,
     previousPosition: 5,
     positionDelta1d: -2,
     positionDelta7d: -7,
+    recentPositions: recentPositions([10, 9, 9, 7, 5, 5, 3]),
+    topApps: topApps("tomato", "rival", "focus"),
+    dropStreak: 0,
     traffic: 55,
     difficulty: 4,
     volume: 5000,
@@ -360,7 +474,12 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
   },
   {
     keywordId: "kw-2",
+    keywordClass: "competitorBrand",
+    keywordClassSource: "detected",
     text: "pomodoro",
+    trackedAt: utcTimestampDaysAgo(20),
+    uncovered: false,
+    competitorsInTop10: 0,
     tags: ["core", "brand"],
     country: "us",
     serpVolatility7d: 72,
@@ -372,6 +491,9 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
     previousPosition: 9,
     positionDelta1d: 3,
     positionDelta7d: 6,
+    recentPositions: recentPositions([6, 6, 7, 8, 9, 9, 12]),
+    topApps: topApps("tomato", "sand", "rival"),
+    dropStreak: 3,
     traffic: 70,
     difficulty: 7,
     volume: 9000,
@@ -399,7 +521,12 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
   },
   {
     keywordId: "kw-3",
+    keywordClass: "generic",
+    keywordClassSource: "detected",
     text: "study timer",
+    trackedAt: utcTimestampDaysAgo(10),
+    uncovered: false,
+    competitorsInTop10: null,
     country: "us",
     serpVolatility7d: 35,
     source: "DESCRIPTION",
@@ -410,6 +537,9 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
     previousPosition: 7,
     positionDelta1d: 0,
     positionDelta7d: 0,
+    recentPositions: recentPositions([7, 8, 7, 7, 7, 7, 7]),
+    topApps: topApps("sand", "grid", "tomato"),
+    dropStreak: null,
     traffic: 40,
     difficulty: 5,
     volume: 3000,
@@ -428,7 +558,12 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
   },
   {
     keywordId: "kw-4",
+    keywordClass: "generic",
+    keywordClassSource: "detected",
     text: "productivity app",
+    trackedAt: utcTimestampDaysAgo(5),
+    uncovered: true,
+    competitorsInTop10: 1,
     country: "us",
     serpVolatility7d: null,
     source: "MANUAL",
@@ -439,6 +574,9 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
     previousPosition: null,
     positionDelta1d: null,
     positionDelta7d: null,
+    recentPositions: recentPositions([null, null, null]),
+    topApps: topApps("grid", "rival", "sand"),
+    dropStreak: 0,
     traffic: 65,
     difficulty: 6,
     volume: 8000,
@@ -452,7 +590,11 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
   },
   {
     keywordId: "kw-5",
+    keywordClass: "generic",
+    keywordClassSource: "detected",
     text: "time blocking",
+    trackedAt: utcTimestampDaysAgo(2),
+    competitorsInTop10: null,
     tags: ["testing"],
     note: "Seasonal <push> in May\nKeep for exam season",
     country: "us",
@@ -465,6 +607,8 @@ export const APP_1_KEYWORDS: TrackedKeywordItem[] = [
     previousPosition: 44,
     positionDelta1d: 1,
     positionDelta7d: 5,
+    recentPositions: recentPositions([40, 41, 41, 43, 44, 44, 45]),
+    topApps: null,
     traffic: null,
     difficulty: null,
     volume: null,
@@ -520,6 +664,61 @@ export const APP_1_RANKINGS: RankingSeries = {
   ],
 };
 
+export const PL_HISTORY_COOKIE = "e2e-pl-history";
+
+export const NO_APPS_COOKIE = "e2e-no-apps";
+
+export const STALE_CAPTURE_COOKIE = "e2e-stale-capture";
+
+export const NO_APPS_KEYWORD_ID = "kw-4";
+
+export const NO_APPS_DISCOVERY_KEYWORD_ID = "disc-app-1-us-focus-music";
+
+export const NO_APPS_SERIES: RankingSeriesItem = {
+  keywordId: "kw-4",
+  text: "productivity app",
+  store: "APP_STORE" as const,
+  country: "us",
+  points: pointsFrom(
+    [null, null, null, null, null, null, null, null],
+    [100, 100, 100, 100, 200, 200, 200, 200],
+    [5],
+    [null, null, null, null, null, null, 0, 0],
+  ),
+};
+
+export const PL_HISTORY_KEYWORD: TrackedKeywordItem = {
+  keywordId: "kw-pl-history",
+  text: "minutnik skupienia",
+  tags: [],
+  country: "pl",
+  serpVolatility7d: null,
+  source: "MANUAL",
+  active: true,
+  latestPosition: 6,
+  latestDepth: RANK_DEPTH,
+  latestCheckedOn: utcDaysAgo(0),
+  previousPosition: 7,
+  positionDelta1d: -1,
+  positionDelta7d: -3,
+  traffic: 30,
+  difficulty: 20,
+  volume: 800,
+  relevance: 70,
+  opportunity: 40,
+  bucket: "secondary",
+  scoredAt: utcTimestampDaysAgo(0),
+  scoreProvenance: null,
+};
+
+export const PL_HISTORY_SERIES: RankingSeriesItem = {
+  keywordId: PL_HISTORY_KEYWORD.keywordId,
+  text: PL_HISTORY_KEYWORD.text,
+  store: "APP_STORE",
+  country: "pl",
+  points: pointsFrom([9, 9, 8, 8, 7, 7, 7, 6]),
+};
+
 export const APP_1_SERP_MOVERS: SerpMovers = {
   windowDays: 7,
   items: [
@@ -571,6 +770,7 @@ export const SERP_SNAPSHOTS: Record<string, SerpSnapshot> = {
         ratingCount: 8400,
         appId: null,
         isCompetitor: false,
+        titleMatch: "none",
       },
       {
         position: 2,
@@ -591,6 +791,15 @@ export const SERP_SNAPSHOTS: Record<string, SerpSnapshot> = {
         ratingCount: 24000,
         appId: "app-1",
         isCompetitor: false,
+        titleMatch: "phrase",
+        subtitle: "Focus timer for deep work",
+        subtitleSegments: [
+          { text: "Focus", match: "exact" },
+          { text: " ", match: "none" },
+          { text: "timer", match: "exact" },
+          { text: " for deep work", match: "none" },
+        ],
+        placement: "both",
       },
       {
         position: 4,
@@ -601,6 +810,13 @@ export const SERP_SNAPSHOTS: Record<string, SerpSnapshot> = {
         ratingCount: 12000,
         appId: "comp-1",
         isCompetitor: true,
+        titleMatch: "partial",
+        subtitle: "Timer for long sessions",
+        subtitleSegments: [
+          { text: "Timer", match: "exact" },
+          { text: " for long sessions", match: "none" },
+        ],
+        placement: "split",
       },
       {
         position: 5,
@@ -612,9 +828,28 @@ export const SERP_SNAPSHOTS: Record<string, SerpSnapshot> = {
         appId: null,
         isCompetitor: false,
       },
+      {
+        position: 6,
+        storeAppId: "calm-store",
+        title: "Calm Breathing",
+        developer: "Calm Labs",
+        ratingAvg: 4.2,
+        ratingCount: 3100,
+        appId: "comp-calm",
+        isCompetitor: true,
+        titleMatch: "none",
+        subtitle: "Breathe and relax",
+        subtitleSegments: [{ text: "Breathe and relax", match: "none" }],
+        placement: "none",
+      },
     ],
+    comparedTo: null,
+    exits: [],
+    dates: [utcDaysAgo(0)],
   },
 };
+
+export const APP_1_DISCOVERY_COUNT = { open: 11, ranked: 4 } as const;
 
 export const APP_1_SUMMARY: AppSummary = {
   visibility: { current: 62.4, delta7d: 5, delta30d: -3 },
@@ -659,13 +894,24 @@ export const APP_1_SUMMARY: AppSummary = {
   lastRefreshAt: utcTimestampDaysAgo(0),
   trackedKeywords: 5,
   competitors: 1,
+  shareOfVoice: { current: 42, delta7d: 3.5, competitors: 1 },
+  nonBrandedShareOfVoice: { current: 51.3, delta7d: -1.2, competitors: 1 },
+  discoveries: APP_1_DISCOVERY_COUNT,
 };
+
+const NOT_CHECKED_SHARE = {
+  current: null,
+  delta7d: null,
+  competitors: 0,
+  reason: "notChecked",
+} as const;
 
 export const APP_1_MARKET_SUMMARIES: Record<string, AppSummary> = {
   us: {
     ...APP_1_SUMMARY,
     visibility: { current: 71.2, delta7d: 4, delta30d: -1 },
     trackedKeywords: 3,
+    discoveries: { open: 9, ranked: 3 },
   },
   pl: {
     ...APP_1_SUMMARY,
@@ -680,6 +926,17 @@ export const APP_1_MARKET_SUMMARIES: Record<string, AppSummary> = {
     },
     movers: { up: [], down: [] },
     trackedKeywords: 2,
+    shareOfVoice: NOT_CHECKED_SHARE,
+    nonBrandedShareOfVoice: undefined,
+    discoveries: { open: 2, ranked: 1 },
+  },
+  de: {
+    ...APP_1_SUMMARY,
+    visibility: { current: 24.1, delta7d: 1, delta30d: null },
+    trackedKeywords: 1,
+    shareOfVoice: NOT_CHECKED_SHARE,
+    nonBrandedShareOfVoice: undefined,
+    discoveries: { open: 0, ranked: 0 },
   },
 };
 
@@ -688,6 +945,25 @@ export const APP_1_VISIBILITY: VisibilityHistory = {
     date: utcDaysAgo(29 - index),
     visibility: 50 + (index % 12),
   })),
+};
+
+const sharePoints = (days: number, base: number) =>
+  Array.from({ length: days }, (_, index) => ({
+    date: utcDaysAgo(days - 1 - index),
+    share: base + (index % 9),
+    competitors: 1,
+  }));
+
+export const APP_1_VISIBILITY_COMPARE: VisibilityHistory = {
+  ...APP_1_VISIBILITY,
+  shareOfVoice: sharePoints(8, 36),
+  nonBrandedShareOfVoice: sharePoints(8, 45),
+};
+
+export const APP_1_VISIBILITY_COMPARE_SHORT: VisibilityHistory = {
+  points: APP_1_VISIBILITY.points.slice(-3),
+  shareOfVoice: sharePoints(3, 40),
+  nonBrandedShareOfVoice: sharePoints(3, 48),
 };
 
 export const APP_1_RANK_DISTRIBUTION_HISTORY: RankDistributionHistory = {
@@ -1096,6 +1372,104 @@ export const APP_1_RATINGS_HISTORY: RatingsHistory = {
   })),
 };
 
+const STORE_AVERAGE_DECIMALS = 5;
+
+export interface RatingsStart {
+  daysAgo: number;
+  count: number;
+  average: number;
+}
+
+export function grownRatingsPoints(
+  start: RatingsStart,
+  additions: readonly number[],
+  mean: number,
+): RatingsPoint[] {
+  let count = start.count;
+  let sum = start.average * start.count;
+  const steps = [0, ...additions];
+  return steps.map((added, day) => {
+    count += added;
+    sum += mean * added;
+    return {
+      date: utcDaysAgo(start.daysAgo - day),
+      ratingAvg: Number((sum / count).toFixed(STORE_AVERAGE_DECIMALS)),
+      ratingCount: count,
+    };
+  });
+}
+
+export const GROWING_RATINGS_HISTORY: RatingsHistory = {
+  points: grownRatingsPoints(
+    { daysAgo: 30, count: 2000, average: 4.2 },
+    Array<number>(30).fill(40),
+    4.7,
+  ),
+};
+
+type StarWeights = readonly [number, number, number, number, number];
+
+export function splitStars(total: number, weights: StarWeights): RatingCounts {
+  const weightSum = weights.reduce((sum, weight) => sum + weight, 0);
+  const counts = {} as RatingCounts;
+  let assigned = 0;
+  RATING_STARS.forEach((star, index) => {
+    counts[star] =
+      star === "5"
+        ? total - assigned
+        : Math.floor((total * weights[index]) / weightSum);
+    assigned += counts[star];
+  });
+  return counts;
+}
+
+export function plusStars(
+  left: RatingCounts,
+  right: RatingCounts,
+): RatingCounts {
+  const counts = {} as RatingCounts;
+  for (const star of RATING_STARS) counts[star] = left[star] + right[star];
+  return counts;
+}
+
+const starTotal = (counts: RatingCounts): number =>
+  RATING_STARS.reduce((sum, star) => sum + counts[star], 0);
+
+export const starMean = (counts: RatingCounts): number =>
+  RATING_STARS.reduce((sum, star) => sum + Number(star) * counts[star], 0) /
+  starTotal(counts);
+
+export interface StarCountsStart {
+  daysAgo: number;
+  counts: RatingCounts;
+}
+
+export function grownStarCounts(
+  start: StarCountsStart,
+  additions: readonly RatingCounts[],
+): RatingsPoint[] {
+  const reads = [start.counts];
+  for (const added of additions) {
+    reads.push(plusStars(reads[reads.length - 1], added));
+  }
+  return reads.map((counts, day) => ({
+    date: utcDaysAgo(start.daysAgo - day),
+    ratingAvg: Number(starMean(counts).toFixed(STORE_AVERAGE_DECIMALS)),
+    ratingCount: starTotal(counts),
+    starCounts: counts,
+  }));
+}
+
+export const PLAY_NEW_STARS = splitStars(40, [1, 0, 1, 6, 32]);
+export const PLAY_NEW_AVERAGE = starMean(PLAY_NEW_STARS);
+
+export const GROWING_PLAY_HISTORY: RatingsHistory = {
+  points: grownStarCounts(
+    { daysAgo: 30, counts: splitStars(2000, [10, 10, 10, 20, 50]) },
+    Array.from({ length: 30 }, () => PLAY_NEW_STARS),
+  ),
+};
+
 export const APP_1_RATINGS_HISTOGRAM: RatingsHistogram = {
   available: true,
   counts: { 1: 420, 2: 310, 3: 940, 4: 4820, 5: 17230 },
@@ -1155,6 +1529,8 @@ export const APP_1_LISTING_MARKETS: ListingMarket[] = [
     home: true,
     capturedAt: utcTimestampDaysAgo(0),
     tracked: true,
+    ratingAvg: 4.8,
+    ratingCount: 24000,
   },
   {
     country: "pl",
@@ -1162,6 +1538,78 @@ export const APP_1_LISTING_MARKETS: ListingMarket[] = [
     capturedAt: utcTimestampDaysAgo(0),
     tracked: true,
     localizations: ["pl"],
+    ratingAvg: 4.6,
+    ratingCount: 3100,
+  },
+];
+
+export const APP_1_WIDE_LISTING_MARKETS: ListingMarket[] = [
+  {
+    country: "us",
+    home: true,
+    capturedAt: "2026-10-26T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 4.8,
+    ratingCount: 24000,
+  },
+  {
+    country: "jp",
+    home: false,
+    capturedAt: "2026-10-25T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: null,
+    ratingCount: null,
+  },
+  {
+    country: "ba",
+    home: false,
+    capturedAt: "2026-10-24T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 4.1,
+    ratingCount: 12,
+  },
+  {
+    country: "br",
+    home: false,
+    capturedAt: "2026-10-23T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 3.9,
+    ratingCount: 800,
+  },
+  {
+    country: "pl",
+    home: false,
+    capturedAt: "2026-10-22T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 4.6,
+    ratingCount: 3100,
+  },
+  {
+    country: "de",
+    home: false,
+    capturedAt: "2026-10-21T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 4.4,
+    ratingCount: 5200,
+  },
+];
+
+export const APP_1_UNCAPTURED_LISTING_MARKETS: ListingMarket[] = [
+  {
+    country: "us",
+    home: true,
+    capturedAt: null,
+    tracked: true,
+    ratingAvg: null,
+    ratingCount: null,
+  },
+  {
+    country: "pl",
+    home: false,
+    capturedAt: "2026-10-22T12:00:00.000Z",
+    tracked: true,
+    ratingAvg: 4.6,
+    ratingCount: 3100,
   },
 ];
 
@@ -1242,6 +1690,12 @@ export const APP_2_SUMMARY: AppSummary = {
   lastRefreshAt: null,
   trackedKeywords: 0,
   competitors: 0,
+  shareOfVoice: {
+    current: null,
+    delta7d: null,
+    competitors: 0,
+    reason: "noCompetitors",
+  },
 };
 
 export const APP_2_DETAIL: AppDetail = {
@@ -1690,12 +2144,16 @@ export const APP_1_PL_CHANGES: ChangeTimeline = {
   ],
 };
 
+export const APP_1_CHANGE_ICON_URL =
+  "https://is1-ssl.mzstatic.com/image/thumb/e2e-focus-timer-change/512x512bb.png";
+
 const APP_1_CHANGES: ChangeTimeline = {
   events: [
     {
       id: "app-chg-1",
       appId: "app-1",
       appName: "Focus Timer",
+      iconUrl: APP_1_CHANGE_ICON_URL,
       isCompetitor: false,
       field: "title",
       before: "Focus Timer",
@@ -2040,6 +2498,8 @@ export const APP_1_CHANGE_IMPACT: ChangeImpactReport = {
 
 export const PLAY_CHANGE_IMPACT_COOKIE = "e2e-play-change-impact";
 
+export const RANKINGS_FAIL_COOKIE = "e2e-fail-rankings";
+
 export const APP_GP_CHANGE_IMPACT: ChangeImpactReport = {
   appId: "app-gp",
   country: "us",
@@ -2167,6 +2627,16 @@ export const APP_BULK_KEYWORDS: TrackedKeywordItem[] = Array.from(
   }),
 );
 
+const APP_BULK_RANKINGS: RankingSeries = {
+  series: APP_BULK_KEYWORDS.slice(0, 12).map((keyword, index) => ({
+    keywordId: keyword.keywordId,
+    text: keyword.text,
+    store: "APP_STORE",
+    country: "us",
+    points: pointsFrom([12 + (index % 4), 10, 9, 7, 5, 4, 3, 2]),
+  })),
+};
+
 export const APP_UNCHECKED_TEXTS = ["geo guess game", "where am i"] as const;
 
 export const APP_UNCHECKED_KEYWORDS: TrackedKeywordItem[] =
@@ -2289,6 +2759,147 @@ export const APP_COMBOS_DETAIL: AppDetail = {
   competitors: [],
   group: null,
 };
+
+export const APP_TICKS_DETAIL: AppDetail = {
+  ...APP_COMBOS_DETAIL,
+  id: "app-ticks",
+  name: "Tick Timer",
+};
+
+export const APP_TICKS_TRACKED_SUGGESTION = "focus timer";
+
+export const APP_TICKS_LONG_SUGGESTION =
+  "an extremely long suggestion phrase that keeps going well past a phone";
+
+const APP_TICKS_KEYWORDS: TrackedKeywordItem[] = [
+  {
+    ...manualKeyword(
+      APP_TICKS_DETAIL.id,
+      APP_TICKS_TRACKED_SUGGESTION,
+      "us",
+      0,
+    ),
+    keywordId: "kw-ticks-1",
+  },
+];
+
+export const APP_TICKS_MARKETS = ["us", "gb"];
+
+export const APP_TICKS_FOCUS_ID = "app-ticks-focus";
+
+export const APP_TICKS_RIVAL_ID = "app-ticks-rival";
+
+export const APP_FLOOR_DETAIL: AppDetail = {
+  ...APP_LONG_DETAIL,
+  id: "app-floor",
+  name: "Floor Answers App",
+};
+
+const FLOOR_WEEK = "2026-10-18";
+
+interface FloorKeyword {
+  index: number;
+  text: string;
+  volume: number;
+  provenance: Pick<ScoreProvenance, "source" | "confidence">;
+  signals: Partial<ScoreSignals>;
+}
+
+const floorKeyword = ({
+  index,
+  text,
+  volume,
+  provenance,
+  signals,
+}: FloorKeyword): TrackedKeywordItem => ({
+  keywordId: `kw-floor-${index}`,
+  text,
+  country: "us",
+  serpVolatility7d: null,
+  source: "MANUAL",
+  active: true,
+  latestPosition: 12,
+  latestDepth: RANK_DEPTH,
+  latestCheckedOn: utcDaysAgo(0),
+  previousPosition: 12,
+  positionDelta1d: 0,
+  positionDelta7d: 0,
+  traffic: volume / 10,
+  difficulty: 4,
+  volume,
+  relevance: 60,
+  opportunity: 55,
+  bucket: "secondary",
+  scoredAt: utcTimestampDaysAgo(0),
+  scoreProvenance: {
+    ...provenance,
+    formulaVersion: "app-store-v5",
+    capturedAt: utcTimestampDaysAgo(0),
+  },
+  scoreSignals: {
+    suggestReach: "hit",
+    suggestPrefixLength: 3,
+    suggestPosition: 2,
+    serpRelevance: 0.8,
+    medianRatingCount: 12000,
+    flags: [],
+    officialPopularity: null,
+    estimatedTraffic: volume / 10,
+    ...signals,
+  },
+  scoreOutdated: false,
+});
+
+export const APP_FLOOR_KEYWORDS: TrackedKeywordItem[] = [
+  floorKeyword({
+    index: 1,
+    text: "geo quiz",
+    volume: 71,
+    provenance: { source: "APPLE_ADS_POPULARITY", confidence: "HIGH" },
+    signals: {
+      officialPopularity: 71,
+      officialPopularityState: "listed",
+      officialPopularityFloor: 56,
+      officialPopularityWeek: FLOOR_WEEK,
+    },
+  }),
+  floorKeyword({
+    index: 2,
+    text: "world flags",
+    volume: 41,
+    provenance: { source: "APPLE_ADS_POPULARITY", confidence: "MEDIUM" },
+    signals: {
+      officialPopularity: 41,
+      officialPopularityState: "floor",
+      officialPopularityFloor: 41,
+      officialPopularityWeek: FLOOR_WEEK,
+      officialPopularityLastAboveFloor: { value: 63, week: "2026-09-06" },
+    },
+  }),
+  floorKeyword({
+    index: 3,
+    text: "capital cities quiz",
+    volume: 38,
+    provenance: { source: "APPLE_SEARCH_SIGNALS", confidence: "MEDIUM" },
+    signals: {
+      officialPopularityState: "absent",
+      officialPopularityFloor: 41,
+      officialPopularityWeek: FLOOR_WEEK,
+      officialPopularityLastAboveFloor: { value: 58, week: "2026-09-27" },
+    },
+  }),
+  floorKeyword({
+    index: 4,
+    text: "flag trivia",
+    volume: 30,
+    provenance: { source: "APPLE_SEARCH_SIGNALS", confidence: "MEDIUM" },
+    signals: {
+      officialPopularityState: "absent",
+      officialPopularityFloor: 41,
+      officialPopularityWeek: FLOOR_WEEK,
+    },
+  }),
+];
 
 export const APP_LONG_ICON_URL =
   "https://is1-ssl.mzstatic.com/image/thumb/e2e-deep-focus/512x512bb.png";
@@ -2587,6 +3198,234 @@ export const APP_GP: AppListItem = {
   groupId: null,
 };
 
+export const GAP_STATE_COOKIE = "e2e_gap_state";
+export const FAIL_ANALYSIS_COOKIE = "e2e_fail_analysis";
+
+const gapRow = (
+  row: Omit<CompetitorGapKeyword, "gap" | "lastCheckedOn" | "country"> &
+    Partial<CompetitorGapKeyword>,
+): CompetitorGapKeyword => ({
+  gap: null,
+  country: "us",
+  lastCheckedOn: utcDaysAgo(0),
+  ...row,
+});
+
+const GAP_PRODUCTIVITY = gapRow({
+  keywordId: "kw-4",
+  text: "productivity app",
+  volume: 65,
+  difficulty: 60,
+  opportunity: 38,
+  yourPosition: null,
+  bestCompetitorPosition: 8,
+  bestCompetitorId: "comp-1",
+});
+const GAP_DEEP = gapRow({
+  keywordId: "kw-gap-deep",
+  text: "deep focus",
+  volume: 20,
+  difficulty: 80,
+  opportunity: 9,
+  yourPosition: null,
+  bestCompetitorPosition: 5,
+  bestCompetitorId: "comp-1",
+});
+const GAP_FAR = gapRow({
+  keywordId: "kw-gap-far",
+  text: "study timer",
+  volume: null,
+  difficulty: null,
+  opportunity: null,
+  yourPosition: 150,
+  bestCompetitorPosition: 25,
+  bestCompetitorId: "comp-1",
+});
+const GAP_STALE = gapRow({
+  keywordId: "kw-gap-stale",
+  text: "flow state",
+  volume: 40,
+  difficulty: 70,
+  opportunity: 20,
+  yourPosition: null,
+  bestCompetitorPosition: 9,
+  bestCompetitorId: "comp-1",
+  lastCheckedOn: utcDaysAgo(5),
+});
+const THREAT_OVERTOOK = gapRow({
+  keywordId: "kw-2",
+  text: "pomodoro",
+  volume: 70,
+  difficulty: 70,
+  opportunity: 31,
+  yourPosition: 12,
+  bestCompetitorPosition: 4,
+  bestCompetitorId: "comp-1",
+  threat: "overtook",
+  competitorDelta: 2,
+  overtookOn: utcDaysAgo(3),
+});
+const THREAT_CLOSING = gapRow({
+  keywordId: "kw-de-1",
+  text: "pomodoro",
+  country: "de",
+  volume: 5,
+  difficulty: 30,
+  opportunity: 12,
+  yourPosition: 7,
+  bestCompetitorPosition: 9,
+  bestCompetitorId: "comp-1",
+  threat: "closing",
+  competitorDelta: 2,
+  overtookOn: null,
+});
+const LEAD_FOCUS = gapRow({
+  keywordId: "kw-1",
+  text: "focus timer",
+  volume: 55,
+  difficulty: 40,
+  opportunity: 33,
+  yourPosition: 3,
+  bestCompetitorPosition: 9,
+  bestCompetitorId: "comp-1",
+  gap: 6,
+});
+const LEAD_ALONE = gapRow({
+  keywordId: "kw-5",
+  text: "time blocking",
+  volume: null,
+  difficulty: null,
+  opportunity: null,
+  yourPosition: 45,
+  bestCompetitorPosition: null,
+  bestCompetitorId: null,
+});
+
+const olderList = (
+  row: CompetitorGapKeyword,
+  gap: number | null = null,
+): CompetitorGapKeyword => ({
+  keywordId: row.keywordId,
+  text: row.text,
+  volume: row.volume,
+  difficulty: row.difficulty,
+  opportunity: row.opportunity,
+  yourPosition: row.yourPosition,
+  bestCompetitorPosition: row.bestCompetitorPosition,
+  bestCompetitorId: row.bestCompetitorId,
+  gap,
+});
+
+const APP_1_GAPS: CompetitorGaps = {
+  theyRankYouDont: [GAP_PRODUCTIVITY, GAP_STALE, GAP_DEEP].map((row) =>
+    olderList(row),
+  ),
+  youRankTheyDont: [olderList(LEAD_ALONE)],
+  outranked: [olderList(THREAT_OVERTOOK, 8), olderList(GAP_FAR, 125)],
+  keywordGaps: [GAP_PRODUCTIVITY, GAP_STALE, GAP_DEEP, GAP_FAR],
+  winnable: [GAP_PRODUCTIVITY, GAP_FAR],
+  threats: [THREAT_OVERTOOK, THREAT_CLOSING],
+  lead: [LEAD_FOCUS, LEAD_ALONE],
+  coverage: {
+    competitors: 1,
+    delisted: 0,
+    markets: [
+      { country: "de", keywords: 1, compared: 1 },
+      { country: "pl", keywords: 2, compared: 0 },
+      { country: "us", keywords: 8, compared: 8 },
+    ],
+  },
+};
+
+export const APP_1_ANALYSIS: CompetitorAnalysis = {
+  metadataComparison: [
+    {
+      appId: "app-1",
+      name: "Focus Timer",
+      isYou: true,
+      title: "Focus Timer",
+      titleChars: 11,
+      subtitle: "Pomodoro & deep work",
+      subtitleChars: 20,
+    },
+    {
+      appId: "comp-1",
+      name: "Rival Focus",
+      isYou: false,
+      title: "Rival Focus",
+      titleChars: 11,
+      subtitle: null,
+      subtitleChars: 0,
+    },
+  ],
+  gaps: APP_1_GAPS,
+  positionMap: [
+    {
+      appId: "app-1",
+      name: "Focus Timer",
+      isYou: true,
+      visibility: 62.4,
+      ratingAvg: 4.6,
+    },
+    {
+      appId: "comp-1",
+      name: "Rival Focus",
+      isYou: false,
+      visibility: 58.1,
+      ratingAvg: 4.2,
+    },
+  ],
+};
+
+const withoutLists = (
+  coverage: NonNullable<CompetitorGaps["coverage"]>,
+): CompetitorAnalysis => ({
+  ...APP_1_ANALYSIS,
+  gaps: {
+    ...APP_1_GAPS,
+    keywordGaps: [],
+    winnable: [],
+    threats: [],
+    lead: [],
+    coverage,
+  },
+});
+
+const UNCOMPARED_US = [{ country: "us", keywords: 5, compared: 0 }];
+
+export const GAP_STATES: Record<string, CompetitorAnalysis> = {
+  "no-competitors": withoutLists({
+    competitors: 0,
+    delisted: 0,
+    markets: UNCOMPARED_US,
+  }),
+  "all-delisted": withoutLists({
+    competitors: 0,
+    delisted: 1,
+    markets: UNCOMPARED_US,
+  }),
+  "nothing-to-win": withoutLists({
+    competitors: 1,
+    delisted: 0,
+    markets: [{ country: "us", keywords: 5, compared: 5 }],
+  }),
+};
+
+export const EMPTY_ANALYSIS: CompetitorAnalysis = {
+  metadataComparison: [],
+  gaps: {
+    theyRankYouDont: [],
+    youRankTheyDont: [],
+    outranked: [],
+    keywordGaps: [],
+    winnable: [],
+    threats: [],
+    lead: [],
+    coverage: { competitors: 0, delisted: 0, markets: [] },
+  },
+  positionMap: [],
+};
+
 export interface AppDataset {
   detail: AppDetail;
   summary: AppSummary;
@@ -2605,6 +3444,8 @@ export interface AppDataset {
   changeImpact: ChangeImpactReport;
   discovery: CompetitorDiscovery;
   comparison: KeywordComparison;
+  competitorAnalysis?: CompetitorAnalysis;
+  visibilityCompare?: VisibilityHistory;
 }
 
 const newAppKeyword = (
@@ -2646,6 +3487,91 @@ export const APP_NEW_KEYWORDS: TrackedKeywordItem[] = [
   newAppKeyword(8, "exam timer", null, null),
 ];
 
+export const APP_MARKS_ID = "app-marks";
+
+export const APP_MARKS_DETAIL: AppDetail = {
+  ...APP_LONG_DETAIL,
+  id: APP_MARKS_ID,
+  storeAppId: "555123499",
+  name: "Focus Timer Pro",
+  latestSnapshot: {
+    id: "snap-marks",
+    title: "Focus Timer Pro: Pomodoro",
+    subtitle: "Study sessions and café finder",
+    summary: null,
+    ratingAvg: 4.7,
+    ratingCount: 1200,
+    installs: null,
+    price: 0,
+    version: "1.0.0",
+    capturedAt: utcTimestampDaysAgo(0),
+  },
+};
+
+const PLAIN_SPACE: KeywordMarkSegment = { text: " ", surface: null };
+
+const marksKeyword = (
+  index: number,
+  text: string,
+  matchedIn: KeywordMarkSegment[] | undefined,
+  over: Partial<TrackedKeywordItem> = {},
+): TrackedKeywordItem => ({
+  ...newAppKeyword(index, text, 5 + index, RANK_DEPTH),
+  keywordId: `kw-marks-${index}`,
+  ...(matchedIn ? { matchedIn } : {}),
+  ...over,
+});
+
+export const APP_MARKS_KEYWORDS: TrackedKeywordItem[] = [
+  marksKeyword(1, "focus timer", [
+    { text: "focus timer", surface: "title", match: "exact" },
+  ]),
+  marksKeyword(2, "focus study", [
+    { text: "focus", surface: "title", match: "exact" },
+    PLAIN_SPACE,
+    { text: "study", surface: "subtitle", match: "exact" },
+  ]),
+  marksKeyword(3, "habit tracker", [
+    { text: "habit tracker", surface: "keywordField", match: "exact" },
+  ]),
+  marksKeyword(4, "cafe finder", [
+    { text: "cafe", surface: "subtitle", match: "folded" },
+    PLAIN_SPACE,
+    { text: "finder", surface: "subtitle", match: "exact" },
+  ]),
+  marksKeyword(5, "unrelated words", undefined),
+  marksKeyword(
+    6,
+    "pomodoro tracker",
+    [
+      { text: "pomodoro", surface: "title", match: "exact" },
+      PLAIN_SPACE,
+      { text: "tracker", surface: "keywordField", match: "exact" },
+    ],
+    { active: false, note: "Seasonal, resume in January" },
+  ),
+  marksKeyword(7, "lost yesterday", undefined, {
+    latestPosition: null,
+    previousPosition: 14,
+    lastRankedPosition: 14,
+    lastRankedOn: "2026-10-21",
+  }),
+  marksKeyword(8, "lost for days", undefined, {
+    latestPosition: null,
+    lastRankedPosition: 9,
+    lastRankedOn: "2026-10-10",
+  }),
+  marksKeyword(9, "lost on an older api", undefined, {
+    latestPosition: null,
+    previousPosition: 6,
+  }),
+  marksKeyword(10, "never ranked", undefined, {
+    latestPosition: null,
+    lastRankedPosition: null,
+    lastRankedOn: null,
+  }),
+];
+
 const listingSuggestions = (texts: string[]): KeywordSuggestion[] =>
   texts.map((text) => ({ text, strategy: "metadata" }));
 
@@ -2683,6 +3609,20 @@ export const SUGGESTIONS: Record<
   "app-2": {
     metadata: listingSuggestions(["habit streaks", "daily habits"]),
   },
+  [APP_TICKS_DETAIL.id]: {
+    metadata: listingSuggestions([
+      "deep focus",
+      "pomodoro timer",
+      "study sessions",
+      APP_TICKS_TRACKED_SUGGESTION,
+      "work sprints",
+      APP_TICKS_LONG_SUGGESTION,
+    ]),
+    reviews: [
+      { text: "calm timer", strategy: "reviews" },
+      { text: "break reminder", strategy: "reviews" },
+    ],
+  },
   "app-new": {
     metadata: listingSuggestions([
       "imported timer",
@@ -2718,6 +3658,8 @@ export const DATASETS: Record<string, AppDataset> = {
     changeImpact: APP_1_CHANGE_IMPACT,
     discovery: APP_1_DISCOVERY,
     comparison: APP_1_COMPARISON,
+    competitorAnalysis: APP_1_ANALYSIS,
+    visibilityCompare: APP_1_VISIBILITY_COMPARE,
   },
   "app-2": {
     detail: APP_2_DETAIL,
@@ -2759,7 +3701,7 @@ export const DATASETS: Record<string, AppDataset> = {
     detail: APP_BULK_DETAIL,
     summary: APP_2_SUMMARY,
     keywords: APP_BULK_KEYWORDS,
-    rankings: EMPTY_RANKINGS,
+    rankings: APP_BULK_RANKINGS,
     serpMovers: EMPTY_SERP_MOVERS,
     visibility: EMPTY_VISIBILITY,
     rankDistributionHistory: EMPTY_RANK_DISTRIBUTION_HISTORY,
@@ -2788,6 +3730,60 @@ export const DATASETS: Record<string, AppDataset> = {
     ratingsHistogram: EMPTY_RATINGS_HISTOGRAM,
     changes: EMPTY_CHANGES,
     changeImpact: emptyChangeImpact(APP_COMBOS_DETAIL),
+    discovery: EMPTY_DISCOVERY,
+    comparison: EMPTY_COMPARISON,
+  },
+  [APP_TICKS_DETAIL.id]: {
+    detail: APP_TICKS_DETAIL,
+    summary: APP_2_SUMMARY,
+    keywords: APP_TICKS_KEYWORDS,
+    rankings: EMPTY_RANKINGS,
+    serpMovers: EMPTY_SERP_MOVERS,
+    visibility: EMPTY_VISIBILITY,
+    rankDistributionHistory: EMPTY_RANK_DISTRIBUTION_HISTORY,
+    categoryRanks: EMPTY_CATEGORY_RANKS,
+    competitors: [],
+    reviews: EMPTY_REVIEWS,
+    ratingsHistory: EMPTY_RATINGS_HISTORY,
+    ratingsHistogram: EMPTY_RATINGS_HISTOGRAM,
+    changes: EMPTY_CHANGES,
+    changeImpact: emptyChangeImpact(APP_TICKS_DETAIL),
+    discovery: EMPTY_DISCOVERY,
+    comparison: EMPTY_COMPARISON,
+  },
+  [APP_MARKS_ID]: {
+    detail: APP_MARKS_DETAIL,
+    summary: APP_2_SUMMARY,
+    keywords: APP_MARKS_KEYWORDS,
+    rankings: EMPTY_RANKINGS,
+    serpMovers: EMPTY_SERP_MOVERS,
+    visibility: EMPTY_VISIBILITY,
+    rankDistributionHistory: EMPTY_RANK_DISTRIBUTION_HISTORY,
+    categoryRanks: EMPTY_CATEGORY_RANKS,
+    competitors: [],
+    reviews: EMPTY_REVIEWS,
+    ratingsHistory: EMPTY_RATINGS_HISTORY,
+    ratingsHistogram: EMPTY_RATINGS_HISTOGRAM,
+    changes: EMPTY_CHANGES,
+    changeImpact: emptyChangeImpact(APP_MARKS_DETAIL),
+    discovery: EMPTY_DISCOVERY,
+    comparison: EMPTY_COMPARISON,
+  },
+  "app-floor": {
+    detail: APP_FLOOR_DETAIL,
+    summary: APP_2_SUMMARY,
+    keywords: APP_FLOOR_KEYWORDS,
+    rankings: EMPTY_RANKINGS,
+    serpMovers: EMPTY_SERP_MOVERS,
+    visibility: EMPTY_VISIBILITY,
+    rankDistributionHistory: EMPTY_RANK_DISTRIBUTION_HISTORY,
+    categoryRanks: EMPTY_CATEGORY_RANKS,
+    competitors: [],
+    reviews: EMPTY_REVIEWS,
+    ratingsHistory: EMPTY_RATINGS_HISTORY,
+    ratingsHistogram: EMPTY_RATINGS_HISTOGRAM,
+    changes: EMPTY_CHANGES,
+    changeImpact: emptyChangeImpact(APP_FLOOR_DETAIL),
     discovery: EMPTY_DISCOVERY,
     comparison: EMPTY_COMPARISON,
   },
@@ -2916,6 +3912,9 @@ export const APP_REPRICED_PAID_ID = "app-repriced-paid";
 export const APP_FREE_AGAIN_ID = "app-free-again";
 export const APP_LOCALES_ID = "app-locales";
 export const APP_SUGGESTED_LOCALES_ID = "app-suggested-locales";
+export const APP_MANAGED_LOCALES_ID = "app-managed-locales";
+export const APP_UNLISTED_MANAGED_ID = "app-unlisted-managed";
+export const APP_IMPORT_FOCUS_ID = "app-import-focus";
 export const APP_RIVAL_ID = "app-rival";
 
 export interface LocalizationSeed {
@@ -2926,6 +3925,10 @@ export interface LocalizationSeed {
   }[];
   fields?: Partial<Record<AppStoreLocalization, string[]>>;
   tracked?: Record<string, string[]>;
+  storeManaged?: boolean;
+  storeSyncAt?: string | null;
+  storeImport?: "unavailable" | "available" | "following" | "paused";
+  pending?: boolean;
 }
 
 function localesDataset(id: string, name: string): AppDataset {
@@ -2941,14 +3944,341 @@ function localesDataset(id: string, name: string): AppDataset {
 }
 
 DATASETS[APP_LOCALES_ID] = localesDataset(APP_LOCALES_ID, "Locale Lab");
+DATASETS[APP_TICKS_FOCUS_ID] = {
+  ...DATASETS[APP_TICKS_DETAIL.id],
+  detail: { ...APP_TICKS_DETAIL, id: APP_TICKS_FOCUS_ID },
+  keywords: APP_TICKS_KEYWORDS.map((keyword) => ({ ...keyword })),
+};
+SUGGESTIONS[APP_TICKS_FOCUS_ID] = SUGGESTIONS[APP_TICKS_DETAIL.id];
+DATASETS[APP_TICKS_RIVAL_ID] = {
+  ...DATASETS[APP_TICKS_DETAIL.id],
+  detail: { ...APP_TICKS_DETAIL, id: APP_TICKS_RIVAL_ID, isCompetitor: true },
+  keywords: APP_TICKS_KEYWORDS.map((keyword) => ({ ...keyword })),
+};
+SUGGESTIONS[APP_TICKS_RIVAL_ID] = SUGGESTIONS[APP_TICKS_DETAIL.id];
 DATASETS[APP_SUGGESTED_LOCALES_ID] = localesDataset(
   APP_SUGGESTED_LOCALES_ID,
   "Market Lab",
+);
+DATASETS[APP_MANAGED_LOCALES_ID] = localesDataset(
+  APP_MANAGED_LOCALES_ID,
+  "Managed Lab",
+);
+DATASETS[APP_UNLISTED_MANAGED_ID] = localesDataset(
+  APP_UNLISTED_MANAGED_ID,
+  "Unlisted Lab",
+);
+DATASETS[APP_IMPORT_FOCUS_ID] = localesDataset(
+  APP_IMPORT_FOCUS_ID,
+  "Import Lab",
 );
 const rivalDataset = localesDataset(APP_RIVAL_ID, "Rival Lab");
 DATASETS[APP_RIVAL_ID] = {
   ...rivalDataset,
   detail: { ...rivalDataset.detail, isCompetitor: true },
+};
+
+export const APP_FEW_RATINGS_ID = "app-few-ratings";
+export const APP_UNRATED_ID = "app-unrated";
+
+function ratedDataset(
+  id: string,
+  name: string,
+  ratingAvg: number,
+  ratingCount: number,
+): AppDataset {
+  const base = localesDataset(id, name);
+  const snapshot = base.detail.latestSnapshot;
+  return {
+    ...base,
+    detail: {
+      ...base.detail,
+      latestSnapshot: snapshot && { ...snapshot, ratingAvg, ratingCount },
+    },
+  };
+}
+
+DATASETS[APP_FEW_RATINGS_ID] = ratedDataset(
+  APP_FEW_RATINGS_ID,
+  "Few Ratings Lab",
+  4.3,
+  10,
+);
+DATASETS[APP_UNRATED_ID] = ratedDataset(APP_UNRATED_ID, "Unrated Lab", 0, 0);
+
+export const APP_NEW_RATINGS_ID = "app-new-ratings";
+
+const NEW_RATINGS_LATEST = GROWING_RATINGS_HISTORY.points.at(-1);
+
+DATASETS[APP_NEW_RATINGS_ID] = {
+  ...ratedDataset(
+    APP_NEW_RATINGS_ID,
+    "New Ratings Lab",
+    NEW_RATINGS_LATEST?.ratingAvg ?? 0,
+    NEW_RATINGS_LATEST?.ratingCount ?? 0,
+  ),
+  ratingsHistory: GROWING_RATINGS_HISTORY,
+};
+
+export const BENCHMARK_ID_PREFIX = "bench-";
+
+export const BENCHMARK_MEANS: readonly (number | null)[] = [
+  4.2,
+  4.4,
+  4.6,
+  null,
+  null,
+  4.3,
+  4.5,
+  4.1,
+  4.8,
+  4.0,
+  4.9,
+];
+
+const BENCHMARK_START = { daysAgo: 30, count: 3000, average: 4.1 };
+const BENCHMARK_DAILY = 30;
+const BENCHMARK_DAYS = 30;
+
+const thinBenchmarkDay = (day: number): number => (day % 10 === 9 ? 1 : 0);
+
+const benchmarkId = (index: number): string =>
+  `${BENCHMARK_ID_PREFIX}${index + 1}`;
+
+function benchmarkHistory(mean: number | null): RatingsHistory {
+  return {
+    points: grownRatingsPoints(
+      BENCHMARK_START,
+      Array.from({ length: BENCHMARK_DAYS }, (_, day) =>
+        mean === null ? thinBenchmarkDay(day) : BENCHMARK_DAILY,
+      ),
+      mean ?? BENCHMARK_START.average,
+    ),
+  };
+}
+
+function benchmarkRival(
+  id: string,
+  name: string,
+  store: Store,
+  history: RatingsHistory,
+): CompetitorItem {
+  const latest = history.points.at(-1);
+  const base = ratedDataset(
+    id,
+    name,
+    latest?.ratingAvg ?? 0,
+    latest?.ratingCount ?? 0,
+  );
+  DATASETS[id] = {
+    ...base,
+    detail: { ...base.detail, store, isCompetitor: true },
+    ratingsHistory: history,
+  };
+  return { id, store, name, iconUrl: null, latestSnapshot: null };
+}
+
+const BENCHMARK_RIVALS = BENCHMARK_MEANS.map((mean, index) =>
+  benchmarkRival(
+    benchmarkId(index),
+    `Bench Rival ${index + 1}`,
+    "APP_STORE",
+    benchmarkHistory(mean),
+  ),
+);
+
+function benchmarkOwner(
+  id: string,
+  name: string,
+  store: Store,
+  competitors: readonly CompetitorItem[],
+  history: RatingsHistory,
+): void {
+  const latest = history.points.at(-1);
+  const base = ratedDataset(
+    id,
+    name,
+    latest?.ratingAvg ?? 0,
+    latest?.ratingCount ?? 0,
+  );
+  DATASETS[id] = {
+    ...base,
+    detail: { ...base.detail, store, competitors: [...competitors] },
+    competitors: [...competitors],
+    ratingsHistory: history,
+  };
+}
+
+const rivalsAt = (indexes: readonly number[]) =>
+  indexes.map((index) => BENCHMARK_RIVALS[index]);
+
+export const APP_BENCHMARK_ID = "app-benchmark";
+export const APP_BENCHMARK_THIN_ID = "app-benchmark-thin";
+export const APP_BENCHMARK_TWO_ID = "app-benchmark-two";
+export const APP_BENCHMARK_CROWDED_ID = "app-benchmark-crowded";
+export const APP_BENCHMARK_PLAY_ID = "app-benchmark-play";
+
+benchmarkOwner(
+  APP_BENCHMARK_ID,
+  "Benchmark Lab",
+  "APP_STORE",
+  rivalsAt([0, 1, 2, 3]),
+  GROWING_RATINGS_HISTORY,
+);
+benchmarkOwner(
+  APP_BENCHMARK_THIN_ID,
+  "Thin Benchmark Lab",
+  "APP_STORE",
+  rivalsAt([0, 1, 3, 4]),
+  GROWING_RATINGS_HISTORY,
+);
+benchmarkOwner(
+  APP_BENCHMARK_TWO_ID,
+  "Two Rivals Lab",
+  "APP_STORE",
+  rivalsAt([0, 1]),
+  GROWING_RATINGS_HISTORY,
+);
+benchmarkOwner(
+  APP_BENCHMARK_CROWDED_ID,
+  "Crowded Benchmark Lab",
+  "APP_STORE",
+  BENCHMARK_RIVALS,
+  GROWING_RATINGS_HISTORY,
+);
+
+const middleOf = (values: readonly number[]): number => {
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+export const BENCHMARK_FIRST_FOUR_MEDIAN = middleOf(
+  BENCHMARK_MEANS.slice(0, 4).flatMap((mean) => (mean === null ? [] : [mean])),
+);
+
+const PLAY_BENCHMARK_MIXES = [
+  splitStars(30, [2, 1, 2, 10, 15]),
+  splitStars(30, [1, 0, 2, 7, 20]),
+  splitStars(30, [0, 0, 1, 4, 25]),
+] as const;
+
+const PLAY_BENCHMARK_RIVALS = PLAY_BENCHMARK_MIXES.map((mix, index) =>
+  benchmarkRival(
+    `${BENCHMARK_ID_PREFIX}play-${index + 1}`,
+    `Play Bench Rival ${index + 1}`,
+    "GOOGLE_PLAY",
+    {
+      points: grownStarCounts(
+        {
+          daysAgo: BENCHMARK_DAYS,
+          counts: splitStars(3000, [2, 3, 5, 20, 70]),
+        },
+        Array.from({ length: BENCHMARK_DAYS }, () => mix),
+      ),
+    },
+  ),
+);
+
+export const PLAY_BENCHMARK_MEDIAN = middleOf(
+  PLAY_BENCHMARK_MIXES.map(starMean),
+);
+
+benchmarkOwner(
+  APP_BENCHMARK_PLAY_ID,
+  "Play Benchmark Lab",
+  "GOOGLE_PLAY",
+  PLAY_BENCHMARK_RIVALS,
+  GROWING_PLAY_HISTORY,
+);
+
+export const APP_DRAFT_LOCALES_ID = "app-draft-locales";
+export const APP_PL_NATIVE_ID = "app-pl-native";
+export const APP_DE_ENGLISH_ID = "app-de-english";
+export const APP_DE_US_ENGLISH_ID = "app-de-us-english";
+export const APP_PENDING_LOCALES_ID = "app-pending-locales";
+
+DATASETS[APP_DRAFT_LOCALES_ID] = localesDataset(
+  APP_DRAFT_LOCALES_ID,
+  "Draft Lab",
+);
+
+const pendingLocales = localesDataset(APP_PENDING_LOCALES_ID, "Pending Lab");
+DATASETS[APP_PENDING_LOCALES_ID] = {
+  ...pendingLocales,
+  detail: { ...pendingLocales.detail, country: "pl" },
+};
+
+const plNative = localesDataset(APP_PL_NATIVE_ID, "Dzienniczek");
+DATASETS[APP_PL_NATIVE_ID] = {
+  ...plNative,
+  detail: { ...plNative.detail, country: "pl", defaultLocalization: "pl" },
+};
+
+const deEnglish = localesDataset(APP_DE_ENGLISH_ID, "Overcast Lab");
+DATASETS[APP_DE_ENGLISH_ID] = {
+  ...deEnglish,
+  detail: { ...deEnglish.detail, country: "de", defaultLocalization: "en-GB" },
+};
+
+const deUsEnglish = localesDataset(APP_DE_US_ENGLISH_ID, "Family Lab");
+DATASETS[APP_DE_US_ENGLISH_ID] = {
+  ...deUsEnglish,
+  detail: {
+    ...deUsEnglish.detail,
+    country: "de",
+    defaultLocalization: "en-US",
+  },
+};
+
+export const APP_TARGETS_ID = "app-targets";
+export const APP_TARGETS_FOCUS_ID = "app-targets-focus";
+
+for (const id of [APP_TARGETS_ID, APP_TARGETS_FOCUS_ID]) {
+  DATASETS[id] = {
+    ...DATASETS["app-1"],
+    detail: { ...APP_1_DETAIL, id, name: "Target Lab" },
+    keywords: APP_1_KEYWORDS.map((keyword) => ({ ...keyword })),
+  };
+}
+
+export const APP_FIELD_PROPOSAL_ID = "app-field-proposal";
+export const APP_FIELD_PROPOSAL_RIVAL_ID = "app-field-proposal-rival";
+export const FIELD_PROPOSAL_NOT_STOREFRONT = "cu";
+
+const FIELD_PROPOSAL_KEYWORDS: ReadonlyArray<readonly [string, string]> = [
+  ["deep work", "us"],
+  ["focus", "us"],
+  ["pomodoro", "us"],
+  ["timer", "us"],
+  ["zen", "us"],
+  ["trabajo profundo", "mx"],
+  ["deep work", "mx"],
+  ["focus", FIELD_PROPOSAL_NOT_STOREFRONT],
+];
+
+function fieldProposalDataset(id: string, name: string): AppDataset {
+  return {
+    ...localesDataset(id, name),
+    keywords: FIELD_PROPOSAL_KEYWORDS.map(([text, country], index) =>
+      manualKeyword(id, text, country, index + 1),
+    ),
+  };
+}
+
+DATASETS[APP_FIELD_PROPOSAL_ID] = fieldProposalDataset(
+  APP_FIELD_PROPOSAL_ID,
+  "Proposal Lab",
+);
+const proposalRival = fieldProposalDataset(
+  APP_FIELD_PROPOSAL_RIVAL_ID,
+  "Proposal Rival",
+);
+DATASETS[APP_FIELD_PROPOSAL_RIVAL_ID] = {
+  ...proposalRival,
+  detail: { ...proposalRival.detail, isCompetitor: true },
 };
 
 DATASETS[APP_PAID_TOP_CHART_ID] = categoryDataset(
@@ -3133,6 +4463,51 @@ DATASETS[APP_TAGS_ID] = {
   })),
 };
 
+export const APP_TRANSLATED_DISCOVERY_STATES_ID = "app-translated-states";
+export const APP_TRANSLATED_DISCOVERY_TRACK_ID = "app-translated-track";
+
+for (const [id, name] of [
+  [APP_TRANSLATED_DISCOVERY_STATES_ID, "Discovery States Lab"],
+  [APP_TRANSLATED_DISCOVERY_TRACK_ID, "Discovery Track Lab"],
+] as const) {
+  DATASETS[id] = {
+    ...DATASETS["app-1"],
+    detail: { ...APP_1_DETAIL, id, name },
+  };
+}
+
+export const APP_CLASS_ID = "app-class";
+
+DATASETS[APP_CLASS_ID] = {
+  ...DATASETS[APP_TAGS_ID],
+  detail: { ...APP_1_DETAIL, id: APP_CLASS_ID, name: "Class Lab" },
+  keywords: structuredClone(DATASETS[APP_TAGS_ID].keywords),
+};
+
+export const APP_CLASS_FOCUS_ID = "app-class-focus";
+
+DATASETS[APP_CLASS_FOCUS_ID] = {
+  ...DATASETS[APP_TAGS_ID],
+  detail: { ...APP_1_DETAIL, id: APP_CLASS_FOCUS_ID, name: "Class Focus Lab" },
+  keywords: structuredClone(DATASETS[APP_TAGS_ID].keywords),
+};
+
+export const APP_BULK_BAR_ID = "app-bulk-bar";
+
+DATASETS[APP_BULK_BAR_ID] = {
+  ...DATASETS[APP_TAGS_ID],
+  detail: { ...APP_1_DETAIL, id: APP_BULK_BAR_ID, name: "Bulk Bar Lab" },
+  keywords: structuredClone(DATASETS[APP_TAGS_ID].keywords),
+};
+
+export const APP_BULK_FOCUS_ID = "app-bulk-focus";
+
+DATASETS[APP_BULK_FOCUS_ID] = {
+  ...DATASETS[APP_TAGS_ID],
+  detail: { ...APP_1_DETAIL, id: APP_BULK_FOCUS_ID, name: "Bulk Focus Lab" },
+  keywords: structuredClone(DATASETS[APP_TAGS_ID].keywords),
+};
+
 export const APP_REPLIES_ID = "app-replies";
 
 DATASETS[APP_REPLIES_ID] = {
@@ -3161,6 +4536,13 @@ DATASETS[APP_GP_POSTING_ID] = {
   detail: { ...APP_GP_DETAIL, id: APP_GP_POSTING_ID, name: "Posting Lab" },
 };
 
+export const APP_GP_NO_TERMS_ID = "app-gp-no-terms";
+
+DATASETS[APP_GP_NO_TERMS_ID] = {
+  ...DATASETS["app-gp"],
+  detail: { ...APP_GP_DETAIL, id: APP_GP_NO_TERMS_ID, name: "No Terms Lab" },
+};
+
 export const APP_IMPORT_ID = "app-import";
 
 DATASETS[APP_IMPORT_ID] = {
@@ -3177,6 +4559,113 @@ DATASETS[APP_IPAD_ONLY_DETAIL.id] = {
 
 export const INITIAL_APPS: AppListItem[] = [APP_1, APP_2, APP_LONG, APP_GP];
 
+const curve = (values: number[]) =>
+  values.map((visibility, index) => ({
+    date: utcDaysAgo(values.length - 1 - index),
+    visibility,
+  }));
+
+const FOCUS_TIMER_TREND = curve([
+  51.2, 51.9, 52.4, 52.1, 53.3, 54, 54.8, 54.2, 55.6, 56.1, 57, 56.4, 57.3,
+  57.9, 58.8, 58.1, 57.2, 57.8, 58.6, 58.3, 57.6, 57.1, 57.4, 58.2, 59.1, 59.8,
+  60.9, 61.4, 61.8, 62.4,
+]);
+
+const TOMATO_CLOCK_TREND = curve([
+  19.8, 20.1, 20.6, 20.2, 21, 21.4, 20.9, 21.6, 22.1, 21.7, 22.4, 22.9, 22.3,
+  22.8, 23.2, 22.6, 22.1, 21.8, 22.2, 22.7, 21.9, 21.6, 21.8, 22.3, 22.9, 23.4,
+  23.9, 24.2, 24.5, 24.8,
+]);
+
+export const PORTFOLIO_VISIBILITY: PortfolioVisibility = {
+  current: 47.3,
+  delta7d: 2.9,
+};
+
+const HISTORY_SPAN: Record<PortfolioHistoryDays, number> = {
+  7: 2.9,
+  30: 9.9,
+  90: 16.4,
+};
+
+const HISTORY_TOP10 = 7;
+
+const ripple = (index: number): number =>
+  Math.round(
+    (0.7 * Math.sin(index * 1.3) + 0.4 * Math.sin(index * 0.55)) * 10,
+  ) / 10;
+
+export interface HistoryEnding {
+  visibility: number;
+  top10: number;
+  span?: number;
+}
+
+function historyPoints(
+  days: PortfolioHistoryDays,
+  ending: HistoryEnding & { daysAgo: number },
+): PortfolioHistoryPoint[] {
+  const span = ending.span ?? HISTORY_SPAN[days];
+  return Array.from({ length: days }, (_, index) => {
+    const last = index === days - 1;
+    const progress = index / (days - 1);
+    const visibility = ending.visibility - span * (1 - progress);
+    return {
+      date: utcDaysAgo(ending.daysAgo + days - 1 - index),
+      visibility: last
+        ? ending.visibility
+        : Math.round((visibility + ripple(index)) * 10) / 10,
+      top10: last
+        ? ending.top10
+        : Math.max(0, ending.top10 - 3 + Math.floor(3.5 * progress)),
+      climbed: index === 0 ? 0 : (index * 7) % 4,
+      fell: index === 0 ? 0 : (index * 5) % 3,
+    };
+  });
+}
+
+export function portfolioHistoryOf(
+  days: PortfolioHistoryDays,
+  ending: HistoryEnding = {
+    visibility: PORTFOLIO_VISIBILITY.current,
+    top10: HISTORY_TOP10,
+  },
+): Pick<PortfolioHistory, "days" | "points" | "previous"> {
+  const points = historyPoints(days, { ...ending, daysAgo: 0 });
+  return {
+    days,
+    points,
+    previous: historyPoints(days, {
+      ...ending,
+      visibility: points[0].visibility - 0.6,
+      top10: Math.max(1, points[0].top10 - 1),
+      daysAgo: days,
+    }),
+  };
+}
+
+export const portfolioRangeDeltasOf = (
+  days: PortfolioHistoryDays,
+): { visibility: number; top10: number } =>
+  rangeDeltasOf(portfolioHistoryOf(days).points);
+
+export function rangeDeltasOf(points: PortfolioHistoryPoint[]): {
+  visibility: number;
+  top10: number;
+} {
+  const first = points[0];
+  const last = points[points.length - 1];
+  return {
+    visibility: Math.round((last.visibility - first.visibility) * 10) / 10,
+    top10: last.top10 - first.top10,
+  };
+}
+
+export const EMPTY_PORTFOLIO_VISIBILITY: PortfolioVisibility = {
+  current: 0,
+  delta7d: null,
+};
+
 export const PORTFOLIO: PortfolioSummary = {
   apps: [
     {
@@ -3189,10 +4678,11 @@ export const PORTFOLIO: PortfolioSummary = {
       groupId: null,
       groupName: null,
       visibility: { current: 62.4, delta7d: 5 },
-      sparkline: APP_1_VISIBILITY.points,
+      sparkline: FOCUS_TIMER_TREND,
       trackedKeywords: 5,
       competitors: 1,
       lastCapturedAt: utcTimestampDaysAgo(0),
+      discoveries: APP_1_DISCOVERY_COUNT,
     },
     {
       id: "app-2",
@@ -3208,6 +4698,7 @@ export const PORTFOLIO: PortfolioSummary = {
       trackedKeywords: 0,
       competitors: 0,
       lastCapturedAt: utcTimestampDaysAgo(1),
+      discoveries: { open: 0, ranked: 0 },
     },
     {
       id: "app-1-de",
@@ -3234,7 +4725,7 @@ export const PORTFOLIO: PortfolioSummary = {
       groupId: null,
       groupName: null,
       visibility: { current: 24.8, delta7d: 3 },
-      sparkline: APP_GP_VISIBILITY.points,
+      sparkline: TOMATO_CLOCK_TREND,
       trackedKeywords: 3,
       competitors: 1,
       lastCapturedAt: utcTimestampDaysAgo(0),
@@ -3242,6 +4733,7 @@ export const PORTFOLIO: PortfolioSummary = {
   ],
   groups: [],
   totals: { apps: 4, competitors: 2, trackedKeywords: 11, changes7d: 3 },
+  visibility: PORTFOLIO_VISIBILITY,
 };
 
 export const APP_1_KEYWORD_COUNTRIES: KeywordCountrySummary[] = [
@@ -3309,6 +4801,7 @@ export const BUDGET: DailyBudget = {
       total: 21,
       capacityPerDay: 21600,
       utilization: 0.001,
+      discovery: { checksPerWeek: 40, requestsPerWeek: 40 },
     },
     {
       store: "GOOGLE_PLAY",
@@ -3320,8 +4813,10 @@ export const BUDGET: DailyBudget = {
       total: 0,
       capacityPerDay: 14400,
       utilization: 0,
+      discovery: { checksPerWeek: 0, requestsPerWeek: 0 },
     },
   ],
+  discovery: { checksPerWeek: 40, requestsPerWeek: 40 },
   quota: {
     plan: "indie",
     apps: { used: 3, limit: 5 },
@@ -3342,6 +4837,12 @@ export const HOT_BUDGET: DailyBudget = {
 };
 
 export const MARKET_BUDGET: DailyBudget = { ...BUDGET, marketListings: 3 };
+
+export const UNDISCOVERED_BUDGET: DailyBudget = {
+  ...BUDGET,
+  discovery: undefined,
+  stores: BUDGET.stores.map((store) => ({ ...store, discovery: undefined })),
+};
 
 export const LAPSED_BUDGET: DailyBudget = {
   ...BUDGET,
@@ -3479,15 +4980,23 @@ export const RECENT_CHANGES: ChangeTimeline = {
   ],
 };
 
+export const VARIED_RECENT_CHANGES: ChangeTimeline = {
+  events: RECENT_CHANGES.events.map((event) =>
+    event.field === "version" ? { ...event, field: "subtitle" } : event,
+  ),
+};
+
 export const WEBHOOKS: WebhookItem[] = [
   {
     id: "hook-1",
     url: "https://hooks.example.com/services/T0000000/B0000000/asobeast-alerts",
     events: ["metadata.changed", "rank.dropped", "review.negative"],
+    reviewScores: [],
     active: true,
     hasSecret: true,
     createdAt: utcTimestampDaysAgo(5),
     channel: "generic",
+    ratingDropTenths: 1,
   },
 ];
 
@@ -3496,11 +5005,29 @@ export const EMAIL_ALERTS: EmailAlertItem[] = [
     id: "email-1",
     email: "ops@example.com",
     events: ["metadata.changed", "rank.dropped"],
+    reviewScores: [],
     active: true,
     confirmed: true,
     createdAt: utcTimestampDaysAgo(3),
+    ratingDropTenths: 1,
   },
 ];
+
+export const ESSENTIAL_ALERT_COOKIE = "e2e-essential-alert";
+
+export const ESSENTIAL_ALERT: EmailAlertItem = {
+  id: "email-essential",
+  email: "owner@example.com",
+  events: [...ESSENTIAL_ALERT_EVENTS],
+  reviewScores: [],
+  active: true,
+  confirmed: true,
+  createdAt: utcTimestampDaysAgo(1),
+  confirmDrops: true,
+  ratingDropTenths: 1,
+  rankDropThreshold: 10,
+  essential: true,
+};
 
 export const WEBHOOK_PAIR_COOKIE = "e2e-webhook-pair";
 
@@ -4398,6 +5925,21 @@ export const UNREAD_MARKET_COVERAGE_ROW: KeywordCoverageRow = {
   listingCountry: "fr",
 };
 
+export const WORDS_SPLIT_COOKIE = "e2e_words_split_coverage";
+
+export const WORDS_SPLIT_COVERAGE_ROW: KeywordCoverageRow = {
+  keywordId: "kw-split",
+  text: "study focus",
+  bucket: null,
+  fields: [
+    { field: "title", covered: false },
+    { field: "subtitle", covered: false },
+    { field: "keywordField", covered: false },
+  ],
+  uncovered: false,
+  wordsSplit: true,
+};
+
 export const APP_1_SCREENSHOTS: AppScreenshots = {
   appId: "app-1",
   store: "APP_STORE",
@@ -4454,8 +5996,26 @@ export const APP_1_PL_LOCALIZED_SCREENSHOTS: AppScreenshots = {
   ],
 };
 
+const playScreenshotUrl = (position: number): string =>
+  `https://play-lh.googleusercontent.com/e2e-tomato-${position}=w526-h296`;
+
+export const APP_GP_SCREENSHOTS: AppScreenshots = {
+  appId: "app-gp",
+  store: "GOOGLE_PLAY",
+  snapshotId: "snap-gp",
+  capturedAt: utcTimestampDaysAgo(0),
+  reading: "unsupported",
+  screenshots: [1, 2, 3].map((position) => ({
+    position,
+    url: playScreenshotUrl(position),
+    caption: null,
+    status: "skipped",
+  })),
+};
+
 export const SCREENSHOTS: Record<string, AppScreenshots> = {
   "app-1": APP_1_SCREENSHOTS,
+  "app-gp": APP_GP_SCREENSHOTS,
 };
 
 export const emptyScreenshots = (
@@ -4499,7 +6059,7 @@ const playCoverageRow = (
 });
 
 const AR_DESCRIPTION =
-  "تسوق الملابس والإلكترونيات ومنتجات المنزل من متجر واحد. شحن سريع إلى باب بيتك، ودفع آمن عند الاستلام، وعروض جديدة كل يوم. SHOP, SAVE & ENJOY مع تطبيق سوق.";
+  "تسوق الملابس والإلكترونيات ومنتجات المنزل من متجر واحد. شحن سريع إلى باب بيتك، ودفع آمن عند الاستلام، وعروض جديدة كل يوم. SHOP, SAVE & ENJOY مع تطبيق سوق. وعروض يومية وعروض أسبوعية.";
 
 export const APP_AR_METADATA_AUDIT: MetadataAuditResult = {
   appId: APP_AR_ID,
@@ -4596,8 +6156,8 @@ export const APP_FR_DETAIL: AppDetail = {
 const FR_SHORT_DESCRIPTION =
   "Vendre tes vêtements de seconde main, acheter des vêtements sans frais";
 
-const FR_DESCRIPTION =
-  "Vinted est la première communauté de mode d'occasion. Vends les vêtements que tu ne portes plus, trouve des pièces uniques à petit prix et profite d'une livraison simple et sécurisée.";
+export const FR_DESCRIPTION =
+  "Vinted est la première communauté de mode d'occasion. Vends les vêtements que tu ne portes plus, trouve des pièces uniques à petit prix et profite d'une livraison simple et sécurisée. Vends, achète et échange des vêtements, des chaussures et des accessoires de mode d'occasion. Des milliers de vêtements arrivent chaque jour.";
 
 export const APP_FR_METADATA_AUDIT: MetadataAuditResult = {
   appId: APP_FR_ID,
@@ -4759,6 +6319,9 @@ DATASETS[APP_HE_ID] = {
   changeImpact: emptyChangeImpact(APP_HE_DETAIL),
 };
 
+export const PLAY_DESCRIPTION_DRAFT =
+  "Focus Timer keeps every study session and deep work block on track.";
+
 export const METADATA_DRAFTS: MetadataDraft[] = [
   {
     field: "title",
@@ -4784,10 +6347,18 @@ export const METADATA_DRAFTS: MetadataDraft[] = [
     issues: [],
     rationale: "Covers uncovered terms.",
   },
+  {
+    field: "description",
+    value: PLAY_DESCRIPTION_DRAFT,
+    chars: PLAY_DESCRIPTION_DRAFT.length,
+    limit: 4000,
+    issues: [],
+    rationale: "Repeats the primary keywords in the first lines.",
+  },
 ];
 
-const LONG_DESCRIPTION =
-  "Deep Focus Timer turns every study session, deep work block and quiet reading hour into a calm, measurable routine that keeps you away from notifications, tabs and the endless scroll while the timer runs.";
+export const LONG_DESCRIPTION =
+  "Deep Focus Timer turns every study session, deep work block and quiet reading hour into a calm, measurable routine that keeps you away from notifications, tabs and the endless scroll while the timer runs. Plan your day with a productivity app built for calm minds. A quiet routine, a quiet desk and a quiet phone make a calm productivity app feel natural.";
 
 const LONG_KEYWORD_FIELD =
   "focus,pomodoro,study,deepwork,productivity,concentration,habit,routine,planner,tracker,quiet,calm";
@@ -4943,6 +6514,9 @@ export const INITIAL_LOCALIZATION_SEEDS: Record<string, LocalizationSeed> = {
       "es-MX": ["temporizador", "enfoque"],
     },
   },
+  [APP_DE_US_ENGLISH_ID]: {
+    shipped: [{ localization: "en-GB", origin: "detected" }],
+  },
 };
 
 export const METADATA_AUDIT_PL_LOCALIZED: MetadataAuditResult = {
@@ -5002,7 +6576,27 @@ export const METADATA_AUDITS: Record<string, MetadataAuditResult> = {
 
 METADATA_AUDITS[APP_LOCALES_ID] = METADATA_AUDIT;
 METADATA_AUDITS[APP_SUGGESTED_LOCALES_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_MANAGED_LOCALES_ID] = {
+  ...METADATA_AUDIT,
+  keywordFieldSuggestion: {
+    value: "focus,timer,habits",
+    charactersUsed: 18,
+    charactersLimit: 100,
+    addedTerms: ["habits"],
+    localization: "en-US",
+  },
+};
 METADATA_AUDITS[APP_RIVAL_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_UNLISTED_MANAGED_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_IMPORT_FOCUS_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_FIELD_PROPOSAL_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_DRAFT_LOCALES_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_PL_NATIVE_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_PENDING_LOCALES_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_DE_ENGLISH_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_DE_US_ENGLISH_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_TARGETS_ID] = METADATA_AUDIT;
+METADATA_AUDITS[APP_TARGETS_FOCUS_ID] = METADATA_AUDIT;
 
 export const APP_READS_ID = "app-reads";
 
@@ -5122,16 +6716,6 @@ const recommendation = (
 
 const APP_STORE_LIMITATIONS = [
   {
-    id: "preview-video",
-    label: "App previews",
-    detail: "asobeast cannot see App Store previews.",
-  },
-  {
-    id: "promotional-text",
-    label: "Promotional text",
-    detail: "Not in the data asobeast reads.",
-  },
-  {
     id: "review-replies",
     label: "Replies to reviews",
     detail: "The App Store review feed carries no developer replies.",
@@ -5171,10 +6755,10 @@ const CREATIVE_SCREENSHOTS = [
 export const APP_AUDIT: AppAuditResult = {
   appId: "app-1",
   store: "APP_STORE",
-  overall: 71.8,
-  coveredWeight: 90,
+  overall: 74.2,
+  coveredWeight: 95,
   totalWeight: 110,
-  rubricVersion: "v2",
+  rubricVersion: "v3",
   grade: "B",
   confidence: 0.82,
   potential: 86.4,
@@ -5265,10 +6849,15 @@ export const APP_AUDIT: AppAuditResult = {
         { kind: "ai", source: "ai" },
       ),
     ]),
-    auditFactor("previewVideo", "Preview video", 5, null, "conversion", [], {
-      availability: "not-measurable",
-      confidence: 0,
-    }),
+    auditFactor("previewVideo", "Preview video", 5, 10, "conversion", [
+      auditCheck(
+        "preview-video-present",
+        "Preview video present",
+        "pass",
+        10,
+        "The store page shows 2 preview videos.",
+      ),
+    ]),
     auditFactor("ratings", "Ratings & reviews", 15, 8.2, "conversion", [
       auditCheck(
         "ratings-average",
@@ -5312,6 +6901,86 @@ export const APP_AUDIT: AppAuditResult = {
     ]),
   ],
   limitations: APP_STORE_LIMITATIONS,
+  readiness: {
+    items: [
+      {
+        id: "preview-video",
+        label: "Preview video",
+        status: "pass",
+        detail: "The store page shows 2 preview videos.",
+        link: {
+          href: "#factors-conversion",
+          label: "Where the audit scores it",
+        },
+      },
+      {
+        id: "in-app-events",
+        label: "In-app events",
+        status: "pass",
+        detail: "The store page lists 1 in-app event.",
+        link: {
+          href: "https://developer.apple.com/app-store/in-app-events/",
+          label: "About in-app events",
+        },
+      },
+      {
+        id: "nominations",
+        label: "Nominations",
+        status: "pass",
+        detail: "Submitted 45 days before the publish window.",
+        link: null,
+      },
+      {
+        id: "promotional-text",
+        label: "Promotional text",
+        status: "warn",
+        detail: "Promotional text is set for 19 of 21 localizations.",
+        link: null,
+      },
+      {
+        id: "rating",
+        label: "Average rating",
+        status: "pass",
+        detail: "Average rating is 4.60.",
+        link: {
+          href: "#factors-conversion",
+          label: "Where the audit scores it",
+        },
+      },
+      {
+        id: "update-recency",
+        label: "Update recency",
+        status: "pass",
+        detail: "The last update was 12 days ago.",
+        link: {
+          href: "#factors-conversion",
+          label: "Where the audit scores it",
+        },
+      },
+      {
+        id: "localizations",
+        label: "Localizations",
+        status: "unmeasurable",
+        detail: null,
+        link: {
+          href: "#factors-conversion",
+          label: "Where the audit scores it",
+        },
+      },
+      {
+        id: "screenshots",
+        label: "Screenshots",
+        status: "pass",
+        detail: "8 of 8 recommended screenshots used.",
+        link: {
+          href: "#factors-conversion",
+          label: "Where the audit scores it",
+        },
+      },
+    ],
+    editorial: { stories: 1, editorsChoiceBadge: true },
+    extractAsOf: "2026-11-14",
+  },
   unlocks: [
     {
       kind: "keyword-field",
@@ -5428,6 +7097,7 @@ export const PLAY_AUDIT: AppAuditResult = {
   appId: "app-gp",
   store: "GOOGLE_PLAY",
   totalWeight: 105,
+  readiness: undefined,
   limitations: PLAY_LIMITATIONS,
   recommendations: {
     quickWins: [
@@ -5570,11 +7240,35 @@ export const PLAY_AUDIT: AppAuditResult = {
 
 export const AUDIT_HISTORY_POINTS = [
   {
-    date: utcDaysAgo(1),
+    date: utcDaysAgo(7),
+    overall: 62.4,
+    coveredWeight: 90,
+    totalWeight: 110,
+    rubricVersion: "v1",
+    confidence: 0.78,
+  },
+  {
+    date: utcDaysAgo(5),
+    overall: 65.1,
+    coveredWeight: 90,
+    totalWeight: 110,
+    rubricVersion: "v1",
+    confidence: 0.8,
+  },
+  {
+    date: utcDaysAgo(3),
     overall: 68.4,
     coveredWeight: 90,
     totalWeight: 110,
     rubricVersion: "v2",
+    confidence: 0.82,
+  },
+  {
+    date: utcDaysAgo(1),
+    overall: 74.2,
+    coveredWeight: 95,
+    totalWeight: 110,
+    rubricVersion: "v3",
     confidence: 0.82,
   },
 ];

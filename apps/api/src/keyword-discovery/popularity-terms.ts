@@ -1,0 +1,22 @@
+import { tokenize } from '@asobeast/shared';
+import { usableFor } from '../keywords/extraction';
+
+export interface PopularityTerm {
+  term: string;
+  popularity: number;
+}
+
+const byPopularity = (a: PopularityTerm, b: PopularityTerm): number =>
+  b.popularity - a.popularity || a.term.localeCompare(b.term);
+
+export function overlappingTerms(
+  terms: readonly PopularityTerm[],
+  listingTexts: readonly string[],
+  languages: readonly string[],
+): PopularityTerm[] {
+  const isUsable = usableFor(languages);
+  const listingWords = new Set(listingTexts.flatMap(tokenize).filter(isUsable));
+  return terms
+    .filter(({ term }) => tokenize(term).some((word) => listingWords.has(word)))
+    .sort(byPopularity);
+}

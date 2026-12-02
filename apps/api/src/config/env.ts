@@ -10,6 +10,11 @@ import { assertProductionSafety } from './production-safety';
 import { assertSmtpDkimConfiguration } from './smtp-dkim-config';
 import { TrustedProxyHops } from './trusted-proxy';
 
+const DEFAULT_ORIGIN_WITH_ADDRESS = /^http:\/\/localhost:(?!\d+$).*:\d+$/;
+
+const builtFromPortAddress = (origin: string): boolean =>
+  DEFAULT_ORIGIN_WITH_ADDRESS.test(origin);
+
 /**
  * Typed environment configuration.
  *
@@ -18,13 +23,17 @@ import { TrustedProxyHops } from './trusted-proxy';
  * (for example `PORT=abc`) throws a clear error at startup. Numbers are coerced
  * from their string env representation.
  */
-const optionalText = z.preprocess(
-  (value) =>
-    typeof value === 'string' && value.trim().length > 0
-      ? value.trim()
-      : undefined,
-  z.string().optional(),
-);
+const blankAsUndefined = (value: unknown): unknown =>
+  typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : undefined;
+
+const optionalText = z.preprocess(blankAsUndefined, z.string().optional());
+
+const carriesNoCredentials = (value: string): boolean => {
+  const url = URL.parse(value);
+  return url === null || (url.username === '' && url.password === '');
+};
 
 const isCronPattern = (value: string): boolean => {
   try {
@@ -76,6 +85,7 @@ export const EnvSchema = z.object({
   PROXY_ENDPOINT_RPM: z.coerce.number().int().positive().default(15),
   PROXY_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   PROXY_WORKER_MAX_CONCURRENCY: z.coerce.number().int().positive().default(8),
+  PROXY_INTERACTIVE_RESERVE: z.coerce.number().int().min(0).default(1),
   PROXY_RESIDENTIAL_URL: optionalText,
   PROXY_RESIDENTIAL_USERNAME: optionalText,
   PROXY_RESIDENTIAL_PASSWORD: optionalText,
@@ -97,6 +107,7 @@ export const EnvSchema = z.object({
   RETENTION_ALERT_EVENTS_DAYS: z.coerce.number().int().min(0).default(30),
   RETENTION_RANKINGS_DAYS: z.coerce.number().int().min(0).default(365),
   RETENTION_SERP_DAYS: z.coerce.number().int().min(0).default(90),
+  RETENTION_SERP_DEEP_DAYS: z.coerce.number().int().min(0).default(30),
   RETENTION_SNAPSHOTS_DAYS: z.coerce.number().int().min(0).default(180),
   RETENTION_CATEGORY_RANKS_DAYS: z.coerce.number().int().min(0).default(365),
   RETENTION_CHARTS_DAYS: z.coerce.number().int().min(0).default(365),
@@ -107,28 +118,39 @@ export const EnvSchema = z.object({
   RETENTION_AI_CALLS_DAYS: z.coerce.number().int().min(0).default(400),
   RETENTION_STORE_REPORTS_DAYS: z.coerce.number().int().min(0).default(35),
   RETENTION_BILLING_EVENTS_DAYS: z.coerce.number().int().min(0).default(90),
+  RETENTION_KEYWORD_INSPECTIONS_DAYS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(180),
   ACTIONS_MAX_OPEN_PER_APP: z.coerce.number().int().positive().default(20),
   ACTIONS_SNOOZE_MAX_DAYS: z.coerce.number().int().positive().default(90),
   ALERT_ACTIONS_MIN_PRIORITY: z
     .enum(['critical', 'high', 'medium', 'low'])
     .default('high'),
   WEB_PUBLIC_URL: z.preprocess(
-    (value) =>
-      typeof value === 'string' && value.trim().length > 0
-        ? value.trim()
-        : undefined,
+    blankAsUndefined,
     z
-      .url({
-        protocol: /^https?$/,
+      .string()
+      .refine((origin) => !builtFromPortAddress(origin), {
         error:
-          'WEB_PUBLIC_URL must be the http or https origin the web app is served from, for example https://aso.example.com',
+          'WEB_PUBLIC_URL is not an origin that parses. When WEB_PUBLIC_URL is not set, the Compose stacks build it from ASOBEAST_PORT, which then holds an address where a port number such as 3001 belongs. Set ASOBEAST_PORT to the port alone, or set WEB_PUBLIC_URL to the origin the web app is served from',
+        abort: true,
       })
+      .pipe(
+        z.url({
+          protocol: /^https?$/,
+          error:
+            'WEB_PUBLIC_URL must be the http or https origin the web app is served from, for example https://aso.example.com',
+        }),
+      )
       .optional(),
   ),
   CRON_RETENTION: cronPattern('0 5 * * *'),
   CRON_DIGEST: cronPattern('0 8 * * 1'),
   CRON_AUDIT: cronPattern('0 6 * * *'),
   CRON_LOCALIZATION_SWEEP: optionalCronPattern('0 7 * * 1'),
+  CRON_DISCOVERY: optionalCronPattern('30 7 * * 1'),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_SECURE: z
@@ -141,19 +163,32 @@ export const EnvSchema = z.object({
   SMTP_DKIM_DOMAIN: optionalText,
   SMTP_DKIM_SELECTOR: optionalText,
   SMTP_DKIM_PRIVATE_KEY_PATH: optionalText,
-  OPENAI_API_KEY: z.preprocess(
-    (value) =>
-      typeof value === 'string' && value.trim().length > 0
-        ? value.trim()
-        : undefined,
-    z.string().optional(),
+  OPENAI_API_KEY: optionalText,
+  OPENAI_BASE_URL: z.preprocess(
+    blankAsUndefined,
+    z
+      .url({
+        protocol: /^https?$/,
+        error:
+          'OPENAI_BASE_URL must be the http or https address of an OpenAI compatible API, for example https://openrouter.ai/api/v1',
+      })
+      .refine(
+        carriesNoCredentials,
+        'OPENAI_BASE_URL must not carry a user name or password. Put the key in OPENAI_API_KEY.',
+      )
+      .refine(
+        (value) => !value.includes('#'),
+        'OPENAI_BASE_URL must not carry a fragment, because the API path is appended to the address.',
+      )
+      .optional(),
   ),
   AI_MODEL: z.preprocess(
-    (value) =>
-      typeof value === 'string' && value.trim().length > 0
-        ? value.trim()
-        : undefined,
+    blankAsUndefined,
     z.string().min(1).default('gpt-5.6-luna'),
+  ),
+  AI_MAX_OUTPUT_TOKENS: z.preprocess(
+    blankAsUndefined,
+    z.coerce.number().int().min(1024).default(16_384),
   ),
   AI_CALLS_PER_MONTH: z.preprocess(
     (value) =>
@@ -197,6 +232,7 @@ export const EnvSchema = z.object({
     .default('false')
     .transform((value) => value === 'true'),
   STRIPE_SECRET_KEY: optionalText,
+  STRIPE_PUBLISHABLE_KEY: optionalText,
   STRIPE_WEBHOOK_SECRET: optionalText,
   STRIPE_PORTAL_RETURN_URL: optionalText,
   STRIPE_TAX_ENABLED: z
@@ -212,7 +248,7 @@ export const EnvSchema = z.object({
   STRIPE_PRICE_ULTIMATE_MONTHLY: optionalText,
   STRIPE_PRICE_ULTIMATE_YEARLY: optionalText,
   CRON_BILLING_RECONCILE: cronPattern('0 7 * * *'),
-  CRON_TRIAL_NOTICES: cronPattern('0 9 * * *'),
+  CRON_TRIAL_NOTICES: cronPattern('0 * * * *'),
   BILLING_ENABLED: z
     .enum(['true', 'false'])
     .default('false')
@@ -231,6 +267,10 @@ export const EnvSchema = z.object({
   STORE_CONNECT_ENCRYPTION_KEY_PREVIOUS: optionalText,
   GOOGLE_PLAY_OAUTH_CLIENT_ID: optionalText,
   GOOGLE_PLAY_OAUTH_CLIENT_SECRET: optionalText,
+  GOOGLE_PLAY_OAUTH_PUBLISHED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
   CRON_STORE_REPORTS: cronPattern('30 5 * * *'),
   LOG_LEVEL: z
     .enum(['error', 'warn', 'log', 'debug', 'verbose'])

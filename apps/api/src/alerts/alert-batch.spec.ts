@@ -9,6 +9,7 @@ import {
   RankMilestonePayload,
   RankOvertakenPayload,
   ReviewNegativePayload,
+  ReviewNewPayload,
   SerpEntrantPayload,
 } from '@asobeast/shared';
 import {
@@ -20,6 +21,24 @@ import {
   OutboxEvent,
   ResolvedApp,
 } from './alert-batch';
+import {
+  chartEntered,
+  chartLeft,
+  chartMilestone,
+  chartMoveBatch,
+  withoutChartMoves,
+} from './chart-events.fixture';
+import {
+  appDelisted,
+  appUnlistedMarket,
+  ratingDropped,
+  reviewSpike,
+} from './listing-events.fixture';
+import {
+  drop,
+  improvement as rankImprovement,
+  milestone as rankMilestone,
+} from './rank-events.fixture';
 
 const primaryA: ResolvedApp = {
   id: 'a',
@@ -558,6 +577,105 @@ describe('filterBatch', () => {
   });
 });
 
+describe('filterBatch with confirmed drops', () => {
+  const ordinaryDrop = drop();
+  const confirmedDrop = drop({ confirmed: true, to: 16 });
+  const ordinaryLeave = rankMilestone({ direction: 'left', from: 9, to: 11 });
+  const confirmedLeave = rankMilestone({
+    direction: 'left',
+    from: 9,
+    to: 12,
+    confirmed: true,
+  });
+  const entry = rankMilestone();
+  const undoingEntry = rankMilestone({ from: 11, to: 9, undoesDrop: true });
+  const plainImprovement = rankImprovement();
+  const undoingImprovement = rankImprovement({ undoesDrop: true });
+  const batchOf = (payloads: OutboxEvent['payload'][]) =>
+    assembleBatches({
+      events: [
+        ...payloads.map((payload, index) => event(payload, 'a', `e${index}`)),
+        event(competitorChange, 'c', 'competitor'),
+      ],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now: new Date('2026-07-22T11:00:00.000Z'),
+    });
+  const batches = batchOf([
+    ordinaryDrop,
+    confirmedDrop,
+    ordinaryLeave,
+    confirmedLeave,
+    entry,
+    undoingEntry,
+    plainImprovement,
+    undoingImprovement,
+  ]);
+  const rankEvents = new Set([
+    'rank.dropped',
+    'rank.improved',
+    'rank.milestone',
+  ]);
+  const filtered = (confirmDrops: boolean) => {
+    const result = filterBatch(batches.owned, rankEvents, { confirmDrops });
+    if (!result) throw new Error('expected an owned batch');
+    return result;
+  };
+
+  it('gives a channel without the setting the ordinary events', () => {
+    const [section] = filtered(false).apps;
+
+    expect(section.rankDrops).toEqual([ordinaryDrop]);
+    expect(section.rankMilestones).toEqual(
+      expect.arrayContaining([ordinaryLeave, entry, undoingEntry]),
+    );
+    expect(section.rankMilestones).toHaveLength(3);
+    expect(section.rankImprovements).toEqual(
+      expect.arrayContaining([plainImprovement, undoingImprovement]),
+    );
+    expect(section.rankImprovements).toHaveLength(2);
+  });
+
+  it('gives a confirming channel the confirmed and the plain events', () => {
+    const [section] = filtered(true).apps;
+
+    expect(section.rankDrops).toEqual([confirmedDrop]);
+    expect(section.rankMilestones).toEqual(
+      expect.arrayContaining([confirmedLeave, entry]),
+    );
+    expect(section.rankMilestones).toHaveLength(2);
+    expect(section.rankImprovements).toEqual([plainImprovement]);
+  });
+
+  it.each([false, true])(
+    'counts the events it keeps when confirmDrops is %p',
+    (confirmDrops) => {
+      const batch = filtered(confirmDrops);
+
+      expect(batch.totals).toEqual({ events: batch.events.length, apps: 1 });
+      expect(batch.events).toHaveLength(confirmDrops ? 4 : 6);
+    },
+  );
+
+  it('sends a confirming channel no report when nothing reaches it', () => {
+    const { owned } = batchOf([ordinaryDrop]);
+
+    expect(filterBatch(owned, rankEvents, { confirmDrops: true })).toBeNull();
+  });
+
+  it('leaves the competitor scope alone', () => {
+    const competitors = filterBatch(
+      batches.competitors,
+      new Set(['metadata.changed']),
+      { confirmDrops: true },
+    );
+    if (!competitors) throw new Error('expected a competitor batch');
+
+    expect(competitors.totals).toEqual({ events: 1, apps: 1 });
+    expect(competitors.apps[0].competitors).toHaveLength(1);
+  });
+});
+
 describe('action.opened batching', () => {
   it('classifies a new action into the owned-apps scope', () => {
     const result = classifyBatch({
@@ -611,6 +729,72 @@ describe('action.opened batching', () => {
     });
 
     expect(filterBatch(owned, new Set(['rank.dropped']))).toBeNull();
+  });
+});
+
+describe('review.new batching', () => {
+  const now = new Date('2026-07-22T11:00:00.000Z');
+  const fresh = (score: number, text: string): ReviewNewPayload => ({
+    event: 'review.new',
+    occurredAt: '2026-07-22T10:00:00.000Z',
+    app: { id: 'a', name: 'Alpha' },
+    review: {
+      score,
+      title: null,
+      text,
+      author: 'Sam',
+      version: null,
+      reviewedAt: null,
+    },
+  });
+  const low = fresh(2, 'slow');
+  const high = fresh(5, 'great');
+  const owned = () =>
+    assembleBatches({
+      events: [event(low, 'a', 'n1'), event(high, 'a', 'n2')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).owned;
+
+  it('puts a new review into the new reviews of its owned app', () => {
+    expect(owned().apps[0]).toMatchObject({
+      newReviews: [low, high],
+      negativeReviews: [],
+    });
+  });
+
+  it('skips a new review keyed on a competitor', () => {
+    const result = classifyBatch({
+      events: [event({ ...high, app: { id: 'c', name: 'Charlie' } }, 'c')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+    });
+
+    expect(result.skipped.competitor_owned_signal).toBe(1);
+    expect(result.owned).toHaveLength(0);
+  });
+
+  it('keeps the picked stars and counts only them', () => {
+    const filtered = filterBatch(owned(), new Set(['review.new']), {
+      reviewScores: [1, 2],
+    });
+
+    expect(filtered?.apps[0].newReviews).toEqual([low]);
+    expect(filtered?.events).toEqual([low]);
+    expect(filtered?.totals).toEqual({ events: 1, apps: 1 });
+  });
+
+  it('drops a section left with no picked star', () => {
+    expect(
+      filterBatch(owned(), new Set(['review.new']), { reviewScores: [1] }),
+    ).toBeNull();
+  });
+
+  it('keeps every star without a filter', () => {
+    expect(
+      filterBatch(owned(), new Set(['review.new']))?.apps[0].newReviews,
+    ).toEqual([low, high]);
   });
 });
 
@@ -736,5 +920,400 @@ describe('rank milestone batching', () => {
       actions: [],
       competitors: [],
     });
+  });
+});
+
+describe('chart move batching', () => {
+  const entered = chartEntered({ app: { id: 'a', name: 'Alpha' } });
+  const reachedTop10 = chartMilestone({
+    app: entered.app,
+    from: null,
+    to: 7,
+  });
+  const now = new Date('2026-07-22T11:00:00.000Z');
+  const ownedBatch = (...payloads: OutboxEvent['payload'][]) =>
+    assembleBatches({
+      events: payloads.map((payload, index) =>
+        event(payload, 'a', `e${index + 1}`),
+      ),
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).owned;
+
+  it('routes a chart move into its owned app section', () => {
+    const owned = ownedBatch(entered);
+
+    expect(owned.apps[0].chartMoves).toEqual([entered]);
+    expect(owned.events).toEqual([entered]);
+    expect(owned.totals).toEqual({ events: 1, apps: 1 });
+  });
+
+  it('keeps the entry and the milestone of one move in creation order', () => {
+    expect(ownedBatch(entered, reachedTop10).apps[0].chartMoves).toEqual([
+      entered,
+      reachedTop10,
+    ]);
+  });
+
+  it('skips a chart move keyed on a competitor', () => {
+    const result = classifyBatch({
+      events: [event({ ...entered, app: { id: 'c', name: 'Charlie' } }, 'c')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+    });
+
+    expect(result.skipped.competitor_owned_signal).toBe(1);
+    expect(result.owned).toHaveLength(0);
+  });
+
+  it('keeps only the chart moves a channel lists', () => {
+    const owned = ownedBatch(entered, reachedTop10);
+    const milestones = filterBatch(owned, new Set(['chart.milestone']));
+    const entries = filterBatch(owned, new Set(['chart.entered']));
+
+    expect(milestones?.apps[0].chartMoves).toEqual([reachedTop10]);
+    expect(milestones?.events).toEqual([reachedTop10]);
+    expect(entries?.apps[0].chartMoves).toEqual([entered]);
+    expect(entries?.events).toEqual([entered]);
+  });
+
+  it('drops a section that holds nothing a channel lists', () => {
+    expect(
+      filterBatch(ownedBatch(entered, chartLeft()), new Set(['rank.dropped'])),
+    ).toBeNull();
+  });
+
+  it('carries no chart moves in the competitor scope', () => {
+    const competitorScope = filterBatch(
+      { ...chartMoveBatch(entered), scope: 'competitors' },
+      new Set(['chart.entered']),
+    );
+
+    expect(competitorScope).toBeNull();
+    const competitors = assembleBatches({
+      events: [event(competitorChange, 'c')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).competitors;
+    expect(competitors.apps[0].chartMoves).toEqual([]);
+  });
+
+  it('reads a section queued before chart moves existed', () => {
+    const queued = chartMoveBatch(entered);
+    const legacy = {
+      ...queued,
+      apps: [withoutChartMoves({ ...queued.apps[0], rankDrops: [rank] })],
+      events: [rank],
+    };
+
+    const filtered = filterBatch(legacy, new Set(['rank.dropped']));
+
+    expect(filtered?.apps[0].chartMoves).toEqual([]);
+    expect(filtered?.apps[0].rankDrops).toEqual([rank]);
+  });
+});
+
+describe('rating drop and review spike batching', () => {
+  const now = new Date('2026-11-03T04:00:00.000Z');
+  const drop2 = ratingDropped({ app: { id: 'a', name: 'Alpha' } });
+  const spike = reviewSpike({ app: { id: 'a', name: 'Alpha' } });
+  const owned = () =>
+    assembleBatches({
+      events: [event(drop2, 'a', 'r1'), event(spike, 'a', 's1')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).owned;
+
+  it('places both in the section of their owned app', () => {
+    const batch = owned();
+
+    expect(batch.apps[0]).toMatchObject({
+      ratingDrops: [drop2],
+      reviewSpikes: [spike],
+    });
+    expect(batch.totals).toEqual({ events: 2, apps: 1 });
+  });
+
+  it('refuses both for a competitor', () => {
+    const result = classifyBatch({
+      events: [
+        event({ ...drop2, app: { id: 'c', name: 'Charlie' } }, 'c'),
+        event({ ...spike, app: { id: 'c', name: 'Charlie' } }, 'c'),
+      ],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+    });
+
+    expect(result.skipped.competitor_owned_signal).toBe(2);
+    expect(result.owned).toHaveLength(0);
+  });
+
+  it('keeps only the events a channel lists', () => {
+    const spikes = filterBatch(owned(), new Set(['review.spike']));
+    const drops = filterBatch(owned(), new Set(['rating.dropped']));
+
+    expect(spikes?.events).toEqual([spike]);
+    expect(spikes?.apps[0]).toMatchObject({
+      ratingDrops: [],
+      reviewSpikes: [spike],
+    });
+    expect(drops?.events).toEqual([drop2]);
+    expect(drops?.apps[0]).toMatchObject({
+      ratingDrops: [drop2],
+      reviewSpikes: [],
+    });
+    expect(filterBatch(owned(), new Set(['rank.dropped']))).toBeNull();
+  });
+
+  it('never carries them in the competitor scope', () => {
+    const competitors = assembleBatches({
+      events: [event(drop2, 'a', 'r1'), event(spike, 'a', 's1')],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).competitors;
+
+    expect(
+      filterBatch(competitors, new Set(['rating.dropped', 'review.spike'])),
+    ).toBeNull();
+  });
+});
+
+describe('availability batching', () => {
+  const now = new Date('2026-11-03T04:00:00.000Z');
+  const charlie = { id: 'c', name: 'Charlie', isCompetitor: true };
+  const own = appDelisted({
+    app: { id: 'a', name: 'Alpha', isCompetitor: false },
+  });
+  const rivalGone = appDelisted({ app: charlie });
+  const rivalMarket = appUnlistedMarket({ app: charlie });
+  const rivalChange: MetadataChangedPayload = {
+    event: 'metadata.changed',
+    occurredAt: '2026-11-03T03:00:00.000Z',
+    app: { id: 'c', name: 'Charlie', isCompetitor: true },
+    changes: [{ field: 'title', before: 'Old', after: 'New' }],
+  };
+  const assembled = () =>
+    assembleBatches({
+      events: [
+        event(own, 'a', 'o1'),
+        event(rivalGone, 'c', 'c1'),
+        event(rivalMarket, 'c', 'c2'),
+        event(rivalChange, 'c', 'c3'),
+      ],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    });
+
+  it('files an own delisting in the owned section', () => {
+    const { owned } = assembled();
+
+    expect(owned.apps[0].availability).toEqual([own]);
+    expect(owned.totals.events).toBe(1);
+  });
+
+  it('files a competitor availability beside its changes under the primary', () => {
+    const { competitors, skipped } = assembled();
+
+    const [entry] = competitors.apps[0].competitors;
+    expect(competitors.apps[0].competitors).toHaveLength(1);
+    expect(entry.app.id).toBe('c');
+    expect(entry.changes).toEqual([rivalChange]);
+    expect(entry.availability).toEqual([rivalGone, rivalMarket]);
+    expect(skipped.competitor_owned_signal).toBe(0);
+  });
+
+  it('still refuses the rating and review events of a competitor', () => {
+    const result = classifyBatch({
+      events: [
+        event(ratingDropped({ app: { id: 'c', name: 'Charlie' } }), 'c'),
+        event(reviewSpike({ app: { id: 'c', name: 'Charlie' } }), 'c'),
+      ],
+      appById,
+      serpPrimariesByKeyword: new Map(),
+    });
+
+    expect(result.skipped.competitor_owned_signal).toBe(2);
+  });
+
+  it('keeps per competitor only what a channel lists', () => {
+    const { owned, competitors } = assembled();
+    const unlistedOnly = filterBatch(
+      competitors,
+      new Set(['app.unlisted_market']),
+    );
+    const changesOnly = filterBatch(competitors, new Set(['metadata.changed']));
+
+    expect(unlistedOnly?.apps[0].competitors).toEqual([
+      expect.objectContaining({ changes: [], availability: [rivalMarket] }),
+    ]);
+    expect(unlistedOnly?.events).toEqual([rivalMarket]);
+    expect(unlistedOnly?.totals).toEqual({ events: 1, apps: 1 });
+    const changed = changesOnly?.apps[0].competitors[0];
+    expect(changed?.changes).toEqual([rivalChange]);
+    expect(changed).not.toHaveProperty('availability');
+    expect(filterBatch(owned, new Set(['app.unlisted_market']))).toBeNull();
+    expect(
+      filterBatch(owned, new Set(['app.delisted']))?.apps[0].availability,
+    ).toEqual([own]);
+  });
+});
+
+describe('filterBatch with a rank threshold', () => {
+  const now = new Date('2026-07-22T11:00:00.000Z');
+  const small = drop({
+    from: 4,
+    to: 9,
+    keyword: { ...drop().keyword, id: 'k1' },
+  });
+  const nine = drop({
+    from: 4,
+    to: 13,
+    keyword: { ...drop().keyword, id: 'k2' },
+  });
+  const ten = drop({
+    from: 4,
+    to: 14,
+    keyword: { ...drop().keyword, id: 'k3' },
+  });
+  const climb = rankImprovement({
+    from: 20,
+    to: 14,
+    keyword: { ...drop().keyword, id: 'k4' },
+  });
+  const owned = assembleBatches({
+    events: [small, nine, ten, climb].map((payload, index) =>
+      event({ ...payload, app: { id: 'a', name: 'Alpha' } }, 'a', `r${index}`),
+    ),
+    appById,
+    serpPrimariesByKeyword: new Map(),
+    now,
+  }).owned;
+  const rankEvents = new Set(['rank.dropped', 'rank.improved']);
+
+  it('keeps only the moves that reach the threshold and names it', () => {
+    const filtered = filterBatch(owned, rankEvents, { rankThreshold: 10 });
+
+    expect(filtered?.apps[0].rankDrops).toEqual([
+      expect.objectContaining({ to: 14, threshold: 10 }),
+    ]);
+    expect(filtered?.apps[0].rankImprovements).toEqual([]);
+    expect(filtered?.events).toEqual([
+      expect.objectContaining({ event: 'rank.dropped', to: 14, threshold: 10 }),
+    ]);
+    expect(filtered?.totals).toEqual({ events: 1, apps: 1 });
+  });
+
+  it('answers null when no move reaches the threshold', () => {
+    expect(filterBatch(owned, rankEvents, { rankThreshold: 50 })).toBeNull();
+  });
+
+  it('leaves every move and its threshold alone without one', () => {
+    const filtered = filterBatch(owned, rankEvents);
+
+    expect(filtered?.apps[0].rankDrops).toHaveLength(3);
+    expect(filtered?.apps[0].rankDrops.map((alert) => alert.threshold)).toEqual(
+      [5, 5, 5],
+    );
+  });
+});
+
+describe('assembleBatches report order', () => {
+  const now = new Date('2026-07-22T11:00:00.000Z');
+  const at = (id: string, from: number, to: number) =>
+    drop({
+      app: { id: 'a', name: 'Alpha' },
+      keyword: { ...drop().keyword, id, text: id },
+      from,
+      to,
+    });
+  const hop = at('popular', 9, 11);
+  const exit = at('niche', 3, 30);
+  const unscored = at('unscored', 9, 11);
+  const assembled = (traffic?: Map<string, number | null>) =>
+    assembleBatches({
+      events: [hop, exit, unscored].map((payload, index) =>
+        event(payload, 'a', `r${index}`),
+      ),
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+      traffic,
+    }).owned;
+
+  it('orders the moves of a section by impact', () => {
+    const owned = assembled(
+      new Map<string, number | null>([
+        ['popular', 60],
+        ['niche', 20],
+      ]),
+    );
+
+    expect(owned.apps[0].rankDrops.map((alert) => alert.keyword.id)).toEqual([
+      'niche',
+      'popular',
+      'unscored',
+    ]);
+  });
+
+  it('keeps the flat events in arrival order', () => {
+    const owned = assembled(new Map([['popular', 60]]));
+
+    expect(owned.events.map((alert) => alert.event)).toHaveLength(3);
+    expect(
+      owned.events.map((alert) =>
+        alert.event === 'rank.dropped' ? alert.keyword.id : null,
+      ),
+    ).toEqual(['popular', 'niche', 'unscored']);
+  });
+
+  it('keeps arrival order without traffic', () => {
+    expect(
+      assembled().apps[0].rankDrops.map((alert) => alert.keyword.id),
+    ).toEqual(['popular', 'niche', 'unscored']);
+  });
+});
+
+describe('a rating drop that deepened before the flush', () => {
+  const now = new Date('2026-11-03T04:00:00.000Z');
+  const alpha = { id: 'a', name: 'Alpha' };
+  const shallow = ratingDropped({ app: alpha, dropTenths: 3 });
+  const deep = ratingDropped({ app: alpha, dropTenths: 4 });
+  const nextDay = ratingDropped({
+    app: alpha,
+    dropTenths: 2,
+    toDate: '2026-11-04',
+  });
+  const owned = (payloads: (typeof shallow)[]) =>
+    assembleBatches({
+      events: payloads.map((payload, index) =>
+        event(payload, 'a', `r${index}`),
+      ),
+      appById,
+      serpPrimariesByKeyword: new Map(),
+      now,
+    }).owned;
+
+  it('reports only the deepest drop of an app and day', () => {
+    const batch = owned([shallow, deep]);
+
+    expect(batch.apps[0].ratingDrops).toEqual([deep]);
+    expect(batch.events).toEqual([deep]);
+    expect(batch.totals).toEqual({ events: 1, apps: 1 });
+  });
+
+  it('keeps the deepest whichever arrived first', () => {
+    expect(owned([deep, shallow]).apps[0].ratingDrops).toEqual([deep]);
+  });
+
+  it('keeps the drops of another day', () => {
+    expect(owned([shallow, deep, nextDay]).apps[0].ratingDrops).toEqual([
+      deep,
+      nextDay,
+    ]);
   });
 });

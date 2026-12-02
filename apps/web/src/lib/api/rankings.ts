@@ -9,7 +9,7 @@ import type { RangeParams, RankingParams } from "./client";
 
 export function getRankings(
   appId: string,
-  { from, to, keywordIds }: RankingParams = {},
+  { from, to, keywordIds, country, includePaused }: RankingParams = {},
 ): Promise<RankingSeries> {
   const params = new URLSearchParams();
   if (from) params.set("from", from);
@@ -17,6 +17,8 @@ export function getRankings(
   if (keywordIds && keywordIds.length > 0) {
     params.set("keywordIds", keywordIds.join(","));
   }
+  if (country) params.set("country", country);
+  if (includePaused) params.set("includePaused", "true");
   return apiFetch<RankingSeries>(withQuery(`/apps/${appId}/rankings`, params));
 }
 
@@ -24,16 +26,22 @@ export function getSerp(
   keywordId: string,
   date?: string,
 ): Promise<SerpSnapshot> {
-  const query = date ? `?date=${date}` : "";
-  return apiFetch<SerpSnapshot>(`/keywords/${keywordId}/serp${query}`);
+  const params = new URLSearchParams();
+  if (date) params.set("date", date);
+  return apiFetch<SerpSnapshot>(
+    withQuery(`/keywords/${keywordId}/serp`, params),
+  );
 }
 
 export function getSerpMovers(
   appId: string,
   days?: number,
+  country?: string,
 ): Promise<SerpMovers> {
-  const query = days !== undefined ? `?days=${days}` : "";
-  return apiFetch<SerpMovers>(`/apps/${appId}/serp-movers${query}`);
+  const params = new URLSearchParams();
+  if (days !== undefined) params.set("days", String(days));
+  if (country) params.set("country", country);
+  return apiFetch<SerpMovers>(withQuery(`/apps/${appId}/serp-movers`, params));
 }
 
 export function getCategoryRanks(

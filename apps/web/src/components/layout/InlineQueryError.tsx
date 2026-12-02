@@ -2,9 +2,10 @@
 
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useRemovalFocusRecovery } from "@/lib/focus-handoff";
 import { cn } from "@/lib/utils";
 
-interface RetryableRead {
+export interface RetryableRead {
   data: unknown;
   isError: boolean;
   isFetching: boolean;
@@ -24,10 +25,12 @@ export function InlineQueryError({
   read: RetryableRead;
 }) {
   const retrying = read.isFetching;
+  const retry = useRemovalFocusRecovery<HTMLButtonElement>();
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-3 text-body text-muted-foreground">
       <span role="alert">{message}</span>
       <Button
+        ref={retry}
         size="sm"
         variant="outline"
         aria-disabled={retrying || undefined}

@@ -1,17 +1,36 @@
-import { KeywordSource, Store } from '@prisma/client';
+import { Store } from '@prisma/client';
 import { MARKET_SEED_LIMIT } from '@asobeast/shared';
-import { Candidate, extractCandidates } from './extraction';
+import {
+  Candidate,
+  CandidateSource,
+  CandidateTest,
+  extractCandidates,
+} from './extraction';
 import { interleaveDistinct } from './interleave';
+import { fieldCoverage } from './keyword-coverage';
 import { ListingText } from './listing-texts';
 
-export const seedSources = (store: Store): readonly KeywordSource[] =>
+export const seedSources = (store: Store): readonly CandidateSource[] =>
   store === Store.GOOGLE_PLAY
     ? ['TITLE', 'DESCRIPTION']
     : ['TITLE', 'SUBTITLE'];
 
+function seededFieldHolds(
+  listing: ListingText,
+  sources: readonly CandidateSource[],
+): CandidateTest {
+  const fields: Record<CandidateSource, (keyword: string) => boolean> = {
+    TITLE: fieldCoverage(listing.title),
+    SUBTITLE: fieldCoverage(listing.subtitle ?? ''),
+    DESCRIPTION: fieldCoverage(listing.summary ?? ''),
+  };
+  return (text, source) => sources.includes(source) && fields[source](text);
+}
+
 export function seedCandidates(
   store: Store,
   listings: readonly ListingText[],
+  limit = MARKET_SEED_LIMIT,
 ): Candidate[] {
   const sources = seedSources(store);
   return interleaveDistinct(
@@ -23,9 +42,10 @@ export function seedCandidates(
           summary: listing.summary ?? undefined,
         },
         listing.languages,
-      ).filter((candidate) => sources.includes(candidate.source)),
+        seededFieldHolds(listing, sources),
+      ),
     ),
-    MARKET_SEED_LIMIT,
+    limit,
     (candidate) => candidate.text,
   );
 }

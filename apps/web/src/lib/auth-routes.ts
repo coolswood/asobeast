@@ -1,9 +1,27 @@
+import {
+  CONFIRM_EMAIL_PATH,
+  UPGRADE_PATH,
+  type AuthUser,
+  type PaidPlanName,
+} from "@asobeast/shared";
+
 export const PUBLIC_ROUTES = ["/login", "/register"] as const;
 
 const PLACEHOLDER_ORIGIN = "http://placeholder";
 
 export function isPublicRoute(pathname: string): boolean {
   return (PUBLIC_ROUTES as readonly string[]).includes(pathname);
+}
+
+const REGISTRATION_PARAM = "registration";
+const REGISTRATION_CLOSED = "closed";
+
+export const REGISTRATION_CLOSED_LOGIN = `/login?${REGISTRATION_PARAM}=${REGISTRATION_CLOSED}`;
+
+export function saysRegistrationClosed(
+  params: Pick<URLSearchParams, "get">,
+): boolean {
+  return params.get(REGISTRATION_PARAM) === REGISTRATION_CLOSED;
 }
 
 export const REQUESTED_PATH_HEADER = "x-asobeast-requested-path";
@@ -33,4 +51,15 @@ export function signedInDestination(next: string | null | undefined): string {
   } catch {
     return "/";
   }
+}
+
+export function entryDestination(
+  user: Pick<AuthUser, "entryStep">,
+  plan: PaidPlanName | null,
+): string {
+  if (user.entryStep === "confirm-email") return CONFIRM_EMAIL_PATH;
+  if (user.entryStep === "choose-plan") {
+    return plan ? `${UPGRADE_PATH}?plan=${plan}` : UPGRADE_PATH;
+  }
+  return "/";
 }

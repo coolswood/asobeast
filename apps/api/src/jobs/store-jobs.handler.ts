@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { Job, UnrecoverableError } from 'bullmq';
 import { AppsService } from '../apps/apps.service';
+import { LocalizationBackfill } from '../apps/localization-backfill.service';
 import { LocalizationDetection } from '../apps/localization-detection.service';
 import { SubtitleBackfill } from '../apps/subtitle-backfill.service';
 import { CollectionEligibility } from '../auth/collection-eligibility.service';
 import { CategoryRanksService } from '../category-ranks/category-ranks.service';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
+import { DiscoveryCheck } from '../keyword-discovery/discovery-check.service';
+import { KeywordInspectionRunner } from '../keyword-inspections/keyword-inspection.runner';
 import { SpiderService } from '../keywords/spider.service';
 import { RankingsService } from '../rankings/rankings.service';
 import { ReviewsService } from '../reviews/reviews.service';
@@ -13,9 +16,12 @@ import { ScoringService } from '../scoring/scoring.service';
 import { ProxyEgress } from '../store-providers/egress/proxy-egress.service';
 import { jobStore, JobTargetCountry } from './job-target-country';
 import {
+  CaptureLocalizationsPayload,
   CheckCategoryPayload,
   CheckKeywordPayload,
   DetectLocalizationPayload,
+  DiscoverKeywordPayload,
+  InspectKeywordPayload,
   JOBS,
   RefreshAppPayload,
   ResolveSubtitlePayload,
@@ -25,10 +31,13 @@ import {
 } from './jobs.types';
 import { requireJobScope } from './job-workspace';
 import { isFinalAttempt } from './final-attempt';
+import { busyPoolRetryAt } from './busy-pool';
 
 const ELIGIBILITY_GATED_JOBS: ReadonlySet<string> = new Set([
   JOBS.SPIDER_PROBE,
   JOBS.DETECT_LOCALIZATION,
+  JOBS.DISCOVER_KEYWORD,
+  JOBS.INSPECT_KEYWORD,
 ]);
 
 @Injectable()
@@ -46,21 +55,60 @@ export class StoreJobsHandler {
     private readonly subtitles: SubtitleBackfill,
     private readonly eligibility: CollectionEligibility,
     private readonly localizations: LocalizationDetection,
+    private readonly discoveryCheck: DiscoveryCheck,
+    private readonly inspections: KeywordInspectionRunner,
+    private readonly localizationBackfill: LocalizationBackfill,
   ) {}
 
   async handle(job: Job): Promise<void> {
     await this.workspace.runScope(requireJobScope(job), async () => {
-      if (
-        ELIGIBILITY_GATED_JOBS.has(job.name) &&
-        !(await this.eligibility.forWorkspace())
-      ) {
+      if (!(await this.mayCollect(job))) {
+        await this.skipped(job);
         return;
       }
-      const country = await this.targetCountry.of(job);
-      await this.egress.through(jobStore(job), country, () =>
-        this.dispatch(job),
-      );
+      try {
+        const country = await this.targetCountry.of(job);
+        await this.egress.through(jobStore(job), country, () =>
+          this.dispatch(job),
+        );
+      } catch (error) {
+        await this.abandoned(job, error);
+        throw error;
+      }
     });
+  }
+
+  private async skipped(job: Job): Promise<void> {
+    if (job.name === JOBS.INSPECT_KEYWORD) {
+      await this.inspections.refuse(
+        (job.data as InspectKeywordPayload).inspectionId,
+      );
+    }
+  }
+
+  private async abandoned(job: Job, error: unknown): Promise<void> {
+    if (
+      job.name === JOBS.INSPECT_KEYWORD &&
+      isFinalAttempt(job) &&
+      busyPoolRetryAt(job, error) === null
+    ) {
+      await this.inspections.fail(
+        (job.data as InspectKeywordPayload).inspectionId,
+        error,
+      );
+    }
+  }
+
+  private mayCollect(job: Job): Promise<boolean> {
+    if (job.name === JOBS.SCORE_KEYWORD) {
+      return this.eligibility.scoresKeyword(
+        (job.data as ScoreKeywordPayload).keywordId,
+      );
+    }
+    if (ELIGIBILITY_GATED_JOBS.has(job.name)) {
+      return this.eligibility.forWorkspace();
+    }
+    return Promise.resolve(true);
   }
 
   private async dispatch(job: Job): Promise<void> {
@@ -72,6 +120,11 @@ export class StoreJobsHandler {
       }
       case JOBS.RESOLVE_SUBTITLE:
         await this.subtitles.resolve(resolveSubtitlePayloadOf(job));
+        return;
+      case JOBS.CAPTURE_LOCALIZATIONS:
+        await this.localizationBackfill.resolve(
+          captureLocalizationsPayloadOf(job),
+        );
         return;
       case JOBS.CHECK_KEYWORD:
         await this.rankings.checkKeyword(
@@ -90,6 +143,11 @@ export class StoreJobsHandler {
           (job.data as ScoreKeywordPayload).keywordId,
         );
         return;
+      case JOBS.INSPECT_KEYWORD:
+        await this.inspections.run(
+          (job.data as InspectKeywordPayload).inspectionId,
+        );
+        return;
       case JOBS.SYNC_REVIEWS:
         await this.reviews.syncReviews(
           job.data as SyncReviewsPayload,
@@ -102,6 +160,12 @@ export class StoreJobsHandler {
       case JOBS.DETECT_LOCALIZATION:
         await this.localizations.probe(job.data as DetectLocalizationPayload);
         return;
+      case JOBS.DISCOVER_KEYWORD:
+        await this.discoveryCheck.run(
+          job.data as DiscoverKeywordPayload,
+          isFinalAttempt(job),
+        );
+        return;
       default:
         throw new Error(`Unknown job ${job.name}`);
     }
@@ -109,24 +173,31 @@ export class StoreJobsHandler {
 }
 
 function resolveSubtitlePayloadOf(job: Job): ResolveSubtitlePayload {
+  return { ...requireJobScope(job), ...idsOf(job, ['appId', 'snapshotId']) };
+}
+
+function captureLocalizationsPayloadOf(job: Job): CaptureLocalizationsPayload {
+  return { ...requireJobScope(job), ...idsOf(job, ['appId', 'country']) };
+}
+
+function idsOf<Key extends string>(
+  job: Job,
+  keys: readonly Key[],
+): Record<Key, string> {
   const data: unknown = job.data;
-  if (
-    typeof data !== 'object' ||
-    data === null ||
-    !('appId' in data) ||
-    !('snapshotId' in data) ||
-    !isId(data.appId) ||
-    !isId(data.snapshotId)
-  ) {
+  const record =
+    typeof data === 'object' && data !== null
+      ? (data as Record<string, unknown>)
+      : {};
+  if (!keys.every((key) => isId(record[key]))) {
     throw new UnrecoverableError(
-      `Job ${job.name} #${job.id ?? 'unknown'} carries no appId or snapshotId`,
+      `Job ${job.name} #${job.id ?? 'unknown'} carries no ${keys.join(' or ')}`,
     );
   }
-  return {
-    ...requireJobScope(job),
-    appId: data.appId,
-    snapshotId: data.snapshotId,
-  };
+  return Object.fromEntries(keys.map((key) => [key, record[key]])) as Record<
+    Key,
+    string
+  >;
 }
 
 function isId(value: unknown): value is string {

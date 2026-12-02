@@ -4,17 +4,41 @@ import {
   CHECKOUT_UNCONFIGURED,
   HANDLED_BY_STRIPE,
   PAYMENT_CONFIRMING,
-  SOLD_THROUGH_LINK,
-  billingNote,
+  HANDLED_BY_LINK,
+  confirmEmailParts,
+  featuresTitle,
   memberPlanLine,
   paymentNote,
   planAction,
   planActionLabel,
   planCallToAction,
+  planCardLabel,
+  planHighlights,
+  planOnSale,
+  limitHighlights,
   planStatusLine,
+  savingPercent,
+  sellingTrial,
+  trialBarParts,
+  trialEndLabel,
+  trustLines,
+  paywallHeading,
   paywallStatusLine,
+  pausedNotice,
+  pausedPlanOf,
+  TRIAL_REFUSED,
   suspensionNotice,
+  trialBannerLine,
+  trialEndsOn,
+  trialPaymentNote,
+  trialPriceLabel,
+  COLLECTION_PAUSED,
+  ASK_THE_OWNER,
 } from "./plan-choice";
+import { formatDate } from "./format";
+
+const NOW = new Date("2026-10-22T12:00:00.000Z");
+const CLOCK = { now: NOW, timeZone: "UTC" };
 
 const planOf = (over: Partial<AccountPlan> = {}): AccountPlan =>
   ({
@@ -108,36 +132,46 @@ describe("planActionLabel", () => {
 });
 
 describe("paywallStatusLine", () => {
+  it("tells a refused trial why it did not start, ahead of everything else", () => {
+    const refused = planOf({ trialOffer: null, trialRefused: true });
+
+    expect(paywallStatusLine(refused, CLOCK)).toBe(TRIAL_REFUSED);
+  });
+
   it("asks a fresh workspace to choose", () => {
-    expect(paywallStatusLine(undefined)).toContain("Choose a plan");
+    expect(paywallStatusLine(undefined, CLOCK)).toContain("Choose a plan");
   });
 
   it("counts down an active trial", () => {
     const line = paywallStatusLine(
       planOf({ plan: "trial", trialEndsAt: "2026-09-30T00:00:00.000Z" }),
+      CLOCK,
     );
 
     expect(line).toContain("trial is active");
   });
 
   it("blames the payment method rather than the trial when a subscription stalled", () => {
-    const line = paywallStatusLine(stalled);
+    const line = paywallStatusLine(stalled, CLOCK);
 
     expect(line).toContain("stopped collecting");
     expect(line).not.toContain("trial ended");
   });
 
   it("still explains a trial that simply ran out", () => {
-    expect(paywallStatusLine(lapsedTrial)).toContain("trial ended");
+    expect(paywallStatusLine(lapsedTrial, CLOCK)).toContain("trial ended");
   });
 
   it("does not blame the payment method of a subscription that is collecting", () => {
-    expect(paywallStatusLine(drifted)).not.toContain("stopped collecting");
+    expect(paywallStatusLine(drifted, CLOCK)).not.toContain(
+      "stopped collecting",
+    );
   });
 
   it("names the renewal date of a paid plan", () => {
     const line = paywallStatusLine(
       planOf({ renewsAt: "2026-10-01T00:00:00.000Z" }),
+      CLOCK,
     );
 
     expect(line).toContain("Indie");
@@ -160,6 +194,55 @@ describe("planStatusLine", () => {
     );
 
     expect(line).toContain("Cancelled");
+  });
+});
+
+describe("a plan switch scheduled for the end of the period", () => {
+  const RENEWS = "2026-12-01T00:00:00.000Z";
+  const scheduled = planOf({
+    plan: "ultimate",
+    displayName: "Ultimate",
+    renewsAt: RENEWS,
+    scheduledPlan: "indie",
+  });
+
+  it("names the next plan and the day it starts in settings", () => {
+    expect(planStatusLine(scheduled)).toBe(
+      `Switches to Indie on ${formatDate(RENEWS)}.`,
+    );
+  });
+
+  it("names the switch on the paywall instead of a renewal", () => {
+    expect(paywallStatusLine(scheduled, CLOCK)).toBe(
+      `Your Ultimate plan switches to Indie on ${formatDate(RENEWS)}.`,
+    );
+  });
+
+  it("keeps the renewal line when nothing is scheduled", () => {
+    expect(planStatusLine({ ...scheduled, scheduledPlan: null })).toBe(
+      `Renews on ${formatDate(RENEWS)}.`,
+    );
+    expect(planStatusLine({ ...scheduled, scheduledPlan: undefined })).toBe(
+      `Renews on ${formatDate(RENEWS)}.`,
+    );
+  });
+
+  it("names no day it does not know", () => {
+    expect(planStatusLine({ ...scheduled, renewsAt: null })).toBe(
+      "Billed monthly until you cancel.",
+    );
+  });
+
+  it("lets a cancellation outrank the switch", () => {
+    expect(planStatusLine({ ...scheduled, cancelAtPeriodEnd: true })).toBe(
+      `Cancelled. Access continues until ${formatDate(RENEWS)}.`,
+    );
+  });
+
+  it("lets a stalled subscription outrank the switch", () => {
+    expect(planStatusLine({ ...stalled, scheduledPlan: "indie" })).toBe(
+      planStatusLine(stalled),
+    );
   });
 });
 
@@ -189,14 +272,14 @@ describe("a first payment still being confirmed", () => {
   });
 
   it("says the payment is confirming on the paywall and in settings", () => {
-    expect(paywallStatusLine(pending)).toBe(PAYMENT_CONFIRMING);
+    expect(paywallStatusLine(pending, CLOCK)).toBe(PAYMENT_CONFIRMING);
     expect(planStatusLine(pending)).toBe(PAYMENT_CONFIRMING);
   });
 
   it("says the payment is confirming ahead of a trial that is still running", () => {
     const trialing = { ...pending, plan: "trial" as const };
 
-    expect(paywallStatusLine(trialing)).toBe(PAYMENT_CONFIRMING);
+    expect(paywallStatusLine(trialing, CLOCK)).toBe(PAYMENT_CONFIRMING);
     expect(planAction(trialing, "indie")).toBe("pending");
   });
 
@@ -205,55 +288,178 @@ describe("a first payment still being confirmed", () => {
   });
 });
 
-describe("a trial that waits on the email confirmation", () => {
-  const CONFIRM_EMAIL_TO_START_TRIAL =
-    "Confirm your email to start your free trial.";
-
-  const unconfirmed = planOf({
+describe("a trial offered on the wall", () => {
+  const offered = planOf({
     plan: "free",
     entitled: false,
     subscribed: false,
-    trialEndsAt: null,
+    hasBillingAccount: false,
+    trialOffer: { days: 7 },
+  });
+  const ENDS_ON = formatDate("2026-10-29T12:00:00.000Z");
+
+  it("starts a free trial instead of a checkout", () => {
+    expect(planAction(offered, "indie")).toBe("trial");
+    expect(planAction(offered, "ultimate")).toBe("trial");
+    expect(planActionLabel("trial", "Indie")).toBe(
+      "Pay $0 today and start your free trial",
+    );
+    expect(planActionLabel("checkout", "Indie")).toBe("Choose Indie");
   });
 
-  it("asks for the confirmation on the paywall instead of asking for a plan", () => {
-    const line = paywallStatusLine(unconfirmed, true);
-
-    expect(line).toContain(CONFIRM_EMAIL_TO_START_TRIAL);
-    expect(line).not.toContain("Choose a plan");
+  it("never offers the trial over a held or pending subscription", () => {
+    expect(planAction({ ...offered, subscribed: true }, "indie")).toBe(
+      "change",
+    );
+    expect(
+      planAction(
+        { ...offered, subscribed: true, subscriptionPending: true },
+        "indie",
+      ),
+    ).toBe("pending");
   });
 
-  it("asks for it before the plan has loaded", () => {
-    expect(paywallStatusLine(undefined, true)).toContain(
-      CONFIRM_EMAIL_TO_START_TRIAL,
+  it("heads the wall with the trial length", () => {
+    expect(paywallHeading(offered)).toBe("Start your 7 day free trial");
+    expect(paywallHeading(planOf({ trialOffer: null }))).toBe(
+      "Keep optimizing without limits",
+    );
+    expect(paywallHeading(undefined)).toBe("Keep optimizing without limits");
+  });
+
+  it("ends the trial the offered number of days from now", () => {
+    expect(trialEndsOn({ days: 7 }, NOW).toISOString()).toBe(
+      "2026-10-29T12:00:00.000Z",
     );
   });
 
-  it("asks for it in settings without promising that a plan resumes tracking", () => {
-    const line = planStatusLine(unconfirmed, true);
+  it("names the zero charge, the end date and how to cancel", () => {
+    const line = `Pay $0 today. Your trial ends on ${ENDS_ON}, then the plan you choose is charged, plus any VAT or sales tax, and renews until you cancel. Cancel any time from settings.`;
 
-    expect(line).toContain(CONFIRM_EMAIL_TO_START_TRIAL);
-    expect(line).not.toContain("choose a plan");
+    expect(paywallStatusLine(offered, CLOCK)).toBe(line);
   });
 
-  it("keeps asking for a plan when nothing waits on a confirmation", () => {
-    expect(paywallStatusLine(unconfirmed, false)).toContain("Choose a plan");
-    expect(paywallStatusLine(unconfirmed)).toContain("Choose a plan");
-    expect(planStatusLine(unconfirmed)).toContain("readable and exportable");
+  it("says when the verified card is charged", () => {
+    const catalog: BillingCatalog = { enabled: true, prices: [] };
+
+    expect(trialPaymentNote(catalog, { days: 7 }, CLOCK)).toBe(
+      `${HANDLED_BY_STRIPE} Your card is verified now and charged on ${ENDS_ON}.`,
+    );
+    expect(trialPaymentNote(catalog, null, CLOCK)).toBe(HANDLED_BY_STRIPE);
   });
 
-  it("still says the payment is confirming when one is in flight", () => {
-    expect(paywallStatusLine(pending, true)).toBe(PAYMENT_CONFIRMING);
-    expect(planStatusLine(pending, true)).toBe(PAYMENT_CONFIRMING);
+  it("points settings at the wall", () => {
+    expect(planStatusLine(offered)).toBe(
+      "Start your free trial from the plan page.",
+    );
+  });
+});
+
+describe("a card backed trial", () => {
+  const ENDS = "2026-10-27T00:00:00.000Z";
+  const TRIALING = planOf({
+    plan: "indie",
+    entitled: true,
+    trialing: true,
+    subscribed: true,
+    trialEndsAt: ENDS,
+    renewsAt: ENDS,
+    billingInterval: "month",
+    cancelAtPeriodEnd: false,
+  });
+  const DECLINED =
+    "Your trial ended, but the card was declined. Update it in the billing portal to start your plan.";
+
+  it("names the price of the plan it turns into", () => {
+    expect(trialPriceLabel(TRIALING)).toBe("$10 per month");
+    expect(trialPriceLabel({ ...TRIALING, billingInterval: "year" })).toBe(
+      "$100 per year",
+    );
+    expect(trialPriceLabel({ ...TRIALING, billingInterval: null })).toBeNull();
   });
 
-  it("still sends a stalled subscription to the billing portal", () => {
-    expect(paywallStatusLine(stalled, true)).toContain("stopped collecting");
-    expect(planStatusLine(stalled, true)).toContain("payment method");
+  it("says when the trial ends and what it costs then", () => {
+    expect(planStatusLine(TRIALING)).toBe(
+      `Trial until ${formatDate(ENDS)}, then $10 per month.`,
+    );
+    expect(paywallStatusLine(TRIALING, CLOCK)).toBe(
+      `Your trial runs until ${formatDate(ENDS)}, then $10 per month. Change or cancel it in the billing portal.`,
+    );
+    expect(planAction(TRIALING, "ultimate")).toBe("change");
   });
 
-  it("never replaces the account of a trial that already ended", () => {
-    expect(paywallStatusLine(lapsedTrial, false)).toContain("trial ended");
+  it("invents no price for an unknown interval", () => {
+    expect(planStatusLine({ ...TRIALING, billingInterval: null })).toBe(
+      `Trial until ${formatDate(ENDS)}.`,
+    );
+  });
+
+  it("says a cancelled trial charges nothing", () => {
+    const cancelled = { ...TRIALING, cancelAtPeriodEnd: true };
+    const line = `Cancelled. Your trial ends on ${formatDate(ENDS)} and nothing is charged.`;
+
+    expect(planStatusLine(cancelled)).toBe(line);
+    expect(paywallStatusLine(cancelled, CLOCK)).toBe(line);
+  });
+
+  it("sends a declined first charge to the portal for a new card", () => {
+    const declined = planOf({
+      plan: "free",
+      entitled: false,
+      subscribed: true,
+      subscriptionStalled: true,
+      trialChargeFailed: true,
+      trialEndsAt: ENDS,
+    });
+
+    expect(planStatusLine(declined)).toBe(DECLINED);
+    expect(paywallStatusLine(declined, CLOCK)).toBe(DECLINED);
+  });
+
+  it("tells the owner in the account bar that the card was declined", () => {
+    const declined = planOf({ trialChargeFailed: true });
+
+    expect(pausedNotice(declined, false)).toBe(DECLINED);
+  });
+
+  it("reads the paused bar only from a plan that is no longer entitled", () => {
+    const declined = planOf({ entitled: false, trialChargeFailed: true });
+    const cachedWhileTrialing = planOf({ entitled: true, trialing: true });
+
+    expect(pausedPlanOf(declined)).toBe(declined);
+    expect(pausedPlanOf(cachedWhileTrialing)).toBeUndefined();
+    expect(pausedPlanOf(undefined)).toBeUndefined();
+  });
+
+  it("keeps the paused bar for every other unentitled workspace", () => {
+    expect(pausedNotice(stalled, false)).toBe(COLLECTION_PAUSED);
+    expect(pausedNotice(undefined, false)).toBe(COLLECTION_PAUSED);
+  });
+
+  it("asks a member to reach the owner even when the card was declined", () => {
+    const declined = planOf({ trialChargeFailed: true });
+
+    expect(pausedNotice(declined, true)).toBe(
+      `${COLLECTION_PAUSED} ${ASK_THE_OWNER}`,
+    );
+  });
+
+  it("keeps the stalled sentence for a paying customer that once trialed", () => {
+    expect(planStatusLine(stalled)).not.toBe(DECLINED);
+    expect(paywallStatusLine(stalled, CLOCK)).not.toBe(DECLINED);
+  });
+
+  it("counts down the banner and names the plan and its price", () => {
+    expect(trialBannerLine(5, TRIALING)).toBe(
+      "Trial ends in 5 days, then Indie at $10 per month.",
+    );
+    expect(trialBannerLine(1, TRIALING)).toBe(
+      "Trial ends in 1 day, then Indie at $10 per month.",
+    );
+    expect(trialBannerLine(5, undefined)).toBe("Trial ends in 5 days.");
+    expect(trialBannerLine(5, { ...TRIALING, cancelAtPeriodEnd: true })).toBe(
+      `Trial ends on ${formatDate(ENDS)}. Nothing will be charged.`,
+    );
   });
 });
 
@@ -264,13 +470,16 @@ describe("paymentNote", () => {
     ...over,
   });
 
-  it("names link as the reseller and the tax line under managed payments", () => {
+  it("names link as the merchant of record, never a seller, and the tax line under managed payments", () => {
     expect(paymentNote(catalogOf({ managedPayments: true }))).toBe(
-      SOLD_THROUGH_LINK,
+      HANDLED_BY_LINK,
     );
-    expect(SOLD_THROUGH_LINK).toContain("Link");
-    expect(SOLD_THROUGH_LINK).toContain("VAT");
-    expect(SOLD_THROUGH_LINK).toContain("local currency");
+    expect(HANDLED_BY_LINK).toContain(
+      "Link, a Stripe affiliate and the merchant of record",
+    );
+    expect(HANDLED_BY_LINK).not.toMatch(/reseller|seller of record/);
+    expect(HANDLED_BY_LINK).toContain("VAT");
+    expect(HANDLED_BY_LINK).toContain("local currency");
   });
 
   it("keeps today's sentence when this business sells", () => {
@@ -308,21 +517,6 @@ describe("memberPlanLine", () => {
   });
 });
 
-describe("billingNote", () => {
-  it("says how a monthly plan bills without repeating its price", () => {
-    expect(billingNote("month")).toBe("Billed monthly");
-  });
-
-  it("says what a yearly plan saves without repeating its price", () => {
-    expect(billingNote("year")).toBe("Billed yearly, two months free");
-  });
-
-  it("never prints a price, which the card title already carries", () => {
-    expect(billingNote("month")).not.toMatch(/[$/]/);
-    expect(billingNote("year")).not.toMatch(/[$/]/);
-  });
-});
-
 describe("suspensionNotice", () => {
   it("names the reason the operator recorded and what stays open", () => {
     expect(suspensionNotice("scraping the service")).toBe(
@@ -343,5 +537,159 @@ describe("suspensionNotice", () => {
     expect(suspensionNotice("Sustained abuse.")).toMatch(
       /^This workspace is suspended: Sustained abuse\. Your data stays/,
     );
+  });
+});
+
+describe("confirmEmailParts", () => {
+  const sentence = (offered: boolean) => {
+    const { before, address, after } = confirmEmailParts(
+      "owner@example.com",
+      offered,
+    );
+    return `${before}${address}${after}`;
+  };
+
+  it("names the address and the trial it leads to", () => {
+    expect(sentence(true)).toBe(
+      "Thank you for registering. We sent a link to owner@example.com. Open it to continue to your free trial.",
+    );
+  });
+
+  it("names the address alone when no trial follows", () => {
+    expect(sentence(false)).toBe(
+      "Thank you for registering. We sent a link to owner@example.com. Open it to continue.",
+    );
+  });
+
+  it("sets the address apart from the sentence around it", () => {
+    expect(confirmEmailParts("owner@example.com", true).address).toBe(
+      "owner@example.com",
+    );
+  });
+});
+
+describe("the wall around the checkout", () => {
+  const ENDS_ON = formatDate("2026-10-29T12:00:00.000Z");
+
+  it("names the trial end, the free days and how to cancel", () => {
+    expect(trustLines({ days: 7 }, CLOCK)).toEqual([
+      `No risk: cancel before ${ENDS_ON} and nothing is charged`,
+      "Pay nothing for the first 7 days",
+      "Cancel any time from settings",
+    ]);
+  });
+
+  it("names the trial end on the bar", () => {
+    expect(Object.values(trialBarParts({ days: 7 }, CLOCK)).join("")).toBe(
+      `Your 7 day trial is 100% free, ending ${ENDS_ON}. Cancel any time from settings.`,
+    );
+  });
+
+  it("splits the bar sentence so the promise and the date stand alone", () => {
+    expect(trialBarParts({ days: 7 }, CLOCK)).toEqual({
+      before: "Your 7 day trial is ",
+      free: "100% free",
+      middle: ", ending ",
+      endsOn: trialEndLabel({ days: 7 }, CLOCK),
+      after: ". Cancel any time from settings.",
+    });
+  });
+
+  it("names the day the viewer's time zone shows, as checkout does", () => {
+    const lateInTheUtcDay = new Date("2026-11-06T23:12:00.000Z");
+
+    expect(
+      trialEndLabel(
+        { days: 7 },
+        { now: lateInTheUtcDay, timeZone: "Europe/Warsaw" },
+      ),
+    ).toBe("Nov 14, 2026");
+    expect(
+      trialEndLabel({ days: 7 }, { now: lateInTheUtcDay, timeZone: "UTC" }),
+    ).toBe("Nov 13, 2026");
+    expect(
+      trialEndLabel(
+        { days: 7 },
+        { now: lateInTheUtcDay, timeZone: "America/Los_Angeles" },
+      ),
+    ).toBe("Nov 13, 2026");
+  });
+
+  it("keeps the emphasised parts free of edge spaces", () => {
+    const { free, endsOn } = trialBarParts({ days: 7 }, CLOCK);
+    expect(free).toBe(free.trim());
+    expect(endsOn).toBe(endsOn.trim());
+  });
+
+  it("names a plan card by its plan and price", () => {
+    expect(planCardLabel("indie", "month", "trial")).toBe(
+      "Indie, $10 per month",
+    );
+    expect(planCardLabel("ultimate", "year", "current")).toBe(
+      "Ultimate, $990 per year, current plan",
+    );
+  });
+
+  it("reads the annual saving from the plan prices", () => {
+    expect(savingPercent("indie")).toBe(17);
+    expect(savingPercent("ultimate")).toBe(17);
+  });
+});
+
+describe("the plan cards", () => {
+  it("names the two limits that tell the plans apart", () => {
+    expect(planHighlights("indie")).toEqual([
+      "5 apps",
+      "1,000 keyword markets",
+    ]);
+    expect(planHighlights("ultimate")).toEqual([
+      "50 apps",
+      "10,000 keyword markets",
+    ]);
+  });
+
+  it("names an unlimited limit instead of counting zero", () => {
+    expect(limitHighlights({ apps: null, keywordMarkets: 1 })).toEqual([
+      "Unlimited apps",
+      "1 keyword market",
+    ]);
+  });
+
+  it("titles the features after the selected plan", () => {
+    expect(featuresTitle("indie")).toBe("What Indie includes");
+    expect(featuresTitle("ultimate")).toBe("What Ultimate includes");
+  });
+});
+
+describe("planOnSale", () => {
+  const offered = planOf({
+    plan: "free",
+    entitled: false,
+    subscribed: false,
+    trialOffer: { days: 7 },
+  });
+  const selling: BillingCatalog = { enabled: true, prices: [] };
+  const unconfigured: BillingCatalog = { enabled: false, prices: [] };
+
+  it("keeps the trial offer while checkout can start it", () => {
+    expect(planOnSale(offered, selling)).toBe(offered);
+    expect(sellingTrial(selling)).toBe(true);
+  });
+
+  it("drops the trial offer where checkout is not configured", () => {
+    const shown = planOnSale(offered, unconfigured);
+
+    expect(shown?.trialOffer).toBeNull();
+    expect(paywallHeading(shown)).toBe("Keep optimizing without limits");
+    expect(paywallStatusLine(shown, CLOCK)).not.toContain("$0");
+    expect(sellingTrial(unconfigured)).toBe(false);
+  });
+
+  it("keeps the trial offer while the catalog is loading or has failed", () => {
+    expect(planOnSale(offered, undefined)).toBe(offered);
+    expect(paywallHeading(planOnSale(offered, undefined))).toBe(
+      "Start your 7 day free trial",
+    );
+    expect(sellingTrial(undefined)).toBe(true);
   });
 });

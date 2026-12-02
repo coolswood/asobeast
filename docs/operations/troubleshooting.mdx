@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: "Twenty symptoms a self hosted asobeast instance produces, each with its cause and its fix, from a stack that refuses to start to alerts that never arrive."
+description: "Twenty symptoms a self-hosted AsoBeast instance produces, each with its cause and its fix, from a stack that refuses to start to alerts that never arrive."
 icon: life-buoy
 keywords: ["troubleshooting","404","409","no rankings","alerts not arriving","signed out"]
 ---
@@ -90,7 +90,7 @@ Each entry below names the symptom the way you would describe it, then gives the
   </Accordion>
 
   <Accordion title="The admin area says my workspace needs a plan">
-    With billing on, the admin area, `/admin/queues`, `/docs` and `/metrics` open only while the operator's own workspace has a plan in force, so a lapsed trial or a trial still waiting for the email confirmation closes all of them. Confirm the email if the notice asks for it, choose a plan on the upgrade page, or set `plan` on the bootstrap workspace in the database. See [When the operator's workspace has no plan](/security/admin-surfaces#when-the-operators-workspace-has-no-plan).
+    With billing on, the admin area, `/admin/queues`, `/docs` and `/metrics` open only while the operator's own workspace has a plan in force, so a trial that was never started or that ended closes all of them. Start the trial or choose a plan on the upgrade page, as the notice offers, or set `plan` on the bootstrap workspace in the database. See [When the operator's workspace has no plan](/security/admin-surfaces#when-the-operators-workspace-has-no-plan).
   </Accordion>
 
   <Accordion title="Every admin surface answers 404 and no account is the operator">
@@ -128,7 +128,7 @@ Each entry below names the symptom the way you would describe it, then gives the
   </Accordion>
 
   <Accordion title="Rankings show >200 instead of a number">
-    Not a failure. The keyword was checked and the app was not found within the captured depth, which defaults to 200. The bound is read from that row's own depth. See [Positions and rank depth](/concepts/positions).
+    Not a failure. The keyword was checked and the app was not found within the depth that check reached. The bound is read from that row's own depth. See [Positions and rank depth](/concepts/positions).
   </Accordion>
 
   <Accordion title="Collection is slow or jobs are backing up">
@@ -191,7 +191,7 @@ Each entry below names the symptom the way you would describe it, then gives the
 
 ## Still stuck?
 
-Collect the bounded diagnostics below and open an issue with them.
+Collect the bounded diagnostics below and include them in a report. [Get help](/support) says whether your case belongs in an issue or in a Q&A discussion.
 
 ```bash
 docker compose ps

@@ -3,7 +3,7 @@ import {
   CategoryCollection,
   MarketAvailabilityResult,
 } from '@asobeast/shared';
-import { Store } from '@prisma/client';
+import { Prisma, Store } from '@prisma/client';
 
 export interface NormalizedApp {
   store: Store;
@@ -11,6 +11,8 @@ export interface NormalizedApp {
   title: string;
   subtitle?: string;
   subtitleUnavailable?: boolean;
+  pageUnavailable?: boolean;
+  pageExtractUnavailable?: boolean;
   summary?: string;
   description: string;
   iconUrl?: string;
@@ -21,7 +23,7 @@ export interface NormalizedApp {
   version?: string;
   releasedAt?: Date;
   storeUpdatedAt?: Date;
-  raw: unknown;
+  raw: Prisma.InputJsonValue;
   searchable: boolean;
 }
 
@@ -29,7 +31,7 @@ export interface SearchItem {
   storeAppId: string;
   title: string;
   developer?: string;
-  summary?: string;
+  listingText?: string;
   iconUrl?: string;
   ratingAvg?: number;
   ratingCount?: number;
@@ -64,6 +66,10 @@ export interface ReviewResult {
   replyText?: string;
 }
 
+export interface SearchOptions {
+  fromEdgeCache?: boolean;
+}
+
 export interface StoreProvider {
   readonly store: Store;
   getApp(
@@ -71,7 +77,12 @@ export interface StoreProvider {
     country: string,
     localization?: AppStoreLocalization,
   ): Promise<NormalizedApp>;
-  search(term: string, country: string, num: number): Promise<SearchItem[]>;
+  search(
+    term: string,
+    country: string,
+    num: number,
+    options?: SearchOptions,
+  ): Promise<SearchItem[]>;
   suggest(term: string, country: string): Promise<SuggestItem[]>;
   similar(storeAppId: string, country: string): Promise<SearchItem[]>;
   topCharts(
@@ -83,7 +94,8 @@ export interface StoreProvider {
   reviews(
     storeAppId: string,
     country: string,
-    page: number,
+    pages: number,
+    languages?: readonly string[],
   ): Promise<ReviewResult[]>;
   availability(
     storeAppId: string,

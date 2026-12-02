@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   columnChoices,
+  defaultColumnVisibility,
+  isNumericColumn,
+  numericProps,
   parseColumnVisibility,
   phoneColumnVisibility,
   readStoredColumns,
@@ -77,7 +80,68 @@ describe("phoneColumnVisibility", () => {
   });
 });
 
+describe("defaultColumnVisibility", () => {
+  const added = {
+    id: "added",
+    meta: { label: "Added", hiddenByDefault: true },
+  };
+
+  it("hides nothing on a desktop without a hidden column", () => {
+    expect(
+      defaultColumnVisibility(
+        [{ id: "keyword" }, { id: "source", meta: { label: "Source" } }],
+        false,
+      ),
+    ).toEqual({});
+  });
+
+  it("hides a column marked hidden by default on a desktop", () => {
+    expect(defaultColumnVisibility([{ id: "keyword" }, added], false)).toEqual({
+      added: false,
+    });
+  });
+
+  it("ignores a marked column without an id", () => {
+    expect(
+      defaultColumnVisibility(
+        [{ meta: { label: "Added", hiddenByDefault: true } }],
+        false,
+      ),
+    ).toEqual({});
+  });
+
+  it("adds the hidden columns to the phone default", () => {
+    expect(
+      defaultColumnVisibility(
+        [{ id: "source", meta: { label: "Source" } }, added],
+        true,
+      ),
+    ).toEqual({ source: false, added: false });
+  });
+
+  it("keeps a phone column visible on the phone", () => {
+    expect(
+      defaultColumnVisibility(
+        [{ id: "position", meta: { label: "Position", phone: true } }, added],
+        true,
+      ),
+    ).toEqual({ added: false });
+  });
+});
+
 describe("columnChoices", () => {
+  it("stores a view choice that is not a column the way it stores a column", () => {
+    const hidden = columnChoices({}, {}, { listingMarks: false }, {});
+
+    expect(hidden).toEqual({ listingMarks: false });
+    expect(columnChoices(hidden, hidden, { listingMarks: true }, {})).toEqual(
+      {},
+    );
+    expect(
+      parseColumnVisibility('{"listingMarks":false,"added":false}'),
+    ).toEqual({ listingMarks: false, added: false });
+  });
+
   const phone = { source: false, traffic: false, difficulty: false };
 
   it("keeps only what differs from the screen default", () => {
@@ -115,9 +179,40 @@ describe("columnChoices", () => {
     ).toEqual({});
   });
 
+  it("stores showing a hidden by default column and forgets hiding it again", () => {
+    const fallback = { added: false };
+    const shown = columnChoices({}, fallback, { added: true }, fallback);
+
+    expect(shown).toEqual({ added: true });
+    expect(
+      columnChoices(shown, { added: true }, { added: false }, fallback),
+    ).toEqual({});
+  });
+
   it("treats a column missing from the update as visible", () => {
     expect(columnChoices({ source: false }, { source: false }, {}, {})).toEqual(
       {},
     );
+  });
+});
+
+describe("isNumericColumn", () => {
+  it("reads the numeric flag of a column's meta", () => {
+    expect(isNumericColumn({ label: "Apps", numeric: true })).toBe(true);
+    expect(isNumericColumn({ label: "Plan" })).toBe(false);
+    expect(isNumericColumn({ numeric: "yes" })).toBe(false);
+    expect(isNumericColumn(undefined)).toBe(false);
+  });
+});
+
+describe("numericProps", () => {
+  it("hands a table cell the numeric flag of its column", () => {
+    expect(numericProps({ columnDef: { meta: { numeric: true } } })).toEqual({
+      numeric: true,
+    });
+    expect(numericProps({ columnDef: { meta: { label: "Plan" } } })).toEqual({
+      numeric: false,
+    });
+    expect(numericProps({ columnDef: {} })).toEqual({ numeric: false });
   });
 });

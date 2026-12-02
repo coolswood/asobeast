@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { UnrecoverableError } from 'bullmq';
 import { SignInOffError } from './google-sign-in';
 import type { WorkspaceContext } from '../../common/tenancy/workspace-context';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { StoreConnectionService } from '../store-connection.service';
 import { FUNNEL_UPSERT_BATCH } from '../store-funnel-rows';
+import { StoreConnectionRejectedError } from '../store-sync-summary';
 import {
   GcsBucketError,
   GcsRateLimitedError,
@@ -14,11 +14,13 @@ import {
   PLAY_REPORT_MAX_BYTES,
   type GcsObject,
 } from './gcs-api';
+import { GcsUnreachableError } from './gcs-transport';
 import {
   importedMonths,
   PLAY_PARTIAL_SYNC,
   PlayReportSync,
 } from './play-report-sync.service';
+import { PLAY_REPORT_PARSER_VERSION } from './play-store-performance';
 
 const PACKAGE = 'com.example.habits';
 const NOW = new Date('2026-10-05T03:00:00.000Z');
@@ -125,7 +127,7 @@ function harness(objects: GcsObject[]) {
         id: 'conn_play',
         status: 'active',
         reportAccess: 'admin',
-        lastError: null,
+        lastError: null as string | null,
         api,
       }),
     ),
@@ -138,7 +140,7 @@ function harness(objects: GcsObject[]) {
     workspace as unknown as WorkspaceContext,
     connections as unknown as StoreConnectionService,
   );
-  return { service, prisma, tx, api, connections };
+  return { service, prisma, tx, api, connections, instances };
 }
 
 const twoMonths = [
@@ -159,6 +161,21 @@ describe('importedMonths', () => {
 });
 
 describe('PlayReportSync', () => {
+  it('keys an applied file by its name, generation and the parser version', async () => {
+    const { service, instances } = harness(twoMonths);
+
+    await service.run(NOW);
+
+    expect([...instances.keys()]).toEqual(
+      twoMonths
+        .slice(0, 4)
+        .map(
+          (each) =>
+            `${each.name}#${each.generation}#parser-${PLAY_REPORT_PARSER_VERSION}`,
+        ),
+    );
+  });
+
   it('imports the two months of files', async () => {
     const { service, api } = harness(twoMonths);
 
@@ -305,6 +322,12 @@ describe('PlayReportSync', () => {
           visitors: 10,
           acquisitions: 1,
         }),
+        expect.objectContaining({
+          term: 'daily habit app',
+          normalized: 'daily habit app',
+          visitors: 25,
+          acquisitions: 4,
+        }),
       ],
     });
   });
@@ -353,7 +376,9 @@ describe('PlayReportSync', () => {
       const { service, api, connections } = harness(twoMonths);
       api.verify.mockRejectedValueOnce(error);
 
-      await expect(service.run(NOW)).rejects.toBeInstanceOf(UnrecoverableError);
+      await expect(service.run(NOW)).rejects.toBeInstanceOf(
+        StoreConnectionRejectedError,
+      );
       expect(connections.markRejected).toHaveBeenCalledWith(
         'GOOGLE_PLAY',
         expect.stringContaining(reason),
@@ -391,7 +416,22 @@ describe('PlayReportSync', () => {
     expect(api.download.mock.calls.map(([name]) => name)).toEqual([
       object('202609', 'traffic_source').name,
     ]);
-    expect(summary).toMatchObject({ instances: 1, failed: 1 });
+    expect(summary).toMatchObject({ instances: 1, failed: 0, skipped: 1 });
+    expect(connections.markSynced).toHaveBeenCalledWith(
+      'GOOGLE_PLAY',
+      'admin',
+      PLAY_PARTIAL_SYNC,
+    );
+  });
+
+  it('says so at once on an attempt that is not the last, since a retry cannot shrink a file', async () => {
+    const { service, connections } = harness([
+      { ...object('202609', 'country'), size: PLAY_REPORT_MAX_BYTES + 1 },
+    ]);
+
+    const summary = await service.run(NOW, false);
+
+    expect(summary).toMatchObject({ failed: 0, skipped: 1 });
     expect(connections.markSynced).toHaveBeenCalledWith(
       'GOOGLE_PLAY',
       'admin',
@@ -416,6 +456,26 @@ describe('PlayReportSync', () => {
 
     expect(summary).toMatchObject({ instances: 1, failed: 1 });
     expect(connections.markRejected).not.toHaveBeenCalled();
+    expect(connections.markSynced).toHaveBeenCalledWith(
+      'GOOGLE_PLAY',
+      'admin',
+      PLAY_PARTIAL_SYNC,
+    );
+  });
+
+  it('keeps the earlier warning on an attempt that is not the last, so a retry decides', async () => {
+    const { service, api, connections } = harness([
+      object('202609', 'country'),
+    ]);
+    connections.openPlay.mockResolvedValueOnce({
+      ...(await connections.openPlay()),
+      lastError: PLAY_PARTIAL_SYNC,
+    });
+    api.download.mockRejectedValueOnce(new GcsUnreachableError('timeout'));
+
+    const summary = await service.run(NOW, false);
+
+    expect(summary).toMatchObject({ failed: 1 });
     expect(connections.markSynced).toHaveBeenCalledWith(
       'GOOGLE_PLAY',
       'admin',
@@ -472,7 +532,9 @@ describe('PlayReportSync', () => {
         api.download.mockRejectedValue(refused);
       }
 
-      await expect(service.run(NOW)).rejects.toBeInstanceOf(UnrecoverableError);
+      await expect(service.run(NOW)).rejects.toBeInstanceOf(
+        StoreConnectionRejectedError,
+      );
 
       expect(connections.markRejected).toHaveBeenCalledWith(
         'GOOGLE_PLAY',

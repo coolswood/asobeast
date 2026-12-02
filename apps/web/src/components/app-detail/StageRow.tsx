@@ -26,18 +26,17 @@ export function StageRow({
         className={
           ready
             ? "mt-0.5 size-4 shrink-0 text-muted-foreground"
-            : "mt-0.5 size-4 shrink-0 animate-spin text-primary"
+            : "mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground"
         }
       />
       <div className="flex flex-col gap-0.5">
-        <p className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-dense font-medium">
           <span>{label}</span>
-          <span className="text-xs font-normal text-muted-foreground">
-            {ready ? states.ready : states.waiting}
-            {progress ? ` · ${progress}` : ""}
+          <span className="text-caption font-normal text-muted-foreground">
+            {`${ready ? states.ready : states.waiting}${progress ? ` · ${progress}` : ""}`}
           </span>
         </p>
-        <p className="text-sm text-muted-foreground">{detail}</p>
+        <p className="text-dense text-muted-foreground">{detail}</p>
       </div>
     </li>
   );

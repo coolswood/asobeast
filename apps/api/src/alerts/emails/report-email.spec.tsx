@@ -1,6 +1,12 @@
 import type { ReactElement } from 'react';
 import { render } from 'react-email';
 import { EmailLayout } from '../../mail/email-layout';
+import {
+  chartEntered,
+  chartMilestone,
+  chartMoveBatch,
+} from '../chart-events.fixture';
+import { buildReport } from '../report/build-report';
 import type { ReportApp } from '../report/report';
 import { ReportCard } from './report-card';
 import { StatGrid } from './stat-grid';
@@ -51,7 +57,7 @@ describe('report components', () => {
     const output = await html(
       <StatGrid stats={[{ label: 'Rank drops', value: 3, tone: 'down' }]} />,
     );
-    expect(output).toContain('color:rgb(193,37,53)');
+    expect(output).toContain('color:rgb(194,39,45)');
     expect(output).toContain('Rank drops');
   });
 
@@ -67,6 +73,19 @@ describe('report components', () => {
     expect(output).toContain('href="https://aso.example.com/apps/a"');
     expect(output).toContain('>Alpha</a>');
     expect(output).toContain('App Store · US');
+  });
+
+  it('draws the chart moves group of a card with its merged row', async () => {
+    const [app] = buildReport(
+      chartMoveBatch(chartEntered(), chartMilestone({ from: null, to: 7 })),
+      'https://aso.example.com',
+    ).apps;
+
+    const output = await html(<ReportCard app={app} />);
+
+    expect(output).toContain('Chart moves');
+    expect(output).toContain('Top free · Productivity');
+    expect(output).toContain('entered the chart · entered the top 10');
   });
 
   it('keeps the name in place without an icon or a link', async () => {
@@ -102,5 +121,29 @@ describe('report components', () => {
     expect(output).toContain('Competitor · App Store · US');
     expect(output).toContain('Your app · App Store · US');
     expect(output).toContain('>See all 4 competitors</a>');
+  });
+
+  it('writes a link in ink in both schemes, never in orange', async () => {
+    const output = await html(
+      <ReportCard
+        app={card({
+          omittedCompetitors: 3,
+          competitorsLink: {
+            href: 'https://aso.example.com/apps/a/competitors',
+            label: 'See all 4 competitors',
+          },
+        })}
+      />,
+    );
+    const styles = [...output.matchAll(/<a[^>]*style="([^"]*)"/g)].map(
+      ([, style]) => style,
+    );
+
+    expect(styles.length).toBeGreaterThan(0);
+    for (const style of styles) {
+      expect(style).toContain('color:rgb(28,25,23)');
+      expect(style).toContain('text-decoration-line:underline');
+    }
+    expect(output).not.toContain('dark_text-brand');
   });
 });

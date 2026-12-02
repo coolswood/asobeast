@@ -22,13 +22,14 @@ import { formatCountry } from "@/lib/format";
 import { keywordBreakdownOptions } from "@/lib/queries";
 import { breakdownParser } from "@/lib/search-params";
 import { BreakdownAppCard } from "./BreakdownAppCard";
+import { useBreakdownOpener } from "./breakdown-opener";
 import { COMPETITOR_SECTION } from "./competitor-sections";
 
 function BreakdownSkeleton() {
   return (
     <div className="flex flex-col gap-3">
       {Array.from({ length: 3 }).map((_, index) => (
-        <Skeleton key={index} className="h-48 w-full rounded-xl" />
+        <Skeleton key={index} className="h-48 w-full rounded-lg" />
       ))}
     </div>
   );
@@ -42,8 +43,11 @@ const useBreakdown = (appId: string, keywordId: string) =>
     enabled: keywordId !== "",
   });
 
+const waitsForConnection = (read: BreakdownRead) =>
+  read.data === undefined && read.fetchStatus === "paused";
+
 const unavailable = (read: BreakdownRead) =>
-  isNotFound(read.error) || failedRead(read);
+  isNotFound(read.error) || failedRead(read) || waitsForConnection(read);
 
 function BreakdownBody({
   appId,
@@ -67,7 +71,7 @@ function BreakdownBody({
             />
           ))}
         </ul>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           These are rules of thumb from what {PRODUCT_NAME} can see. Neither
           store publishes how it weighs a field, and installs are not visible
           for other apps.
@@ -77,7 +81,7 @@ function BreakdownBody({
   }
   if (isNotFound(read.error)) {
     return (
-      <div className="flex flex-col items-start gap-3 text-sm">
+      <div className="flex flex-col items-start gap-3 text-dense">
         <p>This keyword is not tracked any more.</p>
         <Button variant="outline" size="sm" onClick={onClose}>
           Close
@@ -91,6 +95,13 @@ function BreakdownBody({
         message="The breakdown could not be loaded."
         read={read}
       />
+    );
+  }
+  if (waitsForConnection(read)) {
+    return (
+      <p role="status" className="text-dense text-muted-foreground">
+        You are offline. The breakdown loads when the connection is back.
+      </p>
     );
   }
   return <BreakdownSkeleton />;
@@ -111,6 +122,7 @@ export function KeywordBreakdownSheet({ appId }: { appId: string }) {
   if (keywordId !== "" && keywordId !== shownId) setShownId(keywordId);
   const read = useBreakdown(appId, shownId);
   const close = () => void setKeywordId(null);
+  const opener = useBreakdownOpener();
 
   return (
     <Sheet
@@ -123,16 +135,17 @@ export function KeywordBreakdownSheet({ appId }: { appId: string }) {
         side="right"
         className="w-full sm:max-w-xl"
         onCloseAutoFocus={(event) => {
-          const opener =
+          const target =
+            opener.openerOf(shownId) ??
             document.querySelector<HTMLButtonElement>(
               `[data-breakdown-keyword="${CSS.escape(shownId)}"]`,
             ) ??
             document.querySelector<HTMLButtonElement>(
               `[data-section="${COMPETITOR_SECTION.matrix}"]`,
             );
-          if (!opener) return;
+          if (!target) return;
           event.preventDefault();
-          opener.focus();
+          target.focus();
         }}
       >
         <SheetHeader>

@@ -1,17 +1,40 @@
 import {
   ActionOpenedPayload,
   AlertPayload,
+  AppAvailabilityPayload,
+  ChartMovePayload,
+  isChartMovePayload,
+  RankDroppedPayload,
   RankFirstPayload,
+  RankImprovedPayload,
   RankMilestonePayload,
   RankOvertakenPayload,
+  RatingDroppedPayload,
+  ReviewSpikePayload,
 } from '@asobeast/shared';
+import {
+  newReviewKey,
+  ReviewAlertPayload,
+  reviewKey,
+} from './review-fingerprint';
 
 export interface OutboxRow {
   event: string;
   appId: string | null;
+  keywordId: string | null;
   dedupeKey: string;
   payload: AlertPayload;
 }
+
+type KeylessRow = Omit<OutboxRow, 'keywordId'>;
+
+const CONFIRMED_RANK_KEY = 'rank.confirmed';
+const CONFIRMED_MILESTONE_KEY = 'milestone.confirmed';
+
+export const CONFIRMED_KEY_PREFIXES = [
+  `${CONFIRMED_RANK_KEY}:`,
+  `${CONFIRMED_MILESTONE_KEY}:`,
+] as const;
 
 function dayOf(occurredAt: string): string {
   return occurredAt.slice(0, 10);
@@ -22,22 +45,56 @@ const actionOpenedKey = (payload: ActionOpenedPayload): string =>
     ? `action.opened~${payload.action.id}~${dayOf(payload.occurredAt)}`
     : `action.opened~${payload.action.id}`;
 
-function hash(input: string): string {
-  let value = 5381;
-  for (let i = 0; i < input.length; i += 1) {
-    value = (value * 33) ^ input.charCodeAt(i);
-  }
-  return (value >>> 0).toString(36);
-}
+const rankKey = (payload: RankDroppedPayload | RankImprovedPayload): string => {
+  const prefix =
+    payload.event === 'rank.dropped' && payload.confirmed === true
+      ? CONFIRMED_RANK_KEY
+      : 'rank';
+  return `${prefix}:${payload.app.id}:${payload.keyword.id}:${dayOf(payload.occurredAt)}`;
+};
+
+const milestoneKey = (payload: RankMilestonePayload): string => {
+  const prefix =
+    payload.confirmed === true ? CONFIRMED_MILESTONE_KEY : 'milestone';
+  return `${prefix}:${payload.app.id}:${payload.keyword.id}:${dayOf(payload.occurredAt)}`;
+};
 
 function appRow(
-  payload: RankMilestonePayload | RankFirstPayload | RankOvertakenPayload,
+  payload:
+    | RankMilestonePayload
+    | RankFirstPayload
+    | RankOvertakenPayload
+    | ReviewAlertPayload
+    | RatingDroppedPayload
+    | ReviewSpikePayload
+    | AppAvailabilityPayload,
   dedupeKey: string,
-): OutboxRow {
+): KeylessRow {
   return { event: payload.event, appId: payload.app.id, dedupeKey, payload };
 }
 
+function chartRow(payload: ChartMovePayload, prefix: string): KeylessRow {
+  const { app, chart, date } = payload;
+  return {
+    event: payload.event,
+    appId: app.id,
+    dedupeKey: `${prefix}:${app.id}:${chart.collection}:${chart.genre}:${date}`,
+    payload,
+  };
+}
+
+function keywordIdOf(payload: AlertPayload): string | null {
+  return 'keyword' in payload && payload.keyword ? payload.keyword.id : null;
+}
+
 export function outboxRows(payload: AlertPayload): OutboxRow[] {
+  return rowsOf(payload).map((row) => ({
+    ...row,
+    keywordId: keywordIdOf(row.payload),
+  }));
+}
+
+function rowsOf(payload: AlertPayload): KeylessRow[] {
   if (payload.event === 'metadata.changed') {
     const day = dayOf(payload.occurredAt);
     return payload.changes.map((change) => ({
@@ -49,29 +106,50 @@ export function outboxRows(payload: AlertPayload): OutboxRow[] {
   }
 
   if (payload.event === 'rank.dropped' || payload.event === 'rank.improved') {
-    const day = dayOf(payload.occurredAt);
     return [
       {
         event: payload.event,
         appId: payload.app.id,
-        dedupeKey: `rank:${payload.app.id}:${payload.keyword.id}:${day}`,
+        dedupeKey: rankKey(payload),
         payload,
       },
     ];
   }
 
   if (payload.event === 'review.negative') {
-    const fingerprint = hash(
-      `${payload.review.reviewedAt ?? ''}|${payload.review.title ?? ''}|${payload.review.text}`,
-    );
+    return [appRow(payload, `review:${reviewKey(payload)}`)];
+  }
+
+  if (payload.event === 'review.new') {
+    return [appRow(payload, `review.new:${newReviewKey(payload)}`)];
+  }
+
+  if (payload.event === 'rating.dropped') {
     return [
-      {
-        event: payload.event,
-        appId: payload.app.id,
-        dedupeKey: `review:${payload.app.id}:${fingerprint}`,
+      appRow(
         payload,
-      },
+        `rating.dropped:${payload.app.id}:${payload.toDate}:${payload.dropTenths}`,
+      ),
     ];
+  }
+
+  if (payload.event === 'app.delisted') {
+    return [
+      appRow(payload, `delisted:${payload.app.id}:${payload.occurredAt}`),
+    ];
+  }
+
+  if (payload.event === 'app.unlisted_market') {
+    return [
+      appRow(
+        payload,
+        `unlisted:${payload.app.id}:${payload.market}:${payload.occurredAt}`,
+      ),
+    ];
+  }
+
+  if (payload.event === 'review.spike') {
+    return [appRow(payload, `review.spike:${payload.app.id}:${payload.date}`)];
   }
 
   if (payload.event === 'serp.entrant') {
@@ -97,13 +175,7 @@ export function outboxRows(payload: AlertPayload): OutboxRow[] {
   }
 
   if (payload.event === 'rank.milestone') {
-    const day = dayOf(payload.occurredAt);
-    return [
-      appRow(
-        payload,
-        `milestone:${payload.app.id}:${payload.keyword.id}:${day}`,
-      ),
-    ];
+    return [appRow(payload, milestoneKey(payload))];
   }
 
   if (payload.event === 'rank.first') {
@@ -119,6 +191,15 @@ export function outboxRows(payload: AlertPayload): OutboxRow[] {
       appRow(
         payload,
         `overtaken:${payload.app.id}:${payload.keyword.id}:${payload.competitor.id}:${day}`,
+      ),
+    ];
+  }
+
+  if (isChartMovePayload(payload)) {
+    return [
+      chartRow(
+        payload,
+        payload.event === 'chart.milestone' ? 'chart-milestone' : 'chart',
       ),
     ];
   }

@@ -10,6 +10,8 @@ import {
   AscUnreachableError,
 } from './asc-errors';
 import { AGREEMENT_MISSING } from './asc-http-errors';
+import type { AscKeywordFieldSync } from './asc-keyword-field-sync.service';
+import type { AscFeaturingSync } from './asc-featuring-sync.service';
 import type {
   OpenedConnection,
   StoreConnectionService,
@@ -22,6 +24,7 @@ import {
   AscReportSync,
 } from './asc-report-sync.service';
 import { DiscoveryHeaderError } from './discovery-report';
+import { StoreConnectionRejectedError } from './store-sync-summary';
 
 const instance = (id: string, processingDate: string): AscInstance => ({
   id,
@@ -67,6 +70,12 @@ function build(status: OpenedConnection['status'] = 'active') {
   const applier = {
     apply: jest.fn().mockResolvedValue({ rows: 4, unresolved: [] }),
   };
+  const keywordFields = {
+    run: jest.fn().mockResolvedValue({ fields: 0, changed: 0 }),
+  };
+  const featuring = {
+    run: jest.fn().mockResolvedValue({ nominations: 0, promoText: 0 }),
+  };
   const prisma = {
     storeReportRequest: {
       findMany: jest.fn().mockResolvedValue([
@@ -99,8 +108,19 @@ function build(status: OpenedConnection['status'] = 'active') {
     connections as unknown as StoreConnectionService,
     requester as unknown as StoreReportRequester,
     applier as unknown as StoreReportApplier,
+    keywordFields as unknown as AscKeywordFieldSync,
+    featuring as unknown as AscFeaturingSync,
   );
-  return { service, api, connections, requester, applier, prisma };
+  return {
+    service,
+    api,
+    connections,
+    requester,
+    applier,
+    prisma,
+    keywordFields,
+    featuring,
+  };
 }
 
 const appliedIds = (applier: { apply: jest.Mock }) =>
@@ -207,6 +227,58 @@ describe('AscReportSync', () => {
     );
   });
 
+  it('keeps the earlier warning on an attempt that is not the last, so a retry decides', async () => {
+    const { service, applier, connections } = build();
+    connections.openAppStore.mockResolvedValueOnce({
+      ...(await connections.openAppStore()),
+      lastError: ADMIN_KEY_NEEDED,
+    });
+    applier.apply.mockRejectedValueOnce(new AscUnreachableError('timeout'));
+
+    const summary = await service.run(false);
+
+    expect(summary).toMatchObject({ instances: 1, failed: 1 });
+    expect(connections.markSynced).toHaveBeenCalledWith(
+      'APP_STORE',
+      'admin',
+      ADMIN_KEY_NEEDED,
+    );
+  });
+
+  it('names a key that cannot request reports at once, even on an attempt that is retried', async () => {
+    const { service, requester, connections } = build();
+    requester.ensure.mockResolvedValue({
+      apps: 2,
+      reportAccess: 'readOnly',
+      forbidden: true,
+      failed: 1,
+    });
+
+    await service.run(false);
+
+    expect(connections.markSynced).toHaveBeenCalledWith(
+      'APP_STORE',
+      'readOnly',
+      ADMIN_KEY_NEEDED,
+    );
+  });
+
+  it('clears the warning on an attempt that is not the last when nothing failed', async () => {
+    const { service, connections } = build();
+    connections.openAppStore.mockResolvedValueOnce({
+      ...(await connections.openAppStore()),
+      lastError: PARTIAL_SYNC,
+    });
+
+    await service.run(false);
+
+    expect(connections.markSynced).toHaveBeenCalledWith(
+      'APP_STORE',
+      'admin',
+      null,
+    );
+  });
+
   it('ends the run normally on a rate limit after recording what was applied', async () => {
     const { service, applier, connections } = build();
     applier.apply
@@ -229,7 +301,9 @@ describe('AscReportSync', () => {
       new AscRejectedKeyError('revoked', 401, 'NOT_AUTHORIZED'),
     );
 
-    await expect(service.run()).rejects.toBeInstanceOf(UnrecoverableError);
+    await expect(service.run()).rejects.toBeInstanceOf(
+      StoreConnectionRejectedError,
+    );
     expect(connections.markRejected).toHaveBeenCalledWith(
       'APP_STORE',
       expect.stringContaining('refused this key'),
@@ -247,7 +321,9 @@ describe('AscReportSync', () => {
       ),
     );
 
-    await expect(service.run()).rejects.toBeInstanceOf(UnrecoverableError);
+    await expect(service.run()).rejects.toBeInstanceOf(
+      StoreConnectionRejectedError,
+    );
     expect(connections.markRejected).toHaveBeenCalledWith(
       'APP_STORE',
       AGREEMENT_MISSING,
@@ -454,7 +530,9 @@ describe('AscReportSync', () => {
       new AscRejectedKeyError('no', 403, 'FORBIDDEN_ERROR'),
     );
 
-    await expect(service.run()).rejects.toBeInstanceOf(UnrecoverableError);
+    await expect(service.run()).rejects.toBeInstanceOf(
+      StoreConnectionRejectedError,
+    );
     expect(connections.markRejected).toHaveBeenCalled();
   });
 
@@ -470,6 +548,101 @@ describe('AscReportSync', () => {
       'admin',
       null,
     );
+  });
+
+  it('sets rateLimited when the keyword field import answers 429', async () => {
+    const { service, keywordFields, connections } = build();
+    keywordFields.run.mockRejectedValue(
+      new AscRateLimitedError('slow', 429, null),
+    );
+
+    await expect(service.run()).resolves.toMatchObject({ rateLimited: true });
+    expect(connections.markSynced).toHaveBeenCalled();
+  });
+
+  it('imports the keyword fields even when the download fails', async () => {
+    const { service, applier, keywordFields } = build();
+    applier.apply.mockRejectedValue(new Error('down'));
+
+    await expect(service.run()).rejects.toThrow('down');
+    expect(keywordFields.run).toHaveBeenCalled();
+  });
+
+  it('skips the keyword field import when the download is rate limited', async () => {
+    const { service, applier, keywordFields } = build();
+    applier.apply.mockRejectedValue(new AscRateLimitedError('slow', 429, null));
+
+    await expect(service.run()).resolves.toMatchObject({ rateLimited: true });
+    expect(keywordFields.run).not.toHaveBeenCalled();
+  });
+
+  it('skips the keyword field import when the download ends with a rejected key', async () => {
+    const { service, applier, keywordFields } = build();
+    applier.apply.mockRejectedValue(
+      new AscRejectedKeyError('refused', 403, null),
+    );
+
+    await expect(service.run()).rejects.toThrow(UnrecoverableError);
+    expect(keywordFields.run).not.toHaveBeenCalled();
+  });
+
+  it('reports the keyword field counts of the import', async () => {
+    const { service, keywordFields } = build();
+    keywordFields.run.mockResolvedValue({ fields: 3, changed: 2 });
+
+    await expect(service.run()).resolves.toMatchObject({
+      fields: 3,
+      fieldsChanged: 2,
+    });
+  });
+
+  it('marks the connection rejected when the featuring read is refused', async () => {
+    const { service, featuring, connections, keywordFields } = build();
+    featuring.run.mockRejectedValue(
+      new AscRejectedKeyError('refused', 403, null),
+    );
+
+    await expect(service.run()).rejects.toThrow(UnrecoverableError);
+    expect(keywordFields.run).toHaveBeenCalled();
+    expect(connections.markRejected).toHaveBeenCalledWith(
+      'APP_STORE',
+      expect.stringContaining('refused this key'),
+    );
+  });
+
+  it('reports the featuring reads beside the keyword field import', async () => {
+    const { service, featuring } = build();
+    featuring.run.mockResolvedValue({ nominations: 2, promoText: 21 });
+
+    await expect(service.run()).resolves.toMatchObject({
+      nominations: 2,
+      promoText: 21,
+    });
+  });
+
+  it('keeps syncing when the featuring reads fail and waits for the next run', async () => {
+    const { service, featuring, connections } = build();
+    featuring.run.mockRejectedValue(new Error('the featuring reads exploded'));
+
+    await expect(service.run()).resolves.toBeTruthy();
+    expect(connections.markSynced).toHaveBeenCalled();
+  });
+
+  it('flags a rate limit of the featuring reads instead of failing the run', async () => {
+    const { service, featuring } = build();
+    featuring.run.mockRejectedValue(new AscRateLimitedError('slow down', 429));
+
+    await expect(service.run()).resolves.toMatchObject({ rateLimited: true });
+  });
+
+  it('stops before the featuring reads when a rate limit already ended the run', async () => {
+    const { service, featuring, keywordFields } = build();
+    keywordFields.run.mockRejectedValue(
+      new AscRateLimitedError('slow down', 429),
+    );
+
+    await expect(service.run()).resolves.toMatchObject({ rateLimited: true });
+    expect(featuring.run).not.toHaveBeenCalled();
   });
 
   it('never rejects the key over a detailed instance and keeps applying the standard ones', async () => {

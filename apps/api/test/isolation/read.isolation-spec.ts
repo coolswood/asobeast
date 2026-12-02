@@ -1,5 +1,20 @@
+import { Store } from '@prisma/client';
 import request from 'supertest';
-import { createIsolationFixture, IsolationFixture } from './fixture';
+import type {
+  AppSummary,
+  CompetitorAnalysis,
+  PortfolioHistory,
+  PortfolioSummary,
+  SerpSnapshot,
+  TrackedKeywordItem,
+} from '@asobeast/shared';
+import {
+  createIsolationFixture,
+  IsolationFixture,
+  SHARED_COMPETITOR_ID,
+  SHARED_KEYWORD,
+  SHARED_PLAY_APP_ID,
+} from './fixture';
 import { IsolationWorkspace } from './fixture';
 
 interface ScopedRead {
@@ -36,6 +51,14 @@ const LISTS: ScopedRead[] = [
     name: 'GET /actions',
     path: () => '/actions',
     identity: (body) => ids((body as { items: { id: string }[] }).items),
+  },
+  {
+    name: 'GET /workspace/checklist',
+    path: () => '/workspace/checklist',
+    identity: (body) =>
+      (body as { items: { id: string; appId: string | null }[] }).items.map(
+        (item) => `${item.id}:${item.appId}`,
+      ),
   },
   {
     name: 'GET /webhooks',
@@ -130,6 +153,14 @@ const LISTS: ScopedRead[] = [
     identity: (body) => ids((body as { items: { id: string }[] }).items),
   },
   {
+    name: 'GET /apps/:id/keyword-discoveries',
+    path: (workspace) => `/apps/${workspace.appleAppId}/keyword-discoveries`,
+    identity: (body) =>
+      (body as { items: { keywordId: string }[] }).items
+        .map((item) => item.keywordId)
+        .sort(),
+  },
+  {
     name: 'GET /apps/:id/localizations',
     path: (workspace) => `/apps/${workspace.appleAppId}/localizations`,
     identity: (body) =>
@@ -199,6 +230,11 @@ const BY_ID = [
     path: (w: IsolationWorkspace) => `/apps/${w.appleAppId}/visibility-history`,
   },
   {
+    name: 'GET /apps/:id/visibility-history?compare=competitors',
+    path: (w: IsolationWorkspace) =>
+      `/apps/${w.appleAppId}/visibility-history?compare=competitors`,
+  },
+  {
     name: 'GET /apps/:id/ratings-history',
     path: (w: IsolationWorkspace) => `/apps/${w.appleAppId}/ratings-history`,
   },
@@ -256,6 +292,73 @@ describe('Read isolation', () => {
     },
   );
 
+  it('answers each workspace its own checklist goal and dismissal', async () => {
+    const dismissedAt = new Date('2026-11-04T08:00:00.000Z');
+    await fixture.db.workspace.update({
+      where: { id: fixture.a.id },
+      data: { checklistGoal: 'use_with_ai', checklistDismissedAt: dismissedAt },
+    });
+    await fixture.db.workspace.update({
+      where: { id: fixture.b.id },
+      data: { checklistGoal: 'research_idea', checklistDismissedAt: null },
+    });
+
+    const [forA, forB] = await Promise.all([
+      fixture.a.agent.get('/workspace/checklist').expect(200),
+      fixture.b.agent.get('/workspace/checklist').expect(200),
+    ]);
+
+    expect(forA.body).toMatchObject({
+      goal: 'use_with_ai',
+      dismissedAt: dismissedAt.toISOString(),
+    });
+    expect(forB.body).toMatchObject({
+      goal: 'research_idea',
+      dismissedAt: null,
+    });
+  });
+
+  it('keeps another workspace rankings out of the gap lists and the share of voice', async () => {
+    const gapsOf = async (workspace: IsolationWorkspace) =>
+      (
+        await workspace.agent
+          .get(`/apps/${workspace.appleAppId}/competitors/analysis`)
+          .expect(200)
+      ).body as CompetitorAnalysis;
+    const keywordIds = (rows: { keywordId: string }[] | undefined) =>
+      (rows ?? []).map(({ keywordId }) => keywordId);
+
+    const forA = await gapsOf(fixture.a);
+    const forB = await gapsOf(fixture.b);
+
+    expect(keywordIds(forA.gaps.lead)).toEqual([fixture.a.keywordId]);
+    expect(keywordIds(forB.gaps.lead)).toEqual([]);
+    expect(keywordIds(forB.gaps.outranked)).toEqual([fixture.b.keywordId]);
+    for (const [answer, other] of [
+      [forA, fixture.b],
+      [forB, fixture.a],
+    ] as const) {
+      expect(JSON.stringify(answer)).not.toContain(other.appleAppId);
+      expect(JSON.stringify(answer)).not.toContain(other.competitorId);
+    }
+
+    const shareOf = async (workspace: IsolationWorkspace) =>
+      (
+        (
+          await workspace.agent
+            .get(`/apps/${workspace.appleAppId}/summary`)
+            .expect(200)
+        ).body as AppSummary
+      ).shareOfVoice;
+    const shareA = await shareOf(fixture.a);
+    const shareB = await shareOf(fixture.b);
+
+    expect(shareA?.competitors).toBe(1);
+    expect(shareB?.competitors).toBe(1);
+    expect(shareA?.current).toBeGreaterThan(50);
+    expect(shareB?.current).toBeLessThan(50);
+  });
+
   it("refuses a breakdown of another workspace's private keyword", async () => {
     await fixture.b.agent
       .get(
@@ -268,6 +371,252 @@ describe('Read isolation', () => {
         `/apps/${fixture.a.appleAppId}/keywords/${fixture.b.privateKeywordId}/breakdown`,
       )
       .expect(404);
+  });
+
+  it("never lists another workspace's keyword discoveries", async () => {
+    const own = await fixture.b.agent
+      .get(`/apps/${fixture.b.appleAppId}/keyword-discoveries`)
+      .expect(200);
+    expect(JSON.stringify(own.body)).toContain(fixture.b.discoveryKeywordId);
+
+    const refused = await fixture.a.agent
+      .get(`/apps/${fixture.b.appleAppId}/keyword-discoveries`)
+      .expect(404);
+
+    expect(JSON.stringify(refused.body)).not.toContain(
+      fixture.b.discoveryKeywordId,
+    );
+  });
+
+  it("never counts another workspace's keyword discoveries", async () => {
+    const extra = await fixture.db.keyword.create({
+      data: { text: 'a second discovery', store: 'APP_STORE', country: 'us' },
+    });
+    await fixture.db.keywordDiscovery.create({
+      data: {
+        appId: fixture.a.appleAppId,
+        workspaceId: fixture.a.id,
+        keywordId: extra.id,
+        source: 'subtitle',
+        relevance: 90,
+        position: 7,
+        depth: 200,
+        checkedOn: new Date('2026-11-02T00:00:00.000Z'),
+      },
+    });
+    const discoveriesOf = async (workspace: IsolationWorkspace) => {
+      const portfolio = (await workspace.agent.get('/portfolio').expect(200))
+        .body as PortfolioSummary;
+      const summary = (
+        await workspace.agent
+          .get(`/apps/${workspace.appleAppId}/summary`)
+          .expect(200)
+      ).body as AppSummary;
+      return {
+        portfolio: portfolio.apps.find(
+          (entry) => entry.id === workspace.appleAppId,
+        )?.discoveries,
+        summary: summary.discoveries,
+      };
+    };
+
+    try {
+      expect(await discoveriesOf(fixture.a)).toEqual({
+        portfolio: { open: 2, ranked: 1 },
+        summary: { open: 2, ranked: 1 },
+      });
+      expect(await discoveriesOf(fixture.b)).toEqual({
+        portfolio: { open: 1, ranked: 0 },
+        summary: { open: 1, ranked: 0 },
+      });
+    } finally {
+      await fixture.db.keyword.delete({ where: { id: extra.id } });
+    }
+  });
+
+  it("never marks a word from another workspace's listing", async () => {
+    await fixture.db.appSnapshot.create({
+      data: {
+        appId: fixture.b.appleAppId,
+        title: 'Habit Tracker Pro',
+        description: 'Isolation description',
+        raw: { source: 'isolation', primaryGenreId: 6007, price: 0 },
+      },
+    });
+    const sharedOf = async (workspace: IsolationWorkspace) =>
+      (
+        (
+          await workspace.agent
+            .get(`/apps/${workspace.appleAppId}/keywords`)
+            .expect(200)
+        ).body as TrackedKeywordItem[]
+      ).find((item) => item.text === SHARED_KEYWORD && item.country === 'us');
+
+    const forA = await sharedOf(fixture.a);
+    const forB = await sharedOf(fixture.b);
+
+    expect(forA).toBeDefined();
+    expect(forA).not.toHaveProperty('matchedIn');
+    expect(forB?.matchedIn).toEqual([
+      { text: SHARED_KEYWORD, surface: 'title', match: 'exact' },
+    ]);
+  });
+
+  it("answers only the caller's own subtitles in the search results", async () => {
+    const day = '2026-07-01';
+    const capturedAt = new Date(`${day}T12:00:00.000Z`);
+    const onlyA = await fixture.db.app.create({
+      data: {
+        workspaceId: fixture.a.id,
+        store: Store.APP_STORE,
+        storeAppId: '333333333',
+        country: 'us',
+        name: 'Only followed by A',
+        isCompetitor: true,
+        primaryAppId: fixture.a.appleAppId,
+      },
+    });
+    const subtitles = [
+      [fixture.a.competitorId, 'Habit tracker of A'],
+      [fixture.b.competitorId, 'Streak notes of B'],
+      [onlyA.id, 'Planner only A knows'],
+    ] as const;
+    const snapshots = await Promise.all(
+      subtitles.map(([appId, subtitle]) =>
+        fixture.db.appSnapshot.create({
+          data: {
+            appId,
+            title: 'Rival',
+            subtitle,
+            description: '',
+            raw: {},
+            capturedAt,
+          },
+        }),
+      ),
+    );
+    await fixture.db.serpEntry.createMany({
+      data: [SHARED_COMPETITOR_ID, onlyA.storeAppId].map(
+        (storeAppId, index) => ({
+          keywordId: fixture.a.keywordId,
+          date: new Date(`${day}T00:00:00.000Z`),
+          position: index + 1,
+          storeAppId,
+          title: 'Rival',
+        }),
+      ),
+    });
+    const serpOf = async (workspace: IsolationWorkspace) =>
+      (
+        (
+          await workspace.agent
+            .get(`/keywords/${workspace.keywordId}/serp?date=${day}`)
+            .expect(200)
+        ).body as SerpSnapshot
+      ).entries;
+
+    try {
+      const [forA, forB] = await Promise.all([
+        serpOf(fixture.a),
+        serpOf(fixture.b),
+      ]);
+
+      expect(forA[0]).toMatchObject({
+        subtitle: 'Habit tracker of A',
+        placement: 'subtitle',
+      });
+      expect(forA[1]).toMatchObject({ subtitle: 'Planner only A knows' });
+      expect(forB[0]).toMatchObject({
+        subtitle: 'Streak notes of B',
+        placement: 'none',
+      });
+      expect(forB[1]).not.toHaveProperty('subtitle');
+      expect(JSON.stringify(forB)).not.toContain('of A');
+      expect(JSON.stringify(forB)).not.toContain('only A');
+      expect(JSON.stringify(forA)).not.toContain('of B');
+    } finally {
+      await fixture.db.serpEntry.deleteMany({
+        where: {
+          keywordId: fixture.a.keywordId,
+          date: new Date(`${day}T00:00:00.000Z`),
+        },
+      });
+      await fixture.db.appSnapshot.deleteMany({
+        where: { id: { in: snapshots.map((snapshot) => snapshot.id) } },
+      });
+      await fixture.db.app.delete({ where: { id: onlyA.id } });
+    }
+  });
+
+  it('answers each workspace only the short description it captured', async () => {
+    const day = '2026-07-01';
+    const A_KNOWS = 'Habit tracker only A knows';
+    const B_KNOWS = 'Habit tracker only B knows';
+    const keyword = await fixture.db.keyword.create({
+      data: { text: 'habit tracker', store: Store.GOOGLE_PLAY, country: 'us' },
+    });
+    await fixture.db.trackedKeyword.createMany({
+      data: [fixture.a, fixture.b].map((workspace) => ({
+        appId: workspace.playAppId,
+        keywordId: keyword.id,
+        source: 'MANUAL' as const,
+      })),
+    });
+    const snapshots = await Promise.all(
+      [
+        [fixture.a.playAppId, A_KNOWS],
+        [fixture.b.playAppId, B_KNOWS],
+      ].map(([appId, summary]) =>
+        fixture.db.appSnapshot.create({
+          data: {
+            appId,
+            title: 'Tracker',
+            summary,
+            description: '',
+            raw: {},
+            capturedAt: new Date(`${day}T12:00:00.000Z`),
+          },
+        }),
+      ),
+    );
+    await fixture.db.serpEntry.create({
+      data: {
+        keywordId: keyword.id,
+        date: new Date(`${day}T00:00:00.000Z`),
+        position: 1,
+        storeAppId: SHARED_PLAY_APP_ID,
+        title: 'Tracker',
+      },
+    });
+    const serpOf = async (workspace: IsolationWorkspace) =>
+      (
+        await workspace.agent
+          .get(`/keywords/${keyword.id}/serp?date=${day}`)
+          .expect(200)
+      ).body as SerpSnapshot;
+
+    try {
+      const [answerA, answerB] = await Promise.all([
+        serpOf(fixture.a),
+        serpOf(fixture.b),
+      ]);
+
+      expect(answerA.entries[0]).toMatchObject({
+        shortDescription: A_KNOWS,
+        placement: 'subtitle',
+      });
+      expect(JSON.stringify(answerA)).not.toContain(B_KNOWS);
+      expect(answerB.entries[0]).toMatchObject({
+        shortDescription: B_KNOWS,
+        placement: 'subtitle',
+      });
+      expect(JSON.stringify(answerB)).not.toContain(A_KNOWS);
+    } finally {
+      await fixture.db.appSnapshot.deleteMany({
+        where: { id: { in: snapshots.map((snapshot) => snapshot.id) } },
+      });
+      await fixture.db.keyword.delete({ where: { id: keyword.id } });
+    }
   });
 
   it('answers 404 for the localized listing of another workspace app', async () => {
@@ -311,6 +660,38 @@ describe('Read isolation', () => {
     expect(await fixture.db.app.count({ where: { isCompetitor: false } })).toBe(
       owned * 2,
     );
+  });
+
+  it('charts only the rankings of the workspace that asks for its history', async () => {
+    const historyOf = async (workspace: IsolationWorkspace) =>
+      (await workspace.agent.get('/portfolio/history').expect(200))
+        .body as PortfolioHistory;
+    const top10 = (history: PortfolioHistory) =>
+      history.points.map((point) => point.top10);
+
+    const forA = await historyOf(fixture.a);
+    const forB = await historyOf(fixture.b);
+
+    expect(top10(forA)).toEqual([1, 1, 1]);
+    expect(top10(forB)).toEqual([0, 0, 0]);
+    for (const [answer, other] of [
+      [forA, fixture.b],
+      [forB, fixture.a],
+    ] as const) {
+      expect(JSON.stringify(answer)).not.toContain(other.appleAppId);
+    }
+  });
+
+  it('answers no history for another workspace app named as the scope', async () => {
+    const response = await fixture.b.agent
+      .get('/portfolio/history')
+      .query({ appId: fixture.a.appleAppId })
+      .expect(200);
+    const history = response.body as PortfolioHistory;
+
+    expect(history.points).toEqual([]);
+    expect(history.apps).toBeUndefined();
+    expect(JSON.stringify(history)).not.toContain(fixture.a.appleAppId);
   });
 
   it('counts nothing for another workspace app id in the action summary', async () => {
