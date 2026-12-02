@@ -89,6 +89,92 @@ describe('AI_CALLS_PER_MONTH', () => {
   });
 });
 
+describe('AI_MAX_OUTPUT_TOKENS', () => {
+  const withCeiling = (value: string) =>
+    validateEnv({ AUTH_SECRET: 'a'.repeat(32), AI_MAX_OUTPUT_TOKENS: value });
+
+  it.each([undefined, '', '  '])(
+    'gives a reasoning model 16384 output tokens when unset (%p)',
+    (value) => {
+      expect(
+        validateEnv({
+          AUTH_SECRET: 'a'.repeat(32),
+          AI_MAX_OUTPUT_TOKENS: value,
+        }).AI_MAX_OUTPUT_TOKENS,
+      ).toBe(16_384);
+    },
+  );
+
+  it('reads a lower ceiling for a provider with a smaller output limit', () => {
+    expect(withCeiling('4096').AI_MAX_OUTPUT_TOKENS).toBe(4096);
+  });
+
+  it.each(['512', '0', 'abc', '2048.5'])('refuses a ceiling of %s', (value) => {
+    expect(() => withCeiling(value)).toThrow();
+  });
+});
+
+describe('OPENAI_BASE_URL', () => {
+  const withAddress = (value: string) =>
+    validateEnv({ AUTH_SECRET: 'a'.repeat(32), OPENAI_BASE_URL: value });
+
+  it('is unset by default', () => {
+    expect(
+      validateEnv({ AUTH_SECRET: 'a'.repeat(32) }).OPENAI_BASE_URL,
+    ).toBeUndefined();
+  });
+
+  it('treats a blank value as unset', () => {
+    expect(withAddress('   ').OPENAI_BASE_URL).toBeUndefined();
+  });
+
+  it('trims the address', () => {
+    expect(
+      withAddress('  https://openrouter.ai/api/v1  ').OPENAI_BASE_URL,
+    ).toBe('https://openrouter.ai/api/v1');
+  });
+
+  it.each([
+    'https://openrouter.ai/api/v1',
+    'http://localhost:11434/v1',
+    'http://host.docker.internal:11434/v1',
+    'https://my-resource.openai.azure.com/openai/v1/',
+    'https://eu.api.openai.com/v1',
+    'https://gateway.example.com/openai/v1?api-version=preview',
+  ])('accepts %s', (value) => {
+    expect(withAddress(value).OPENAI_BASE_URL).toBe(value);
+  });
+
+  it.each([
+    'openrouter.ai/api/v1',
+    'ftp://example.com/v1',
+    'file:///etc/hosts',
+    'not a url',
+  ])('refuses %s', (value) => {
+    expect(() => withAddress(value)).toThrow(
+      'OPENAI_BASE_URL must be the http or https address',
+    );
+  });
+
+  it.each([
+    'https://user:secret@gateway.example.com/v1',
+    'https://user@gateway.example.com/v1',
+  ])('refuses credentials in %s', (value) => {
+    expect(() => withAddress(value)).toThrow(
+      'OPENAI_BASE_URL must not carry a user name or password',
+    );
+  });
+
+  it.each([
+    'https://gateway.example.com/v1#note',
+    'https://gateway.example.com/v1?api-version=preview#',
+  ])('refuses a fragment in %s', (value) => {
+    expect(() => withAddress(value)).toThrow(
+      'OPENAI_BASE_URL must not carry a fragment',
+    );
+  });
+});
+
 describe('the screenshot ocr variables', () => {
   const secret = { AUTH_SECRET: 'a'.repeat(32) };
 
@@ -141,6 +227,7 @@ describe('the cron variables', () => {
     'CRON_DIGEST',
     'CRON_AUDIT',
     'CRON_LOCALIZATION_SWEEP',
+    'CRON_DISCOVERY',
     'CRON_BILLING_RECONCILE',
     'CRON_TRIAL_NOTICES',
     'CRON_APPLE_POPULARITY',
@@ -151,12 +238,14 @@ describe('the cron variables', () => {
   it('accepts every default schedule', () => {
     expect(validateEnv(safe).CRON_DAILY).toBe('0 3 * * *');
     expect(validateEnv(safe).CRON_LOCALIZATION_SWEEP).toBe('0 7 * * 1');
+    expect(validateEnv(safe).CRON_DISCOVERY).toBe('30 7 * * 1');
   });
 
   it.each([
     'CRON_STORE_CANARY',
     'CRON_STORE_STATUS',
     'CRON_LOCALIZATION_SWEEP',
+    'CRON_DISCOVERY',
   ])('still accepts an empty %s, which removes its schedule', (name) => {
     expect(validateEnv({ ...safe, [name]: '' })[name]).toBe('');
   });
@@ -197,6 +286,27 @@ describe('STORE_CONNECT_ENCRYPTION_KEY', () => {
   });
 });
 
+describe('GOOGLE_PLAY_OAUTH_PUBLISHED', () => {
+  const published = (value?: string) =>
+    validateEnv({
+      AUTH_SECRET: 'a'.repeat(32),
+      GOOGLE_PLAY_OAUTH_PUBLISHED: value,
+    }).GOOGLE_PLAY_OAUTH_PUBLISHED;
+
+  it('trusts a configured consent screen to be published by default', () => {
+    expect(published()).toBe(true);
+  });
+
+  it('reads false for a consent screen still in testing', () => {
+    expect(published('false')).toBe(false);
+    expect(published('true')).toBe(true);
+  });
+
+  it('refuses anything but true or false', () => {
+    expect(() => published('no')).toThrow();
+  });
+});
+
 describe('CRON_STORE_REPORTS', () => {
   const base = { AUTH_SECRET: 'a'.repeat(32) };
 
@@ -207,6 +317,30 @@ describe('CRON_STORE_REPORTS', () => {
   it('refuses a value that is not a cron pattern', () => {
     expect(() =>
       validateEnv({ ...base, CRON_STORE_REPORTS: 'every day' }),
+    ).toThrow();
+  });
+});
+
+describe('RETENTION_SERP_DEEP_DAYS', () => {
+  const base = { AUTH_SECRET: 'a'.repeat(32) };
+
+  it('keeps search results below the top 10 for 30 days by default', () => {
+    expect(validateEnv(base).RETENTION_SERP_DEEP_DAYS).toBe(30);
+  });
+
+  it.each([
+    ['0', 0],
+    ['7', 7],
+  ])('accepts %s days', (value, expected) => {
+    expect(
+      validateEnv({ ...base, RETENTION_SERP_DEEP_DAYS: value })
+        .RETENTION_SERP_DEEP_DAYS,
+    ).toBe(expected);
+  });
+
+  it.each(['-1', 'abc'])('refuses %s', (value) => {
+    expect(() =>
+      validateEnv({ ...base, RETENTION_SERP_DEEP_DAYS: value }),
     ).toThrow();
   });
 });
@@ -222,5 +356,31 @@ describe('RETENTION_STORE_REPORTS_DAYS', () => {
     expect(() =>
       validateEnv({ ...base, RETENTION_STORE_REPORTS_DAYS: '-1' }),
     ).toThrow();
+  });
+});
+
+describe('WEB_PUBLIC_URL built from ASOBEAST_PORT', () => {
+  const withOrigin = (origin: string) =>
+    validateEnv({ AUTH_SECRET: 'a'.repeat(32), WEB_PUBLIC_URL: origin });
+
+  it.each(['http://localhost:127.0.0.1:3999', 'http://localhost:0.0.0.0:3001'])(
+    'names the unparsable origin before the ASOBEAST_PORT it may come from %s',
+    (origin) => {
+      expect(() => withOrigin(origin)).toThrow(
+        'WEB_PUBLIC_URL is not an origin that parses. When WEB_PUBLIC_URL is not set, the Compose stacks build it from ASOBEAST_PORT',
+      );
+    },
+  );
+
+  it('keeps the default origin a port number builds', () => {
+    expect(withOrigin('http://localhost:3999').WEB_PUBLIC_URL).toBe(
+      'http://localhost:3999',
+    );
+  });
+
+  it('keeps naming WEB_PUBLIC_URL for any other malformed origin', () => {
+    expect(() => withOrigin('ftp://aso.example.com')).toThrow(
+      'WEB_PUBLIC_URL must be the http or https origin',
+    );
   });
 });

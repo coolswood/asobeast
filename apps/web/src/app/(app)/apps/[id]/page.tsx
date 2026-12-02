@@ -1,30 +1,48 @@
 import { Suspense } from "react";
-import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
+import { cookies } from "next/headers";
+import {
+  dehydrate,
+  HydrationBoundary,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { ActionsSummaryCard } from "@/components/actions/ActionsSummaryCard";
 import { MarketSwitcher } from "@/components/app-detail/MarketSwitcher";
 import { PrintReportButton } from "@/components/app-detail/PrintReportButton";
-import { MarketSwitcherSkeleton } from "@/components/app-detail/skeletons";
 import { TOP_ACTION_LIMIT } from "@/lib/action-filters";
-import { ActionsSummaryCardSkeleton } from "@/components/actions/skeletons";
 import { AlertsNudge } from "@/components/onboarding/AlertsNudge";
 import { FirstRunTimeline } from "@/components/onboarding/FirstRunTimeline";
 import { CategoryRankCard } from "@/components/overview/CategoryRankCard";
 import { CoverageCard } from "@/components/overview/CoverageCard";
 import { FunnelCard } from "@/components/overview/FunnelCard";
 import { MoversCard } from "@/components/overview/MoversCard";
+import { RatingsByMarketCard } from "@/components/overview/RatingsByMarketCard";
+import { OVERVIEW_SECTION } from "@/components/overview/overview-sections";
+import { StorePreviewCard } from "@/components/overview/StorePreviewCard";
+import { KNOWN_SECTIONS } from "@/components/layout/known-sections";
 import { OverviewReportHeader } from "@/components/overview/OverviewReportHeader";
-import { RankDistributionChart } from "@/components/overview/RankDistributionChart";
-import { RankDistributionHistoryChart } from "@/components/overview/RankDistributionHistoryChart";
+import { OverviewPulse } from "@/components/overview/OverviewPulse";
+import { RATING_CHANGE_RANGE } from "@/components/overview/rating-trend";
 import {
-  ChartCardSkeleton,
+  CoverageCardSkeleton,
   FunnelCardSkeleton,
-  PanelCardSkeleton,
-  StatCardsSkeleton,
+  OverviewMarketSkeleton,
+  OverviewPulseSkeleton,
+  SnapshotFactsSkeleton,
 } from "@/components/overview/skeletons";
+import {
+  SPLIT_NARROW,
+  SPLIT_ROW,
+  SPLIT_WIDE,
+} from "@/components/overview/layout-classes";
+import {
+  DoNextCardSkeleton,
+  PortfolioMoversCardSkeleton,
+} from "@/components/dashboard/skeletons";
 import { SnapshotFacts } from "@/components/overview/SnapshotFacts";
-import { StatCards } from "@/components/overview/StatCards";
-import { VisibilityChart } from "@/components/overview/VisibilityChart";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  COLLAPSED_COOKIE_NAME,
+  parseCollapsed,
+} from "@/lib/collapsed-sections";
 import { getQueryClient } from "@/lib/get-query-client";
 import {
   actionsOptions,
@@ -37,13 +55,42 @@ import {
   funnelOptions,
   listingMarketsOptions,
   rankDistributionHistoryOptions,
+  ratingsHistoryOptions,
+  screenshotsOptions,
   storeConnectionsOptions,
   visibilityOptions,
 } from "@/lib/queries";
 import { FUNNEL_SERIES_DAYS } from "@/lib/funnel";
 import { keywordScope, queryMarket, resolveMarket } from "@/lib/market";
 import { presetToRange } from "@/lib/ranges";
-import { marketParser, rangeParser } from "@/lib/search-params";
+import { ratesByMarket } from "@/lib/ratings-by-market";
+import {
+  marketParser,
+  rangeParser,
+  visibilityRangeParser,
+  visibilityViewParser,
+  type VisibilityView,
+} from "@/lib/search-params";
+
+interface ChartScope {
+  id: string;
+  range: ReturnType<typeof presetToRange>;
+  country: string | undefined;
+}
+
+const CHART_PREFETCH: Record<
+  VisibilityView,
+  (client: QueryClient, scope: ChartScope) => Promise<void>
+> = {
+  visibility: (client, { id, range, country }) =>
+    client.prefetchQuery(visibilityOptions(id, range, country)),
+  share: (client, { id, range, country }) =>
+    client.prefetchQuery(visibilityOptions(id, range, country, "competitors")),
+  top10: (client, { id, range, country }) =>
+    client.prefetchQuery(rankDistributionHistoryOptions(id, range, country)),
+  rating: (client, { id, range }) =>
+    client.prefetchQuery(ratingsHistoryOptions(id, range)),
+};
 
 export default async function AppOverviewPage({
   params,
@@ -53,11 +100,21 @@ export default async function AppOverviewPage({
   searchParams: Promise<{
     categoryRange?: string | string[];
     market?: string | string[];
+    range?: string | string[];
+    visView?: string | string[];
   }>;
 }) {
   const { id } = await params;
   const sp = await searchParams;
   const categoryRange = rangeParser.parseServerSide(sp.categoryRange);
+  const chartRange = presetToRange(
+    visibilityRangeParser.parseServerSide(sp.range),
+  );
+  const view = visibilityViewParser.parseServerSide(sp.visView);
+  const collapsed = parseCollapsed(
+    (await cookies()).get(COLLAPSED_COOKIE_NAME)?.value,
+    KNOWN_SECTIONS,
+  );
 
   const queryClient = getQueryClient();
   void queryClient.prefetchQuery(
@@ -66,6 +123,9 @@ export default async function AppOverviewPage({
   void queryClient.prefetchQuery(actionSummaryFor(id));
   void queryClient.prefetchQuery(
     actionsOptions({ status: ["OPEN"], limit: TOP_ACTION_LIMIT }, id),
+  );
+  const ratingChange = queryClient.prefetchQuery(
+    ratingsHistoryOptions(id, presetToRange(RATING_CHANGE_RANGE)),
   );
   const firstRun = queryClient.prefetchQuery(firstRunOptions(id));
   const requested = marketParser.parseServerSide(sp.market);
@@ -77,12 +137,8 @@ export default async function AppOverviewPage({
     : Promise.resolve(undefined);
   void scope.then((country) => {
     void queryClient.prefetchQuery(appSummaryOptions(id, country));
-    void queryClient.prefetchQuery(
-      visibilityOptions(id, presetToRange("30d"), country),
-    );
-    void queryClient.prefetchQuery(
-      rankDistributionHistoryOptions(id, presetToRange("30d"), country),
-    );
+    if (country) void queryClient.prefetchQuery(appSummaryOptions(id));
+    void CHART_PREFETCH[view](queryClient, { id, range: chartRange, country });
   });
   const [app, markets] = await Promise.all([
     queryClient.fetchQuery(appDetailOptions(id)),
@@ -96,14 +152,21 @@ export default async function AppOverviewPage({
     );
   }
   const market = resolveMarket(requested, markets, app.country);
-  await queryClient.prefetchQuery(
-    appListingOptions(id, queryMarket(market, app.country)),
-  );
-  await firstRun;
+  const listingMarket = queryMarket(market, app.country);
+  const storePreview =
+    !app.isCompetitor && !collapsed.has(OVERVIEW_SECTION.storePreview);
+  await Promise.all([
+    queryClient.prefetchQuery(appListingOptions(id, listingMarket)),
+    storePreview
+      ? queryClient.prefetchQuery(screenshotsOptions(id, listingMarket))
+      : null,
+  ]);
+  await Promise.all([firstRun, ratingChange]);
+  const byMarket = ratesByMarket(app.store);
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
-      <div className="page-wide flex flex-col gap-6">
+      <div className="page-wide @container/overview flex flex-col gap-6">
         <Suspense fallback={null}>
           <OverviewReportHeader id={id} />
         </Suspense>
@@ -113,50 +176,60 @@ export default async function AppOverviewPage({
         <AlertsNudge id={id} />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Suspense fallback={<Skeleton className="h-12 w-full max-w-md" />}>
+          <Suspense fallback={<SnapshotFactsSkeleton />}>
             <SnapshotFacts id={id} />
           </Suspense>
           <div className="flex flex-wrap items-center gap-3">
-            <Suspense fallback={<MarketSwitcherSkeleton />}>
+            <Suspense fallback={<OverviewMarketSkeleton />}>
               <MarketSwitcher id={id} allowAll />
             </Suspense>
             <PrintReportButton />
           </div>
         </div>
 
-        <Suspense fallback={<StatCardsSkeleton />}>
-          <StatCards id={id} />
+        <Suspense fallback={<OverviewPulseSkeleton />}>
+          <OverviewPulse id={id} />
         </Suspense>
 
-        <Suspense fallback={<FunnelCardSkeleton />}>
+        <div className={SPLIT_ROW}>
+          <div className={SPLIT_WIDE}>
+            <Suspense fallback={<PortfolioMoversCardSkeleton />}>
+              <MoversCard id={id} />
+            </Suspense>
+          </div>
+          <div className={SPLIT_NARROW}>
+            <Suspense fallback={<DoNextCardSkeleton />}>
+              <ActionsSummaryCard appId={id} />
+            </Suspense>
+            <Suspense fallback={<CoverageCardSkeleton />}>
+              <CoverageCard id={id} />
+            </Suspense>
+            {app.isCompetitor ? null : (
+              <StorePreviewCard id={id} collapsed={[...collapsed]} />
+            )}
+          </div>
+        </div>
+
+        <Suspense fallback={<FunnelCardSkeleton store={app.store} />}>
           <FunnelCard id={id} store={app.store} />
         </Suspense>
 
-        <Suspense fallback={<ActionsSummaryCardSkeleton />}>
-          <ActionsSummaryCard appId={id} />
-        </Suspense>
-
-        <div className="grid gap-6 lg:grid-cols-3 print:grid-cols-1 [&>*]:min-w-0">
-          <div className="lg:col-span-2 print:col-span-1">
-            <VisibilityChart id={id} />
+        {byMarket ? (
+          <div className={SPLIT_ROW}>
+            <div className={SPLIT_WIDE}>
+              <CategoryRankCard id={id} />
+            </div>
+            <div className={SPLIT_NARROW}>
+              <RatingsByMarketCard
+                id={id}
+                canTrack={!app.isCompetitor}
+                collapsed={[...collapsed]}
+              />
+            </div>
           </div>
-          <Suspense fallback={<ChartCardSkeleton />}>
-            <RankDistributionChart id={id} />
-          </Suspense>
-        </div>
-
-        <RankDistributionHistoryChart id={id} />
-
-        <CategoryRankCard id={id} />
-
-        <div className="grid gap-6 lg:grid-cols-2 print:grid-cols-1">
-          <Suspense fallback={<PanelCardSkeleton />}>
-            <MoversCard id={id} />
-          </Suspense>
-          <Suspense fallback={<PanelCardSkeleton />}>
-            <CoverageCard id={id} />
-          </Suspense>
-        </div>
+        ) : (
+          <CategoryRankCard id={id} />
+        )}
       </div>
     </HydrationBoundary>
   );

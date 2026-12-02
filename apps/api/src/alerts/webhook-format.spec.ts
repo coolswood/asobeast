@@ -1,6 +1,7 @@
 import type { AlertPayload } from '@asobeast/shared';
 import {
   actionOpened,
+  alpha,
   batch,
   competitorBatch,
   digest,
@@ -8,6 +9,20 @@ import {
   metadata,
   negative,
 } from './email-fixtures.fixture';
+import {
+  chartEntered,
+  chartLeft,
+  chartMilestone,
+} from './chart-events.fixture';
+import {
+  appDelisted,
+  appUnlistedMarket,
+  listingBatch,
+  listingSection,
+  ratingDropped,
+  reviewSpike,
+  rival,
+} from './listing-events.fixture';
 import { firstRanking, milestone, overtake } from './rank-events.fixture';
 import { formatWebhookBody } from './webhook-format';
 
@@ -24,6 +39,24 @@ const everyPayload: AlertPayload[] = [
   milestone(),
   firstRanking(),
   overtake(),
+  chartEntered(),
+  chartLeft(),
+  chartMilestone(),
+  ratingDropped(),
+  reviewSpike(),
+  appDelisted(),
+  appUnlistedMarket(),
+  listingBatch(
+    listingSection({ availability: [appDelisted(), appUnlistedMarket()] }),
+    [appDelisted(), appUnlistedMarket()],
+  ),
+  listingBatch(
+    listingSection({
+      ratingDrops: [ratingDropped()],
+      reviewSpikes: [reviewSpike()],
+    }),
+    [ratingDropped(), reviewSpike()],
+  ),
   batch,
   competitorBatch,
 ];
@@ -139,5 +172,89 @@ describe('formatWebhookBody', () => {
     expect(formatWebhookBody(DISCORD, batch, ORIGIN)).toBe(
       formatWebhookBody(DISCORD, batch, ORIGIN),
     );
+  });
+});
+
+describe('formatWebhookBody for the rating and review events', () => {
+  const CHAT_URLS = [
+    DISCORD,
+    SLACK,
+    'https://prod-21.westeurope.logic.azure.com/workflows/a/triggers/manual/paths/invoke?sig=x',
+    'https://api.telegram.org/bot1:A/sendMessage?chat_id=-100',
+    'https://chat.googleapis.com/v1/spaces/S/messages?key=k&token=t',
+  ];
+  const single = [
+    [ratingDropped(), 'average rating fell from 4.66 to 4.44', '4.44'],
+    [reviewSpike(), 'A spike of 34 reviews for My App', '34'],
+    [appDelisted(), 'is no longer listed in the App Store', '3 Nov 2026'],
+    [appUnlistedMarket(), 'where 12 keywords are tracked', '12'],
+    [
+      appUnlistedMarket({ app: rival }),
+      'a competitor, is no longer listed in the App Store in 🇩🇪 DE, where 12 keywords are tracked',
+      '12',
+    ],
+  ] as const;
+  const batched = listingBatch(
+    listingSection({
+      ratingDrops: [ratingDropped()],
+      reviewSpikes: [reviewSpike()],
+    }),
+    [ratingDropped(), reviewSpike()],
+  );
+
+  it.each(CHAT_URLS)('words both alone and in a report for %s', (url) => {
+    for (const [payload, headline, value] of single) {
+      const body = formatWebhookBody(url, payload, ORIGIN);
+
+      expect(() => JSON.parse(body) as unknown).not.toThrow();
+      expect(body).toContain(headline.replaceAll("'", ''));
+      expect(body).toContain(value);
+    }
+    const report = formatWebhookBody(url, batched, ORIGIN);
+    expect(report).toContain('Rating drops');
+    expect(report).toContain('Review spikes');
+    expect(report).toContain('4.44');
+  });
+
+  it('sends the generic hook the payload itself', () => {
+    for (const payload of [ratingDropped(), reviewSpike(), batched]) {
+      expect(
+        formatWebhookBody('https://hooks.example.com/x', payload, ORIGIN),
+      ).toBe(JSON.stringify(payload));
+    }
+  });
+});
+
+describe('formatWebhookBody for a report of many moves', () => {
+  const rankDrops = Array.from({ length: 28 }, (_, index) => ({
+    ...alpha.rankDrops[0],
+    keyword: {
+      ...alpha.rankDrops[0].keyword,
+      id: `m${index}`,
+      text: `move ${index}`,
+    },
+  }));
+  const many = { ...batch, apps: [{ ...alpha, rankDrops }] };
+
+  it.each([
+    DISCORD,
+    SLACK,
+    'https://prod-21.westeurope.logic.azure.com/workflows/a/triggers/manual/paths/invoke?sig=x',
+    'https://api.telegram.org/bot1:A/sendMessage?chat_id=-100',
+    'https://chat.googleapis.com/v1/spaces/S/messages?key=k&token=t',
+  ])('lists five moves and counts the rest for %s', (url) => {
+    const body = formatWebhookBody(url, many, ORIGIN);
+
+    expect(body).toContain('move 4');
+    expect(body).not.toContain('move 5 ');
+    expect(body).toContain('and 23 smaller moves');
+  });
+
+  it('sends the generic hook every move', () => {
+    const body = JSON.parse(
+      formatWebhookBody('https://hooks.example.com/x', many, ORIGIN),
+    ) as typeof many;
+
+    expect(body.apps[0].rankDrops).toHaveLength(28);
   });
 });

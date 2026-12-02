@@ -1,13 +1,22 @@
 "use client";
 
-import type { ReactNode } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { CirclePause, Clock, OctagonX, type LucideIcon } from "lucide-react";
+import {
+  NOTICE_LINK,
+  NoticeLine,
+  type NoticeTone,
+} from "@/components/layout/notice-line";
 import {
   ASK_THE_OWNER,
-  COLLECTION_PAUSED,
+  pausedNotice,
+  pausedPlanOf,
   suspensionNotice,
+  trialBannerLine,
+  trialChargeDeclined,
 } from "@/lib/plan-choice";
-import { ConfirmEmailBanner } from "./ConfirmEmailBanner";
+import { accountPlanOptions } from "@/lib/queries";
 import { useAuth } from "./use-auth";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -19,62 +28,123 @@ function daysLeft(iso: string): number {
   );
 }
 
-function UpgradeLink({ children }: { children: ReactNode }) {
+const TRIAL_ENDING_DAYS = 3;
+
+const UPGRADE = "/upgrade";
+
+const MANAGE_BILLING = { href: "/settings#plan", label: "Manage billing" };
+
+const CHOOSE_A_PLAN = { href: UPGRADE, label: "Choose a plan" };
+
+function AccountBar({
+  icon,
+  tone,
+  sentence,
+  action,
+}: {
+  icon: LucideIcon;
+  tone: NoticeTone;
+  sentence: string;
+  action?: { href: string; label: string };
+}) {
   return (
-    <Link href="/upgrade" className="font-medium underline">
-      {children}
-    </Link>
+    <NoticeLine
+      icon={icon}
+      tone={tone}
+      data-slot="account-bar"
+      className="border-b px-4 py-2.5 sm:px-6"
+    >
+      <p className="max-w-[110ch] wrap-anywhere">
+        <span>{sentence}</span>
+        {action ? (
+          <>
+            {" "}
+            <Link href={action.href} className={NOTICE_LINK}>
+              {action.label}
+            </Link>
+          </>
+        ) : null}
+      </p>
+    </NoticeLine>
   );
+}
+
+function pausedAction(isMember: boolean, declined: boolean) {
+  if (isMember) return undefined;
+  return declined ? MANAGE_BILLING : CHOOSE_A_PLAN;
 }
 
 function PausedBanner({ isMember }: { isMember: boolean }) {
+  const { data, isFetching } = useQuery({
+    ...accountPlanOptions,
+    enabled: !isMember,
+    refetchOnMount: "always",
+  });
+  const plan = pausedPlanOf(data);
+
+  if (!plan && isFetching) {
+    return <AccountBar icon={CirclePause} tone="warning" sentence="" />;
+  }
+
   return (
-    <div className="flex items-center justify-between gap-4 border-b bg-muted px-4 py-2 text-body sm:px-6 print:hidden">
-      <span>
-        {COLLECTION_PAUSED}
-        {isMember ? ` ${ASK_THE_OWNER}` : null}
-      </span>
-      {isMember ? null : <UpgradeLink>Choose a plan</UpgradeLink>}
-    </div>
+    <AccountBar
+      icon={CirclePause}
+      tone="warning"
+      sentence={pausedNotice(plan, isMember)}
+      action={pausedAction(isMember, trialChargeDeclined(plan))}
+    />
   );
 }
 
+function trialAction(isMember: boolean, card: boolean) {
+  if (isMember) return undefined;
+  return card ? MANAGE_BILLING : { href: UPGRADE, label: "Upgrade" };
+}
+
 function TrialBanner({
-  remaining,
+  endsAt,
   isMember,
+  card,
 }: {
-  remaining: number;
+  endsAt: string;
   isMember: boolean;
+  card: boolean;
 }) {
+  const { data: plan } = useQuery({ ...accountPlanOptions, enabled: card });
+  const days = daysLeft(endsAt);
+  const line = trialBannerLine(days, card ? plan : undefined);
+
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-warning/30 bg-warning-subtle px-4 py-2 text-body text-warning sm:px-6 print:hidden">
-      <span>
-        Trial ends in {remaining} day{remaining === 1 ? "" : "s"}.
-        {isMember ? ` ${ASK_THE_OWNER}` : null}
-      </span>
-      {isMember ? null : <UpgradeLink>Upgrade</UpgradeLink>}
-    </div>
+    <AccountBar
+      icon={Clock}
+      tone={days <= TRIAL_ENDING_DAYS ? "warning" : "neutral"}
+      sentence={isMember ? `${line} ${ASK_THE_OWNER}` : line}
+      action={trialAction(isMember, card)}
+    />
   );
 }
 
 function SuspendedBanner({ reason }: { reason: string | null }) {
   return (
-    <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-body text-destructive sm:px-6 print:hidden">
-      {suspensionNotice(reason)}
-    </div>
+    <AccountBar
+      icon={OctagonX}
+      tone="critical"
+      sentence={suspensionNotice(reason)}
+    />
   );
 }
 
 function PlanNotice() {
-  const { user, trialOnly, awaitingConfirmation, isMember } = useAuth();
+  const { user, trialOnly, trialing, isMember } = useAuth();
 
-  if (user && awaitingConfirmation) {
-    return <ConfirmEmailBanner email={user.email} />;
-  }
   if (user && !user.entitled) return <PausedBanner isMember={isMember} />;
   if (trialOnly && user?.trialEndsAt) {
     return (
-      <TrialBanner remaining={daysLeft(user.trialEndsAt)} isMember={isMember} />
+      <TrialBanner
+        endsAt={user.trialEndsAt}
+        isMember={isMember}
+        card={trialing}
+      />
     );
   }
   return null;

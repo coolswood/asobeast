@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   type RefCallback,
   type RefObject,
@@ -161,6 +162,19 @@ export function armFocusHandoff(key: string): void {
   armed = { key, at: Date.now(), from: document.activeElement };
 }
 
+export function renewHandoff(
+  handoff: ArmedHandoff | null,
+  key: string,
+  now: number,
+): ArmedHandoff | null {
+  if (handoff === null || handoff.key !== key) return handoff;
+  return { ...handoff, at: now };
+}
+
+export function renewFocusHandoff(key: string): void {
+  armed = renewHandoff(armed, key, Date.now());
+}
+
 export function useFocusClaim(key: string): RefCallback<HTMLElement> {
   return useCallback(
     (node) => {
@@ -172,7 +186,40 @@ export function useFocusClaim(key: string): RefCallback<HTMLElement> {
   );
 }
 
-const FOCUSABLE = "a[href], button:not(:disabled)";
+const OUT_OF_REACH = '[aria-hidden="true"], [inert]';
+
+const tabbable = (...kinds: string[]) =>
+  kinds.map((kind) => `${kind}:not([tabindex="-1"])`).join(", ");
+
+const FOCUSABLE = tabbable("a[href]", "button:not(:disabled)");
+
+const RECOVERY_CANDIDATES = tabbable(
+  "a[href]",
+  "button:not(:disabled)",
+  'input:not(:disabled):not([type="hidden"])',
+  "select:not(:disabled)",
+  "textarea:not(:disabled)",
+  "[tabindex]",
+);
+
+const TAB_LIST = '[role="tablist"]';
+const SELECTED_TAB = '[role="tab"][aria-selected="true"]';
+
+const withinReach = (element: Element): boolean =>
+  element.closest(OUT_OF_REACH) === null;
+
+const focusTargets = (control: HTMLElement): HTMLElement[] => {
+  if (!control.matches(TAB_LIST)) return [control];
+  const selected = control.querySelector<HTMLElement>(SELECTED_TAB);
+  if (!selected) return [control];
+  return withinReach(selected) ? [selected] : [];
+};
+
+const reachableIn = (group: Element, selector: string): HTMLElement[] =>
+  [...group.querySelectorAll<HTMLElement>(selector)].filter(withinReach);
+
+export const firstFocusable = (group: Element | null): HTMLElement | null =>
+  (group && reachableIn(group, FOCUSABLE)[0]) ?? null;
 
 export function useFocusGroupClaim(
   key: string,
@@ -182,11 +229,79 @@ export function useFocusGroupClaim(
 
   useEffect(() => {
     if (controlPresent) return;
-    const target = group.current?.querySelector<HTMLElement>(FOCUSABLE);
+    const target = firstFocusable(group.current);
     if (!target || !isClaimable(armed, key, Date.now())) return;
     armed = null;
     target.focus();
   }, [key, controlPresent]);
 
   return group;
+}
+
+const RECOVERY_CONTAINER = `${CARD}, [role="dialog"], section`;
+
+export function recoveryCandidates(container: Element | null): HTMLElement[] {
+  if (!container?.isConnected) return [];
+  const controls = reachableIn(container, RECOVERY_CANDIDATES).flatMap(
+    focusTargets,
+  );
+  return container instanceof HTMLElement &&
+    container.hasAttribute("tabindex") &&
+    withinReach(container)
+    ? [...controls, container]
+    : controls;
+}
+
+const holdsFocus = (candidate: HTMLElement, root: FocusRoot): boolean => {
+  const active = root.activeElement;
+  return (
+    active === candidate ||
+    (active instanceof Node && candidate.contains(active))
+  );
+};
+
+export function focusFirstAvailable(
+  candidates: readonly HTMLElement[],
+  root: FocusRoot = document,
+): HTMLElement | undefined {
+  return candidates.find((candidate) => {
+    candidate.focus({ preventScroll: true });
+    return holdsFocus(candidate, root);
+  });
+}
+
+export function recoverFocusIn(
+  container: Element | null,
+  root: FocusRoot = document,
+  fallback: HTMLElement | null = null,
+): HTMLElement | undefined {
+  if (!focusIsLost(root)) return undefined;
+  const candidates = recoveryCandidates(container);
+  return focusFirstAvailable(
+    fallback ? [...candidates, fallback] : candidates,
+    root,
+  );
+}
+
+export function useRemovalFocusRecovery<T extends HTMLElement>(
+  fallbackId?: string,
+): RefObject<T | null> {
+  const control = useRef<T>(null);
+
+  useLayoutEffect(() => {
+    const element = control.current;
+    const container = element?.closest(RECOVERY_CONTAINER) ?? null;
+    return () => {
+      if (!element || document.activeElement !== element) return;
+      queueMicrotask(() =>
+        recoverFocusIn(
+          container,
+          document,
+          fallbackId ? document.getElementById(fallbackId) : null,
+        ),
+      );
+    };
+  }, [fallbackId]);
+
+  return control;
 }

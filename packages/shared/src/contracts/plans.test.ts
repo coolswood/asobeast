@@ -1,4 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { AccountPlan, AuthUser } from './auth';
+import { CONFIRM_EMAIL_PATH, UPGRADE_PATH } from '../auth';
+import { PRODUCT_NAME } from '../brand';
+import {
+  CHECKOUT_BRAND,
+  CHECKOUT_THEMES,
+  CHECKOUT_UIS,
+  billingIntervalOf,
+  planPriceLabel,
+  planRenewalTerms,
+  type BillingCatalog,
+  type BillingInterval,
+  type BillingSession,
+  type CheckoutRequest,
+  type CheckoutTheme,
+  type CheckoutUi,
+  type TrialOffer,
+} from './billing';
 import {
   ON_DEMAND_ACTIONS,
   PAID_PLAN_NAMES,
@@ -7,11 +25,13 @@ import {
   PLAN_NAMES,
   QUOTA_RESOURCES,
   SELF_HOSTED_LIMITS,
+  TRIAL_AI_CALLS_PER_MONTH,
   effectivePlan,
   isPaidPlan,
   nextPlan,
   paidPlanOf,
   planOf,
+  trialingLimits,
 } from './plans';
 
 describe('effectivePlan', () => {
@@ -200,6 +220,7 @@ describe('plan limits', () => {
     expect(SELF_HOSTED_LIMITS).toMatchObject({
       apps: null,
       keywordMarkets: null,
+      competitorsPerApp: null,
       apiRequestsPerMinute: null,
       apiWritesPerMinute: null,
       apiRequestsPerDay: null,
@@ -228,10 +249,8 @@ describe('plan limits', () => {
     expect(QUOTA_RESOURCES).toContain('chartFollows');
   });
 
-  it('keeps the competitor cap on a self hosted instance', () => {
-    expect(SELF_HOSTED_LIMITS.competitorsPerApp).toBe(
-      PLAN_LIMITS.indie.competitorsPerApp,
-    );
+  it('leaves competitors per app uncapped on a self hosted instance', () => {
+    expect(SELF_HOSTED_LIMITS.competitorsPerApp).toBeNull();
   });
 });
 
@@ -309,5 +328,99 @@ describe('the monthly ai allowance', () => {
         (value, index) => index === 0 || value > allowances[index - 1],
       ),
     ).toBe(true);
+  });
+});
+
+describe('trialingLimits', () => {
+  it('caps only the ai allowance while trialing', () => {
+    expect(trialingLimits(PLAN_LIMITS.ultimate)).toEqual({
+      ...PLAN_LIMITS.ultimate,
+      aiCallsPerMonth: TRIAL_AI_CALLS_PER_MONTH,
+    });
+  });
+
+  it('keeps the legacy trial plan on the same allowance', () => {
+    expect(PLAN_LIMITS.trial.aiCallsPerMonth).toBe(TRIAL_AI_CALLS_PER_MONTH);
+  });
+
+  it('keeps the trial fields optional', () => {
+    expectTypeOf<AuthUser['trialAwaitsCheckout']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<AuthUser['trialing']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<AccountPlan['trialing']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<AccountPlan['trialOffer']>().toEqualTypeOf<
+      TrialOffer | null | undefined
+    >();
+    expectTypeOf<AccountPlan['trialChargeFailed']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<AccountPlan['billingInterval']>().toEqualTypeOf<
+      BillingInterval | null | undefined
+    >();
+    expectTypeOf<CheckoutRequest['ui']>().toEqualTypeOf<
+      CheckoutUi | undefined
+    >();
+    expectTypeOf<CheckoutRequest['theme']>().toEqualTypeOf<
+      CheckoutTheme | undefined
+    >();
+    expectTypeOf<BillingSession['clientSecret']>().toEqualTypeOf<
+      string | undefined
+    >();
+    expectTypeOf<BillingCatalog['publishableKey']>().toEqualTypeOf<
+      string | undefined
+    >();
+  });
+
+  it('reads a billing interval and nothing else', () => {
+    expect(billingIntervalOf('month')).toBe('month');
+    expect(billingIntervalOf('year')).toBe('year');
+    expect(billingIntervalOf('day')).toBeNull();
+    expect(billingIntervalOf(null)).toBeNull();
+    expect(billingIntervalOf(undefined)).toBeNull();
+  });
+
+  it('names the price of a plan per interval', () => {
+    expect(planPriceLabel('indie', 'month')).toBe('$10 per month');
+    expect(planPriceLabel('indie', 'year')).toBe('$100 per year');
+    expect(planPriceLabel('ultimate', 'month')).toBe('$99 per month');
+  });
+
+  it('states the renewal terms of a plan per interval', () => {
+    expect(planRenewalTerms('indie', 'month')).toBe(
+      '$10 per month plus any VAT or sales tax, renewing monthly until you cancel',
+    );
+    expect(planRenewalTerms('ultimate', 'year')).toBe(
+      '$990 per year plus any VAT or sales tax, renewing yearly until you cancel',
+    );
+  });
+
+  it('names the two checkout uis', () => {
+    expect(CHECKOUT_UIS).toEqual(['hosted', 'embedded']);
+  });
+
+  it('names the two checkout themes', () => {
+    expect(CHECKOUT_THEMES).toEqual(['light', 'dark']);
+  });
+
+  it('brands the checkout for each theme', () => {
+    expect(Object.keys(CHECKOUT_BRAND).sort()).toEqual(['dark', 'light']);
+    for (const theme of CHECKOUT_THEMES) {
+      const brand = CHECKOUT_BRAND[theme];
+      expect(brand.backgroundColor).toMatch(/^#[0-9a-f]{6}$/);
+      expect(brand.buttonColor).toMatch(/^#[0-9a-f]{6}$/);
+      expect(brand.borderStyle).toBe('rounded');
+      expect(brand.fontFamily).toBe('inter');
+      expect(brand.displayName).toBe(PRODUCT_NAME);
+    }
+  });
+
+  it('places the confirmation page beside the upgrade page', () => {
+    expect(CONFIRM_EMAIL_PATH).toBe('/confirm-email');
+    expect(CONFIRM_EMAIL_PATH.startsWith('/')).toBe(
+      UPGRADE_PATH.startsWith('/'),
+    );
   });
 });

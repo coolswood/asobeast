@@ -10,16 +10,33 @@ const numberFormatter = new Intl.NumberFormat("en-US");
 const measureFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
+export const MEASURE_DIGITS = 1;
+
+const fixedMeasureFormatter = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: MEASURE_DIGITS,
+  maximumFractionDigits: MEASURE_DIGITS,
+  signDisplay: "negative",
+});
 const compactFormatter = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
-const dateFormatter = new Intl.DateTimeFormat("en-US", {
-  timeZone: "UTC",
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-});
+const zonedDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormatterIn(timeZone: string): Intl.DateTimeFormat {
+  const cached = zonedDateFormatters.get(timeZone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  zonedDateFormatters.set(timeZone, formatter);
+  return formatter;
+}
+
+const dateFormatter = dateFormatterIn("UTC");
 const dayMonthFormatter = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
   month: "short",
@@ -81,7 +98,6 @@ const THOUSANDTHS_CURRENCIES = new Set([
   "OMR",
   "TND",
 ]);
-const listFormatter = new Intl.ListFormat("en-US", { type: "conjunction" });
 const relativeTimeFormatter = new Intl.RelativeTimeFormat("en-US", {
   numeric: "auto",
 });
@@ -96,6 +112,11 @@ const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 const STORE_LABELS: Record<Store, string> = {
   APP_STORE: "App Store",
   GOOGLE_PLAY: "Google Play",
+};
+
+const STORE_SHORT_LABELS: Record<Store, string> = {
+  APP_STORE: "iOS",
+  GOOGLE_PLAY: "Play",
 };
 
 const countryNames: ReadonlyMap<string, string> = new Map(
@@ -119,11 +140,48 @@ export function formatPlanLimit(value: PlanLimit): string {
 }
 
 export function formatList(values: readonly string[]): string {
-  return listFormatter.format(values);
+  if (values.length <= 2) return values.join(" and ");
+  return `${values.slice(0, -1).join(", ")}, and ${values.at(-1)}`;
 }
 
 export function formatMeasure(value: number): string {
   return measureFormatter.format(value);
+}
+
+export function formatMeasureFixed(value: number): string {
+  return fixedMeasureFormatter.format(value);
+}
+
+const roundingFormatters = new Map<number, Intl.NumberFormat>();
+
+function roundingFormatter(digits: number): Intl.NumberFormat {
+  const cached = roundingFormatters.get(digits);
+  if (cached) return cached;
+  const formatter = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    useGrouping: false,
+  });
+  roundingFormatters.set(digits, formatter);
+  return formatter;
+}
+
+export function roundAsShown(value: number, digits: number): number {
+  return Number(roundingFormatter(digits).format(value));
+}
+
+const isWholeMeasure = (value: number): boolean =>
+  formatMeasureFixed(value).endsWith(".0");
+
+export function formatMeasurePair(
+  before: number,
+  after: number,
+): [string, string] {
+  const format =
+    isWholeMeasure(before) && isWholeMeasure(after)
+      ? formatMeasure
+      : formatMeasureFixed;
+  return [format(before), format(after)];
 }
 
 export function formatCompact(value: number): string {
@@ -169,6 +227,10 @@ export function formatDate(value: string | null): string {
   return dateFormatter.format(new Date(value));
 }
 
+export function formatDateIn(instant: Date, timeZone: string): string {
+  return dateFormatterIn(timeZone).format(instant);
+}
+
 export function formatDayMonth(value: string): string {
   return dayMonthFormatter.format(new Date(value));
 }
@@ -181,6 +243,10 @@ function formatClock(instant: Date): string {
   const hours = instant.getUTCHours();
   const minutes = String(instant.getUTCMinutes()).padStart(2, "0");
   return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "AM" : "PM"}`;
+}
+
+export function formatUtcClock(value: string): string {
+  return `${formatClock(new Date(value))} UTC`;
 }
 
 export function formatDateTime(value: string): string {
@@ -205,6 +271,10 @@ export function formatCategoryPosition(value: number | null): string {
 
 export function storeLabel(store: Store): string {
   return STORE_LABELS[store];
+}
+
+export function storeShortLabel(store: Store): string {
+  return STORE_SHORT_LABELS[store];
 }
 
 export function formatCountry(code: string): string {

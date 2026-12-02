@@ -1,14 +1,15 @@
-import { BlockedError } from '@mradex77/google-play-scraper';
+import { BlockedError, NotFoundError } from '@mradex77/google-play-scraper';
 import { ProxyOutcome, Store } from '@prisma/client';
 import { outcomeOf } from './egress/proxy-health.service';
-import { StoreRequestError } from './errors';
+import { StoreAppNotFoundError, StoreRequestError } from './errors';
 import { storeDeadline, withinStoreDeadline } from './store-deadline';
 import {
   GooglePlayAppResult,
   GooglePlayLib,
   GPLAY_COLLECTIONS,
 } from './google-play.lib';
-import { GooglePlayProvider, googlePlayLanguage } from './google-play.provider';
+import { GooglePlayProvider } from './google-play.provider';
+import { googlePlayLanguage } from './google-play-language';
 
 const makeLib = (overrides: Partial<GooglePlayLib> = {}): GooglePlayLib => ({
   app: jest.fn(),
@@ -40,6 +41,13 @@ const appPayload = {
   screenshots: ['a', 'b'],
   recentChanges: 'Bug fixes',
 };
+
+const notFound = () =>
+  new NotFoundError(
+    'App not found (404)',
+    404,
+    'https://play.google.com/store/apps/details?id=com.example.app',
+  );
 
 describe('googlePlayLanguage', () => {
   it('maps known countries and falls back to en', () => {
@@ -153,7 +161,7 @@ describe('GooglePlayProvider', () => {
     expect(result.ratingAvg).toBe(4.2);
     expect(result.ratingCount).toBe(5000);
     expect(result.installs).toBe(BigInt(1000000));
-    expect(result.releasedAt).toEqual(new Date('May 30, 2013'));
+    expect(result.releasedAt).toEqual(new Date('2013-05-30T00:00:00.000Z'));
     expect(result.storeUpdatedAt).toEqual(new Date(1719792000000));
   });
 
@@ -219,16 +227,38 @@ describe('GooglePlayProvider', () => {
     expect(result.installs).toBeUndefined();
   });
 
-  it('returns undefined releasedAt when released is unparseable', async () => {
-    const app = jest
-      .fn()
-      .mockResolvedValue({ ...appPayload, released: '30 мая 2013 г.' });
-    const provider = new GooglePlayProvider(makeLib({ app }));
+  it.each([
+    ['de', '16.07.2010', '2010-07-16'],
+    ['de', '08.08.2011', '2011-08-08'],
+    ['de', '08.07.2011', '2011-07-08'],
+    ['us', 'Jul 16, 2010', '2010-07-16'],
+    ['ru', '30 мая 2013 г.', '2013-05-30'],
+  ])(
+    'reads the %s release date %s as the UTC day %s',
+    async (country, released, day) => {
+      const app = jest.fn().mockResolvedValue({ ...appPayload, released });
+      const provider = new GooglePlayProvider(makeLib({ app }));
 
-    const result = await provider.getApp('com.example.app', 'ru');
+      const result = await provider.getApp('com.example.app', country);
 
-    expect(result.releasedAt).toBeUndefined();
-  });
+      expect(result.releasedAt).toEqual(new Date(`${day}T00:00:00.000Z`));
+    },
+  );
+
+  it.each([
+    ['de', undefined],
+    ['de', 'Varies with device'],
+  ])(
+    'leaves the %s release date %p unread when it names no day',
+    async (country, released) => {
+      const app = jest.fn().mockResolvedValue({ ...appPayload, released });
+      const provider = new GooglePlayProvider(makeLib({ app }));
+
+      const result = await provider.getApp('com.example.app', country);
+
+      expect(result.releasedAt).toBeUndefined();
+    },
+  );
 
   it('maps search results with the rating average only', async () => {
     const search = jest.fn().mockResolvedValue([
@@ -255,6 +285,42 @@ describe('GooglePlayProvider', () => {
       },
     ]);
   });
+
+  it('keeps the short description of a search result', async () => {
+    const search = jest.fn().mockResolvedValue([
+      {
+        appId: 'com.a',
+        title: 'A',
+        developer: 'Dev A',
+        summary: 'Plan your day',
+      },
+      { appId: 'com.b', title: 'B', developer: 'Dev B' },
+      { appId: 'com.c', title: 'C', developer: 'Dev C', summary: '' },
+    ]);
+    const provider = new GooglePlayProvider(makeLib({ search }));
+
+    const results = await provider.search('note', 'us', 500);
+
+    expect(results[0].listingText).toBe('Plan your day');
+    expect(results[1]).not.toHaveProperty('listingText');
+    expect(results[2]).not.toHaveProperty('listingText');
+  });
+
+  it.each(['Math & Music', 'Plan\nyour day'])(
+    'keeps the plain text of a short description as the store sent it %j',
+    async (summary) => {
+      const search = jest
+        .fn()
+        .mockResolvedValue([
+          { appId: 'com.a', title: 'A', developer: 'Dev A', summary },
+        ]);
+      const provider = new GooglePlayProvider(makeLib({ search }));
+
+      const results = await provider.search('note', 'us', 500);
+
+      expect(results[0].listingText).toBe(summary);
+    },
+  );
 
   it('maps suggest strings to term objects', async () => {
     const suggest = jest.fn().mockResolvedValue(['note taking', 'notes']);
@@ -322,8 +388,8 @@ describe('GooglePlayProvider', () => {
 
     const [withSummary, withoutSummary] = await provider.similar('com.x', 'us');
 
-    expect(withSummary.summary).toBe('Learn');
-    expect(withoutSummary).not.toHaveProperty('summary');
+    expect(withSummary.listingText).toBe('Learn');
+    expect(withoutSummary).not.toHaveProperty('listingText');
   });
 
   it('maps the collection and passes through the genre key', async () => {
@@ -386,7 +452,7 @@ describe('GooglePlayProvider', () => {
     });
   });
 
-  it('walks pagination tokens to reach the requested review page', async () => {
+  it('walks the token chain once and answers every page it reads', async () => {
     const reviews = jest
       .fn()
       .mockResolvedValueOnce({
@@ -405,13 +471,17 @@ describe('GooglePlayProvider', () => {
             date: '2026-07-10T00:00:00.000Z',
           },
         ],
-        nextPaginationToken: null,
+        nextPaginationToken: 'tok2',
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: 'r3', userName: 'Three', score: 3, text: 'third' }],
+        nextPaginationToken: 'tok3',
       });
     const provider = new GooglePlayProvider(makeLib({ reviews }));
 
-    const results = await provider.reviews('com.example.app', 'us', 2);
+    const results = await provider.reviews('com.example.app', 'us', 3);
 
-    expect(reviews).toHaveBeenCalledTimes(2);
+    expect(reviews).toHaveBeenCalledTimes(3);
     expect(reviews).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ nextPaginationToken: undefined }),
@@ -420,18 +490,25 @@ describe('GooglePlayProvider', () => {
       2,
       expect.objectContaining({ nextPaginationToken: 'tok1' }),
     );
-    expect(results).toEqual([
-      {
-        reviewId: 'r2',
-        userName: 'Two',
-        score: 4,
-        title: 'Nice',
-        text: 'second',
-        version: '2.0',
-        updatedAt: new Date('2026-07-10T00:00:00.000Z'),
-        repliedAt: undefined,
-      },
+    expect(reviews).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ nextPaginationToken: 'tok2' }),
+    );
+    expect(results.map((review) => review.reviewId)).toEqual([
+      'r1',
+      'r2',
+      'r3',
     ]);
+    expect(results[1]).toEqual({
+      reviewId: 'r2',
+      userName: 'Two',
+      score: 4,
+      title: 'Nice',
+      text: 'second',
+      version: '2.0',
+      updatedAt: new Date('2026-07-10T00:00:00.000Z'),
+      repliedAt: undefined,
+    });
   });
 
   it('maps the developer reply date', async () => {
@@ -575,7 +652,7 @@ describe('GooglePlayProvider', () => {
     ]);
   });
 
-  it('short-circuits to an empty page when the token runs out early', async () => {
+  it('stops at the first page whose token runs out', async () => {
     const reviews = jest.fn().mockResolvedValue({
       data: [{ id: 'r1', userName: 'One', score: 5, text: 'first' }],
       nextPaginationToken: null,
@@ -585,7 +662,7 @@ describe('GooglePlayProvider', () => {
     const results = await provider.reviews('com.example.app', 'us', 3);
 
     expect(reviews).toHaveBeenCalledTimes(1);
-    expect(results).toEqual([]);
+    expect(results.map((review) => review.reviewId)).toEqual(['r1']);
   });
 
   it('wraps lib errors as StoreRequestError preserving the upstream name', async () => {
@@ -714,7 +791,7 @@ describe('GooglePlayProvider on demand deadline', () => {
 
     expect(failure).toBeInstanceOf(StoreRequestError);
     expect((failure as StoreRequestError).userMessage).toBe(
-      'Google Play did not answer. Try again in a few minutes.',
+      'Google Play took longer than 20 seconds to answer. Try again in a few minutes.',
     );
     expect((failure as StoreRequestError).causeMessage).toContain(
       'TimeoutError',
@@ -775,5 +852,277 @@ describe('GooglePlayProvider on demand deadline', () => {
 
     expect(failure).toBeInstanceOf(StoreRequestError);
     expect(suggest).not.toHaveBeenCalled();
+  });
+});
+
+describe('GooglePlayProvider not found answers', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('retries a not found answer and keeps the listing that follows', async () => {
+    jest.useFakeTimers();
+    const app = jest
+      .fn()
+      .mockRejectedValueOnce(notFound())
+      .mockResolvedValue(appPayload);
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    const promise = provider.getApp('com.example.app', 'us');
+    await jest.runAllTimersAsync();
+
+    await expect(promise).resolves.toMatchObject({
+      storeAppId: 'com.example.app',
+    });
+    expect(app).toHaveBeenCalledTimes(2);
+  });
+
+  it('trusts a not found answer that repeats after both delays', async () => {
+    jest.useFakeTimers();
+    const app = jest.fn().mockRejectedValue(notFound());
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    const promise = provider.getApp('com.example.app', 'us');
+    const assertion = expect(promise).rejects.toBeInstanceOf(
+      StoreAppNotFoundError,
+    );
+    await jest.runAllTimersAsync();
+    await assertion;
+
+    expect(app).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits two then five seconds between the answers', async () => {
+    jest.useFakeTimers();
+    const app = jest.fn().mockRejectedValue(notFound());
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    const settled = provider
+      .getApp('com.example.app', 'us')
+      .catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(app).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(app).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(app).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(app).toHaveBeenCalledTimes(3);
+
+    expect(await settled).toBeInstanceOf(StoreAppNotFoundError);
+  });
+
+  it('keeps the listing when the not found answer comes twice', async () => {
+    jest.useFakeTimers();
+    const app = jest
+      .fn()
+      .mockRejectedValueOnce(notFound())
+      .mockRejectedValueOnce(notFound())
+      .mockResolvedValue(appPayload);
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    const promise = provider.getApp('com.example.app', 'us');
+    await jest.runAllTimersAsync();
+
+    await expect(promise).resolves.toMatchObject({
+      storeAppId: 'com.example.app',
+    });
+    expect(app).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops asking when a not found answer turns into another failure', async () => {
+    jest.useFakeTimers();
+    const app = jest
+      .fn()
+      .mockRejectedValueOnce(notFound())
+      .mockRejectedValue(
+        Object.assign(new Error('socket hang up'), { name: 'RequestError' }),
+      );
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    const promise = provider.getApp('com.example.app', 'us');
+    const assertion = expect(promise).rejects.toBeInstanceOf(StoreRequestError);
+    await jest.runAllTimersAsync();
+    await assertion;
+
+    expect(app).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not ask again after a blocked answer', async () => {
+    jest.useFakeTimers();
+    const app = jest
+      .fn()
+      .mockRejectedValue(
+        new BlockedError('Blocked by Google Play (captcha challenge)'),
+      );
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    await expect(
+      provider.getApp('com.example.app', 'us'),
+    ).rejects.toBeInstanceOf(StoreRequestError);
+
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('does not ask again after a network failure the scraper already retried', async () => {
+    jest.useFakeTimers();
+    const app = jest
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('socket hang up'), { name: 'RequestError' }),
+      );
+    const provider = new GooglePlayProvider(makeLib({ app }));
+
+    await expect(
+      provider.getApp('com.example.app', 'us'),
+    ).rejects.toBeInstanceOf(StoreRequestError);
+
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('never retries a search', async () => {
+    jest.useFakeTimers();
+    const search = jest.fn().mockRejectedValue(notFound());
+    const provider = new GooglePlayProvider(makeLib({ search }));
+
+    await expect(provider.search('note', 'us', 10)).rejects.toBeInstanceOf(
+      StoreRequestError,
+    );
+
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it('never retries the similar apps of a missing app', async () => {
+    jest.useFakeTimers();
+    const similar = jest.fn().mockRejectedValue(notFound());
+    const provider = new GooglePlayProvider(makeLib({ similar }));
+
+    await expect(
+      provider.similar('com.example.app', 'us'),
+    ).rejects.toBeInstanceOf(StoreRequestError);
+
+    expect(similar).toHaveBeenCalledTimes(1);
+  });
+
+  it('never trusts a not found answer the deadline cut short', async () => {
+    const app = jest.fn().mockRejectedValue(notFound());
+    const provider = new GooglePlayProvider(makeLib({ app }));
+    const started = Date.now();
+
+    const failure = await withinStoreDeadline(
+      () =>
+        provider
+          .getApp('com.example.app', 'us')
+          .catch((error: unknown) => error),
+      50,
+    );
+
+    expect(failure).toBeInstanceOf(StoreRequestError);
+    expect((failure as StoreRequestError).userMessage).toBe(
+      'Google Play took longer than 20 seconds to answer. Try again in a few minutes.',
+    );
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('GooglePlayProvider reviews in a storefront that reads several languages', () => {
+  const page = (ids: string[], nextPaginationToken: string | null = null) => ({
+    data: ids.map((id) => ({ id, userName: id, score: 5, text: id })),
+    nextPaginationToken,
+  });
+
+  it('asks Belgium for English, Dutch and French reviews', async () => {
+    const reviews = jest.fn().mockResolvedValue(page([]));
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    await provider.reviews('be.bmid.itsme', 'be', 1);
+
+    expect(reviews).toHaveBeenCalledTimes(3);
+    ['en', 'nl', 'fr'].forEach((lang, index) =>
+      expect(reviews).toHaveBeenNthCalledWith(
+        index + 1,
+        expect.objectContaining({ lang, country: 'be' }),
+      ),
+    );
+  });
+
+  it('keeps every review once when two languages list it', async () => {
+    const byLanguage: Record<string, string[]> = {
+      en: ['en-1'],
+      nl: ['nl-1', 'both'],
+      fr: ['both', 'fr-1'],
+    };
+    const reviews = jest.fn(({ lang }: { lang: string }) =>
+      Promise.resolve(page(byLanguage[lang])),
+    );
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    const results = await provider.reviews('be.bmid.itsme', 'be', 1);
+
+    expect(results.map((review) => review.reviewId)).toEqual([
+      'en-1',
+      'nl-1',
+      'both',
+      'fr-1',
+    ]);
+  });
+
+  it('starts each language on its own token chain', async () => {
+    const reviews = jest.fn(
+      ({ lang }: { lang: string; nextPaginationToken?: string }) =>
+        Promise.resolve(page([lang], `${lang}-next`)),
+    );
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    await provider.reviews('be.bmid.itsme', 'be', 2);
+
+    expect(
+      reviews.mock.calls.map(([options]) => [
+        options.lang,
+        options.nextPaginationToken,
+      ]),
+    ).toEqual([
+      ['en', undefined],
+      ['en', 'en-next'],
+      ['nl', undefined],
+      ['nl', 'nl-next'],
+      ['fr', undefined],
+      ['fr', 'fr-next'],
+    ]);
+  });
+
+  it('fails the call when one language fails', async () => {
+    const reviews = jest
+      .fn()
+      .mockResolvedValueOnce(page(['en-1']))
+      .mockRejectedValue(new Error('socket hang up'));
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    await expect(
+      provider.reviews('be.bmid.itsme', 'be', 1),
+    ).rejects.toBeInstanceOf(StoreRequestError);
+  });
+
+  it('reads only the languages it is given', async () => {
+    const reviews = jest.fn().mockResolvedValue(page([]));
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    await provider.reviews('be.bmid.itsme', 'be', 1, ['nl']);
+
+    expect(reviews.mock.calls).toEqual([
+      [expect.objectContaining({ lang: 'nl', country: 'be' })],
+    ]);
+  });
+
+  it.each(['us', 'de', 'tw'])('asks %s once, as before', async (country) => {
+    const reviews = jest.fn().mockResolvedValue(page([]));
+    const provider = new GooglePlayProvider(makeLib({ reviews }));
+
+    await provider.reviews('com.example.app', country, 1);
+
+    expect(reviews).toHaveBeenCalledTimes(1);
   });
 });

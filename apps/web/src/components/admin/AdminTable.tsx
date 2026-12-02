@@ -20,12 +20,17 @@ import { ariaSort } from "@/lib/table/sorting";
 export function AdminTable<TData extends RowData>({
   table,
   caption,
+  scrollLabel,
 }: {
   table: TableInstance<DataTableFeatures, TData>;
   caption: string;
+  scrollLabel?: string;
 }) {
   return (
-    <Table containerClassName="rounded-xl border">
+    <Table
+      scrollLabel={scrollLabel}
+      scrollFocus={scrollLabel ? "overflow" : undefined}
+    >
       <TableCaption className="sr-only">{caption}</TableCaption>
       <TableHeader>
         {table.getHeaderGroups().map((headerGroup) => (
@@ -33,6 +38,7 @@ export function AdminTable<TData extends RowData>({
             {headerGroup.headers.map((header) => (
               <TableHead
                 key={header.id}
+                numeric={header.column.columnDef.meta?.numeric}
                 aria-sort={ariaSort(header.column.getIsSorted())}
               >
                 {flexRender(
@@ -48,7 +54,10 @@ export function AdminTable<TData extends RowData>({
         {table.getRowModel().rows.map((row) => (
           <TableRow key={row.id}>
             {row.getVisibleCells().map((cell) => (
-              <TableCell key={cell.id}>
+              <TableCell
+                key={cell.id}
+                numeric={cell.column.columnDef.meta?.numeric}
+              >
                 {flexRender(cell.column.columnDef.cell, cell.getContext())}
               </TableCell>
             ))}

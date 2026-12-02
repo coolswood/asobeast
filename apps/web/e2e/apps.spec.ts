@@ -1,8 +1,15 @@
 import type { Page } from "@playwright/test";
 import { STORE_SEARCH_QUERY_MAX_LENGTH } from "@asobeast/shared";
 import { expect, test } from "./session.mts";
-import { APP_1_SUMMARY, IMPORTED_APP, STORE_SEARCH } from "./fixtures.mts";
+import { APP_1_DETAIL, IMPORTED_APP, STORE_SEARCH } from "./fixtures.mts";
 import { startedSetup, storedSetup } from "./setup-session.mts";
+import {
+  BUSY_LINE,
+  BUSY_SENTENCE,
+  answerBusy,
+  busyEnvelope,
+  countPosts,
+} from "./busy-answer.mts";
 
 const utcDateFormatter = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
@@ -10,6 +17,11 @@ const utcDateFormatter = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
 });
+
+const card = (page: Page, title: string) =>
+  page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText(title, { exact: true }) });
 
 test("importing an app posts to the api and shows the new app", async ({
   page,
@@ -118,6 +130,19 @@ async function refuseDeveloperPage(page: Page) {
   return field;
 }
 
+test("the import dialog announces its refusal without moving focus", async ({
+  page,
+}) => {
+  const field = await refuseDeveloperPage(page);
+
+  const refusal = page
+    .getByRole("alert")
+    .filter({ hasText: `Unrecognized store URL or id: ${DEVELOPER_PAGE}` });
+  await expect(refusal).toBeVisible();
+  await expect(refusal).not.toBeFocused();
+  await expect(field).toHaveAttribute("aria-describedby", /import-url-error/);
+});
+
 test("the import dialog drops a refusal as soon as the value changes", async ({
   page,
 }) => {
@@ -168,6 +193,162 @@ test("the import dialog drops a storefront refusal when the storefront changes",
 
   await expect(page.locator("#import-url-error")).toHaveCount(0);
   await expect(field).toHaveAttribute("aria-invalid", "false");
+});
+
+test.describe("a busy server", () => {
+  const IMPORTS = "**/api/backend/apps";
+  const IMPORT_POST = /\/api\/backend\/apps$/;
+  const FOCUS_TIMER = "https://apps.apple.com/us/app/focus-timer/id123456789";
+
+  const startImport = async (page: Page) => {
+    await page.getByRole("button", { name: "Import app" }).click();
+    await page.getByLabel("App name or store URL").fill(FOCUS_TIMER);
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+  };
+
+  const answerOnce = async (
+    page: Page,
+    answers: { status: number; json: unknown }[],
+  ) => {
+    let answered = 0;
+    await page.route(IMPORTS, async (route) => {
+      const answer = answers[answered];
+      if (route.request().method() !== "POST" || !answer) {
+        return route.fallback();
+      }
+      answered += 1;
+      await route.fulfill(answer);
+    });
+  };
+
+  test("the import dialog tries a busy server again unasked", async ({
+    page,
+  }) => {
+    await answerBusy(page, IMPORTS, "/apps", 1);
+    const imports = countPosts(page, IMPORT_POST);
+    await page.goto("/");
+
+    await startImport(page);
+
+    await expect(page.getByText(BUSY_LINE)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Importing…" }),
+    ).toBeVisible();
+    await expect(page.getByText(`Imported ${IMPORTED_APP.name}`)).toBeVisible();
+    await expect(page).toHaveURL("/apps/app-new/setup");
+    expect(imports).toHaveLength(2);
+  });
+
+  test("the import dialog shows the busy sentence after a second busy answer", async ({
+    page,
+  }) => {
+    await answerBusy(page, IMPORTS, "/apps", 2);
+    const imports = countPosts(page, IMPORT_POST);
+    await page.goto("/");
+
+    await startImport(page);
+
+    await expect(page.locator("#import-url-error")).toHaveText(BUSY_SENTENCE);
+    await expect(page.getByText(BUSY_LINE)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Import", exact: true }),
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await page.waitForTimeout(2_500);
+    expect(imports).toHaveLength(2);
+  });
+
+  test("the import dialog keeps the busy line out of a refusal", async ({
+    page,
+  }) => {
+    await answerOnce(page, [
+      {
+        status: 400,
+        json: {
+          ...busyEnvelope("/apps"),
+          statusCode: 400,
+          error: "Bad Request",
+          message: "Unrecognized store URL or id",
+          retryAfterSeconds: undefined,
+        },
+      },
+    ]);
+    const imports = countPosts(page, IMPORT_POST);
+    await page.goto("/");
+
+    await startImport(page);
+
+    await expect(page.locator("#import-url-error")).toHaveText(
+      "Unrecognized store URL or id",
+    );
+    await expect(page.getByText(BUSY_LINE)).toHaveCount(0);
+    expect(imports).toHaveLength(1);
+  });
+
+  test("a closed import dialog finishes the try it started", async ({
+    page,
+  }) => {
+    await answerBusy(page, IMPORTS, "/apps", 1);
+    const imports = countPosts(page, IMPORT_POST);
+    await page.goto("/");
+
+    await startImport(page);
+    await expect(page.getByText(BUSY_LINE)).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText(`Imported ${IMPORTED_APP.name}`)).toBeVisible();
+    await expect(page).toHaveURL("/apps/app-new/setup");
+    expect(imports).toHaveLength(2);
+  });
+
+  test("a closed import dialog finishes a slow import the same way", async ({
+    page,
+  }) => {
+    let held = false;
+    await page.route(IMPORTS, async (route) => {
+      if (route.request().method() !== "POST" || held) {
+        return route.fallback();
+      }
+      held = true;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await route.fallback();
+    });
+    await page.goto("/");
+
+    await startImport(page);
+    await page.keyboard.press("Escape");
+
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText(`Imported ${IMPORTED_APP.name}`)).toBeVisible();
+    await expect(page).toHaveURL("/apps/app-new/setup");
+  });
+
+  test("the import dialog shows what the second try answered", async ({
+    page,
+  }) => {
+    const allowance = "You have used today's imports. Try again tomorrow.";
+    await answerOnce(page, [
+      { status: 503, json: busyEnvelope("/apps") },
+      {
+        status: 429,
+        json: {
+          ...busyEnvelope("/apps"),
+          statusCode: 429,
+          error: "Too Many Requests",
+          message: allowance,
+          retryAfterSeconds: 3_600,
+        },
+      },
+    ]);
+    const imports = countPosts(page, IMPORT_POST);
+    await page.goto("/");
+
+    await startImport(page);
+
+    await expect(page.locator("#import-url-error")).toHaveText(allowance);
+    await expect(page.getByText(BUSY_SENTENCE)).toHaveCount(0);
+    expect(imports).toHaveLength(2);
+  });
 });
 
 test.describe("a fast double click", () => {
@@ -237,9 +418,13 @@ test.describe("a fast double click", () => {
       "DELETE",
       /\/api\/backend\/apps\/[^/]+$/,
     );
-    await page.goto("/");
+    await page.goto("/?view=cards");
 
-    await page.getByRole("button", { name: "App actions" }).first().click();
+    await page
+      .locator('[data-slot="app-grid"]')
+      .getByRole("button", { name: "App actions" })
+      .first()
+      .click();
     await page.getByRole("menuitem", { name: "Delete app" }).click();
     await page
       .getByRole("alertdialog")
@@ -851,38 +1036,41 @@ test("an existing portfolio is not enrolled without an import", async ({
   await expect(page.getByRole("link", { name: "Resume setup" })).toHaveCount(0);
 });
 
-test("app overview renders summary numbers and a utc refresh date", async ({
+test("app overview renders summary numbers and a utc snapshot date", async ({
   page,
 }) => {
   await page.goto("/apps/app-1");
 
-  await expect(page.getByText("+5 7d")).toHaveClass(/text-signal-up/);
-  await expect(page.getByText("-3 30d")).toHaveClass(/text-signal-down/);
-  await expect(page.getByText("3 in top 10")).toBeVisible();
-
-  await expect(page.getByText("Where your keywords rank")).toBeVisible();
-
-  await expect(page.getByText("Keyword movers")).toBeVisible();
-  await expect(page.getByRole("link", { name: /focus timer/ })).toBeVisible();
-  await expect(
-    page
-      .getByRole("link", { name: /focus timer/ })
-      .locator("[data-grade]", { hasText: "Position 3, strong" }),
-  ).toHaveAttribute("data-grade", "strong");
-  await expect(
-    page
-      .getByRole("link", { name: /pomodoro/ })
-      .locator("[data-grade]", { hasText: "Position 12, weak" }),
-  ).toHaveAttribute("data-grade", "weak");
-
-  await expect(page.getByText("Metadata coverage")).toBeVisible();
-  await expect(page.getByText("productivity app")).toBeVisible();
-
-  const refreshDate = utcDateFormatter.format(
-    new Date(APP_1_SUMMARY.lastRefreshAt ?? ""),
+  await expect(page.getByText("+5 7d").locator("..")).toHaveClass(
+    /text-signal-up/,
   );
-  await expect(page.getByText("Last refresh")).toBeVisible();
-  await expect(page.getByText(refreshDate, { exact: true })).toBeVisible();
+  await expect(page.getByText("-3 30d").locator("..")).toHaveClass(
+    /text-signal-down/,
+  );
+  await expect(
+    page.getByRole("button", { name: /^Keywords in top 10 3 of 5 tracked/ }),
+  ).toBeVisible();
+
+  await expect(
+    page.getByRole("heading", { name: "Keyword movers", level: 2 }),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: /focus timer/ })).toHaveText(
+    "focus timer10 → 37up 7 in 7 days",
+  );
+  await expect(page.getByRole("link", { name: /pomodoro/ })).toHaveText(
+    "pomodoro6 → 126down 6 in 7 days",
+  );
+
+  const coverage = card(page, "Metadata coverage");
+  await expect(
+    coverage.getByText("Metadata coverage", { exact: true }),
+  ).toBeVisible();
+  await expect(coverage.getByText("productivity app")).toBeVisible();
+
+  const snapshotDate = utcDateFormatter.format(
+    new Date(APP_1_DETAIL.latestSnapshot?.capturedAt ?? ""),
+  );
+  await expect(page.getByText(`Snapshot ${snapshotDate}`)).toHaveCount(1);
 });
 
 test("an app that iPhone search never lists carries a notice on every page", async ({

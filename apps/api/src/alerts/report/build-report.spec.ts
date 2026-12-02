@@ -5,10 +5,28 @@ import {
   competitorBatch,
   emptySection,
   improved,
+  negative,
+  newReview,
   worstCaseBatch,
 } from '../email-fixtures.fixture';
+import {
+  chartEntered,
+  chartMilestone,
+  chartMoveBatch,
+  withoutChartMoves,
+} from '../chart-events.fixture';
 import { milestone } from '../rank-events.fixture';
+import {
+  appDelisted,
+  appUnlistedMarket,
+  listingBatch,
+  listingSection,
+  rival,
+  ratingDropped,
+  reviewSpike,
+} from '../listing-events.fixture';
 import { buildReport, DEFAULT_CAPS, reportCounts } from './build-report';
+import { MOVES_PER_APP, REPORT_GROUP_KINDS } from './report';
 
 const ORIGIN = 'https://aso.example.com';
 const ICON = 'https://is1-ssl.mzstatic.com/image/thumb/alpha/512x512bb.jpg';
@@ -102,11 +120,72 @@ describe('buildReport', () => {
     ]);
   });
 
-  it('cuts every group at the row cap and keeps the total', () => {
+  it('groups new reviews after negative reviews', () => {
+    const section = {
+      ...emptySection(alpha.app),
+      negativeReviews: [negative],
+      newReviews: [newReview],
+    };
+
+    expect(
+      buildReport(owned([section]), null).apps[0].groups.map((group) => [
+        group.kind,
+        group.title,
+      ]),
+    ).toEqual([
+      ['negativeReviews', 'Negative reviews'],
+      ['newReviews', 'New reviews'],
+    ]);
+  });
+
+  it('caps new reviews at the row cap and links the reviews page', () => {
+    const reviews = Array.from({ length: 25 }, () => newReview);
+    const [group] = buildReport(
+      owned([{ ...emptySection(alpha.app), newReviews: reviews }]),
+      ORIGIN,
+    ).apps[0].groups;
+
+    expect(group.rows).toHaveLength(DEFAULT_CAPS.rows);
+    expect(group.total).toBe(25);
+    expect(group.link).toEqual({
+      href: `${ORIGIN}/apps/a/reviews?score=5`,
+      label: 'See all 25 in AsoBeast',
+    });
+  });
+
+  it.each([
+    [[5, 4], 'up'],
+    [[1, 2], 'down'],
+    [[5, 1], 'neutral'],
+  ] as const)('tones new reviews of %j %s', (scores, tone) => {
+    const newReviews = scores.map((score) => ({
+      ...newReview,
+      review: { ...newReview.review, score },
+    }));
+    const [group] = buildReport(
+      owned([{ ...emptySection(alpha.app), newReviews }]),
+      null,
+    ).apps[0].groups;
+
+    expect(group.tone).toBe(tone);
+  });
+
+  it('builds no new review group for a section queued before it existed', () => {
+    const report = buildReport(
+      owned([{ ...emptySection(alpha.app), negativeReviews: [negative] }]),
+      null,
+    );
+
+    expect(report.apps[0].groups.map((group) => group.kind)).toEqual([
+      'negativeReviews',
+    ]);
+  });
+
+  it('cuts a rank group at five moves and keeps the total', () => {
     const report = buildReport(worstCaseBatch('owned_apps'), ORIGIN);
     const drops = report.apps[0].groups[0];
 
-    expect(drops.rows).toHaveLength(DEFAULT_CAPS.rows);
+    expect(drops.rows).toHaveLength(MOVES_PER_APP);
     expect(drops.total).toBe(25);
     expect(drops.link).toEqual({
       href: `${ORIGIN}/apps/app_0/keywords`,
@@ -210,15 +289,269 @@ describe('buildReport', () => {
 describe('reportCounts', () => {
   it('counts every kind of fact across the apps', () => {
     expect(reportCounts(batch)).toEqual({
+      availability: 0,
       rankDrops: 1,
       rankImprovements: 0,
       milestones: 0,
       firstRankings: 0,
       overtakes: 0,
+      chartMoves: 0,
       serpEntrants: 1,
       changes: 1,
+      ratingDrops: 0,
       negativeReviews: 0,
+      newReviews: 0,
+      reviewSpikes: 0,
       actions: 0,
     });
+  });
+
+  it('counts new reviews', () => {
+    expect(
+      reportCounts({
+        ...batch,
+        apps: [
+          { ...alpha, newReviews: [newReview, newReview] },
+          { ...emptySection(alpha.app), newReviews: [newReview] },
+        ],
+      }).newReviews,
+    ).toBe(3);
+  });
+});
+
+describe('buildReport with chart moves', () => {
+  const reachedTop10 = chartMilestone({ from: null, to: 7 });
+  const moves = chartMoveBatch(chartEntered(), reachedTop10);
+  const chartGroup = (payload: AlertBatchPayload, origin: string | null) =>
+    buildReport(payload, origin).apps[0]?.groups.find(
+      (group) => group.kind === 'chartMoves',
+    );
+
+  it('places the chart moves after the milestones and before the listing changes', () => {
+    const section = {
+      ...moves.apps[0],
+      rankMilestones: [milestone()],
+      changes: alpha.changes,
+    };
+
+    expect(
+      buildReport(owned([section]), null).apps[0].groups.map((group) => [
+        group.kind,
+        group.title,
+        group.tone,
+      ]),
+    ).toEqual([
+      ['milestones', 'Milestones', 'up'],
+      ['chartMoves', 'Chart moves', 'up'],
+      ['changes', 'Listing changes', 'neutral'],
+    ]);
+  });
+
+  it('lists one merged row per chart and day', () => {
+    expect(chartGroup(moves, null)).toMatchObject({
+      total: 1,
+      rows: [
+        {
+          kind: 'move',
+          label: 'Top free · Productivity',
+          from: '>100',
+          to: '#7',
+          note: 'entered the chart · entered the top 10',
+        },
+      ],
+    });
+  });
+
+  it('links the group to the chart page only with an origin', () => {
+    expect(chartGroup(moves, ORIGIN)?.link).toEqual({
+      href: `${ORIGIN}/charts?store=APP_STORE&country=us&genre=6007&device=iphone`,
+      label: 'See all 1 in AsoBeast',
+    });
+    expect(chartGroup(moves, null)?.link).toBeNull();
+  });
+
+  it('reads a section queued before chart moves existed', () => {
+    const queued = { ...moves, apps: [withoutChartMoves(moves.apps[0])] };
+
+    expect(() => buildReport(queued, ORIGIN)).not.toThrow();
+    expect(chartGroup(queued, ORIGIN)).toBeUndefined();
+    expect(reportCounts(queued).chartMoves).toBe(0);
+  });
+
+  it('shows no chart moves in the competitor watch', () => {
+    expect(
+      chartGroup({ ...moves, scope: 'competitors' }, ORIGIN),
+    ).toBeUndefined();
+  });
+
+  it('counts the merged moves, not the events', () => {
+    expect(reportCounts(moves).chartMoves).toBe(1);
+  });
+});
+
+describe('buildReport with rating drops and review spikes', () => {
+  const section = listingSection({
+    changes: [],
+    ratingDrops: [ratingDropped()],
+    newReviews: [],
+    reviewSpikes: [reviewSpike(), reviewSpike({ date: '2026-11-03' })],
+  });
+  const payload = listingBatch(section, [
+    ratingDropped(),
+    reviewSpike(),
+    reviewSpike({ date: '2026-11-03' }),
+  ]);
+
+  it('titles the groups and places them in their order', () => {
+    const groups = buildReport(payload, ORIGIN).apps[0].groups;
+
+    expect(
+      groups.map((group) => [group.kind, group.title, group.tone]),
+    ).toEqual([
+      ['ratingDrops', 'Rating drops', 'down'],
+      ['reviewSpikes', 'Review spikes', 'down'],
+    ]);
+    expect(REPORT_GROUP_KINDS.indexOf('ratingDrops')).toBe(
+      REPORT_GROUP_KINDS.indexOf('changes') + 1,
+    );
+    expect(REPORT_GROUP_KINDS.indexOf('reviewSpikes')).toBe(
+      REPORT_GROUP_KINDS.indexOf('newReviews') + 1,
+    );
+  });
+
+  it('caps the rows and links the reviews page', () => {
+    const groups = buildReport(payload, ORIGIN, {
+      apps: 10,
+      competitors: 10,
+      rows: 1,
+    }).apps[0].groups;
+    const spikes = groups.find((group) => group.kind === 'reviewSpikes');
+
+    expect(spikes).toMatchObject({
+      total: 2,
+      link: {
+        href: `${ORIGIN}/apps/a/reviews`,
+        label: 'See all 2 in AsoBeast',
+      },
+    });
+    expect(spikes?.rows).toHaveLength(1);
+  });
+
+  it('counts both kinds', () => {
+    expect(reportCounts(payload)).toMatchObject({
+      ratingDrops: 1,
+      reviewSpikes: 2,
+    });
+  });
+
+  it('builds neither group for a section without them', () => {
+    const groups = buildReport(listingBatch(listingSection(), []), ORIGIN)
+      .apps[0];
+
+    expect(groups?.groups ?? []).toEqual([]);
+  });
+});
+
+describe('buildReport with store availability', () => {
+  it('puts the availability group first in an owned app', () => {
+    const section = listingSection({
+      availability: [appDelisted()],
+      ratingDrops: [ratingDropped()],
+    });
+    const groups = buildReport(
+      listingBatch(section, [appDelisted(), ratingDropped()]),
+      ORIGIN,
+    ).apps[0].groups;
+
+    expect(
+      groups.map((group) => [group.kind, group.title, group.tone]),
+    ).toEqual([
+      ['availability', 'Store availability', 'down'],
+      ['ratingDrops', 'Rating drops', 'down'],
+    ]);
+    expect(groups[0].rows).toEqual([
+      { kind: 'text', text: 'No longer listed in the App Store', detail: null },
+    ]);
+    expect(groups[0].link).toBeNull();
+  });
+
+  it('builds the group in a competitor card without a link', () => {
+    const lost = appUnlistedMarket({ app: rival });
+    const section = listingSection({
+      competitors: [
+        {
+          app: { id: 'c', name: 'Rival', store: 'APP_STORE', country: 'us' },
+          changes: [],
+          availability: [lost],
+        },
+      ],
+    });
+    const payload = {
+      ...listingBatch(section, [lost]),
+      scope: 'competitors' as const,
+    };
+
+    const [card] = buildReport(payload, ORIGIN, {
+      apps: 10,
+      competitors: 10,
+      rows: 0,
+    }).apps[0].competitors;
+
+    expect(card.groups).toEqual([
+      expect.objectContaining({
+        kind: 'availability',
+        tone: 'neutral',
+        total: 1,
+        link: null,
+      }),
+    ]);
+    expect(reportCounts(payload).availability).toBe(1);
+  });
+});
+
+describe('buildReport move caps', () => {
+  const many = <T>(count: number, make: (index: number) => T): T[] =>
+    Array.from({ length: count }, (_, index) => make(index));
+  const moves = many(28, (index) => ({
+    ...alpha.rankDrops[0],
+    keyword: {
+      ...alpha.rankDrops[0].keyword,
+      id: `k${index}`,
+      text: `k${index}`,
+    },
+  }));
+  const report = (rankDrops: typeof moves, rows = DEFAULT_CAPS.rows) =>
+    buildReport({ ...batch, apps: [{ ...alpha, rankDrops }] }, ORIGIN, {
+      ...DEFAULT_CAPS,
+      rows,
+    }).apps[0].groups.find((group) => group.kind === 'rankDrops');
+
+  it('lists five moves of a rank group and keeps the total', () => {
+    expect(report(moves)).toMatchObject({ total: 28 });
+    expect(report(moves)?.rows).toHaveLength(5);
+  });
+
+  it('lowers the move cap with a smaller tier and never raises it', () => {
+    expect(report(moves, 3)?.rows).toHaveLength(3);
+  });
+
+  it('lists a group of four whole', () => {
+    expect(report(moves.slice(0, 4))).toMatchObject({ total: 4 });
+    expect(report(moves.slice(0, 4))?.rows).toHaveLength(4);
+  });
+
+  it('keeps the row cap for a group that is not a move', () => {
+    const changes = many(28, (index) => ({
+      ...alpha.changes[0],
+      changes: [
+        { field: 'title' as const, before: `a${index}`, after: `b${index}` },
+      ],
+    }));
+    const group = buildReport(
+      { ...batch, apps: [{ ...alpha, changes }] },
+      ORIGIN,
+    ).apps[0].groups.find((entry) => entry.kind === 'changes');
+
+    expect(group?.rows).toHaveLength(DEFAULT_CAPS.rows);
   });
 });

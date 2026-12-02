@@ -228,6 +228,14 @@ describe('Auth (enabled, self-hosted)', () => {
     await expect(prisma.user.count()).resolves.toBe(1);
   });
 
+  it('records no terms acceptance on an instance without billing', async () => {
+    await registerOwner();
+
+    await expect(
+      prisma.user.findUniqueOrThrow({ where: { email: 'owner@example.com' } }),
+    ).resolves.toMatchObject({ termsAcceptedAt: null, termsVersion: null });
+  });
+
   it('refuses to remove the owner and revokes a pending invitation', async () => {
     const cookie = await registerOwner();
     const owner = await prisma.user.findUniqueOrThrow({
@@ -802,6 +810,7 @@ describe('Auth (enabled, self-hosted)', () => {
       .expect(200);
     expect(before.body).toEqual({
       billing: false,
+      confirmsEmail: false,
       registrationOpen: true,
       setupRequired: true,
       authenticated: false,
@@ -817,6 +826,7 @@ describe('Auth (enabled, self-hosted)', () => {
       .expect(200);
     expect(after.body).toEqual({
       billing: false,
+      confirmsEmail: false,
       registrationOpen: false,
       setupRequired: false,
       authenticated: false,

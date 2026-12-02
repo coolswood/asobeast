@@ -120,6 +120,19 @@ test("leaves toasts out of the printout", async ({ page }) => {
   await expect(toast).toBeHidden({ timeout: 1000 });
 });
 
+test("leaves an open sheet out of the printed page", async ({ page }) => {
+  await open(page, `/apps/${APP_1_DETAIL.id}/keywords?serp=kw-1`);
+  const sheet = page.getByRole("dialog", { name: "Search results" });
+  await expect(sheet).toBeVisible();
+
+  await printed(page);
+
+  await expect(sheet).toBeHidden({ timeout: 1000 });
+  await expect(
+    page.getByText("Tracked keywords", { exact: true }),
+  ).toBeVisible();
+});
+
 const OVERVIEW_WITH_RANGES = `${OVERVIEW}?range=90d&categoryRange=7d`;
 const PAPER_STAND_IN = "#main-content { width: 600px; }";
 
@@ -171,8 +184,7 @@ test("prints an overview report header with the ranges shown", async ({
   await expect(page.getByText("Overview report")).toBeVisible();
   for (const fact of [
     "Home storefront: United States",
-    "Visibility: Last 90 days",
-    "Rank bands: Last 30 days",
+    "Search visibility: Last 90 days",
     "Category ranks: Last 7 days",
   ]) {
     await expect(page.getByText(fact, { exact: true })).toBeVisible();
@@ -204,7 +216,7 @@ test("prints the overview ranges as words and leaves its links out", async ({
   page,
 }) => {
   await open(page, OVERVIEW_WITH_RANGES);
-  await expect(page.getByRole("tablist")).toHaveCount(3);
+  await expect(page.getByRole("tablist")).toHaveCount(5);
 
   await printed(page);
 
@@ -212,14 +224,16 @@ test("prints the overview ranges as words and leaves its links out", async ({
   const visibility = page
     .getByRole("region", { name: "Search visibility over time" })
     .locator("xpath=ancestor::*[@data-slot='card'][1]");
-  await expect(visibility.getByText("Last 90 days")).toBeVisible();
+  const printedRange = visibility.locator('[data-slot="print-range"]');
+  await expect(printedRange).toBeVisible();
+  await expect(printedRange).toHaveText("Last 90 days");
   const category = page
     .getByRole("region", { name: "Category chart position over time" })
     .locator("xpath=ancestor::*[@data-slot='card'][1]");
   await expect(category.getByText("Last 7 days")).toBeVisible();
-  await expect(page.getByRole("link", { name: "View comparison" })).toHaveCount(
-    0,
-  );
+  await expect(
+    page.getByRole("link", { name: "See the winnable gaps" }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("link", { name: "Open the Action Center" }),
   ).toHaveCount(0);
@@ -240,14 +254,13 @@ test("prints the overview in one column with every chart inside its card", async
     .evaluate((node) => Math.round(node.getBoundingClientRect().width));
   for (const region of [
     "Search visibility over time",
-    "Keyword rank distribution",
     "Category chart position over time",
   ]) {
     expect(await cardWidth(page, region)).toBe(main);
   }
 
   const charts = await fitsInCards(page);
-  expect(charts.length).toBeGreaterThanOrEqual(3);
+  expect(charts.length).toBeGreaterThanOrEqual(2);
   expect(charts.filter((chart) => !chart.fits)).toEqual([]);
   expect(charts.filter((chart) => chart.grew)).toEqual([]);
   expect(
@@ -272,7 +285,7 @@ test("leaves the first run timeline out of the printout", async ({ page }) => {
   await expect(timeline).toBeHidden();
 });
 
-test("prints grades, badges and legends in colour with the grade word", async ({
+test("prints grades, change pills and charts in colour with the grade word", async ({
   page,
 }) => {
   await open(page, OVERVIEW);
@@ -286,7 +299,7 @@ test("prints grades, badges and legends in colour with the grade word", async ({
   expect(await after()).not.toBe("none");
   for (const selector of [
     "[data-grade='strong']",
-    "[data-slot='badge']",
+    "[data-slot='delta-pill']",
     "[data-slot='chart']",
   ]) {
     expect(
@@ -324,22 +337,33 @@ test("prints the rankings controls as plain labels or not at all", async ({
   page,
 }) => {
   await open(page, RANKINGS);
-  const chip = page.getByRole("button", {
+  const remove = page.getByRole("button", {
     name: "Remove focus timer (US) from the chart",
   });
-  await expect(chip.locator("svg")).toBeVisible();
+  await expect(remove).toBeVisible();
+  const row = page
+    .getByRole("table", { name: /^Charted keywords/ })
+    .getByRole("row", { name: /focus timer/ });
 
   await printed(page);
 
-  for (const name of ["5 selected", "Export CSV of rankings", "Track"]) {
+  for (const name of [
+    "5 selected",
+    "Export CSV of rankings",
+    "Copy image of the rankings chart",
+    "Download PNG of the rankings chart",
+    "Track",
+    "Print report",
+    "Add annotation",
+  ]) {
     await expect(page.getByRole("button", { name })).toHaveCount(0);
   }
-  await expect(chip).toBeVisible();
-  await expect(chip).toHaveText("focus timer (US)");
-  await expect(chip).toHaveCSS("border-top-width", "0px");
-  await expect(chip.locator("svg")).toBeHidden();
+  await expect(page.getByRole("combobox")).toHaveCount(0);
+  await expect(remove).toBeHidden();
+  await expect(row).toBeVisible();
+  await expect(row.getByRole("cell").first()).toHaveText("focus timerUS");
   expect(
-    await chip
+    await row
       .locator("[data-swatch]")
       .evaluate((node) =>
         getComputedStyle(node).getPropertyValue("print-color-adjust"),
@@ -362,7 +386,7 @@ test("prints the rankings in one column with the chart inside its card", async (
     .evaluate((node) => Math.round(node.getBoundingClientRect().width));
   expect(await cardWidth(page, "Keyword rank positions")).toBe(main);
   const movers = await page
-    .getByText("SERP movers", { exact: true })
+    .getByRole("heading", { name: "New in your top 10" })
     .evaluate((node) => {
       const card = node.closest("[data-slot='card']");
       if (!card) throw new Error("movers outside a card");
@@ -411,8 +435,24 @@ const REPORTS = [
 
 const MIN_REPORT_BYTES = 10_000;
 
+test("prints the rankings key table under its chart", async ({ page }) => {
+  await open(page, RANKINGS);
+  const chart = page.getByRole("region", { name: "Keyword rank positions" });
+  const table = page.getByRole("table", { name: /^Charted keywords/ });
+  await expect(chart).toBeVisible();
+
+  await printed(page);
+
+  await expect(chart.locator(".recharts-legend-wrapper")).toHaveCount(0);
+  const plot = await chart.boundingBox();
+  const key = await table.boundingBox();
+  if (!plot || !key) throw new Error("the chart or its key did not print");
+  expect(key.y).toBeGreaterThanOrEqual(plot.y + plot.height - 1);
+  await expect(table.getByRole("row")).toHaveCount(6);
+});
+
 test("prints every chart legend under its chart", async ({ page }) => {
-  for (const [, path] of REPORTS) {
+  for (const path of [OVERVIEW]) {
     await open(page, path);
     await expect(
       page.locator(".recharts-legend-wrapper").first(),

@@ -2,7 +2,10 @@ import { Store } from '@prisma/client';
 import { QuotaService } from '../auth/quota.service';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
 import { FirstPositionChecks } from './first-position-checks';
-import { KeywordFieldWriter } from './keyword-field-writer';
+import {
+  FieldWriteSupersededError,
+  KeywordFieldWriter,
+} from './keyword-field-writer';
 import { pairKey } from './keyword-import';
 import { KeywordTracker } from './keyword-tracker';
 import { MarketListingRequests } from './market-listing.requests';
@@ -12,10 +15,17 @@ const APP = {
   workspaceId: 'ws1',
   store: Store.APP_STORE,
   country: 'us',
+  defaultLocalization: null,
   storeAppId: 'store1',
 };
 
-const build = (stored: string[] = []) => {
+const build = (
+  stored: string[] = [],
+  current: {
+    country: string;
+    defaultLocalization: string | null;
+  } | null = null,
+) => {
   const events: string[] = [];
   const queued: string[] = [];
   const tx = {
@@ -31,6 +41,7 @@ const build = (stored: string[] = []) => {
       upsert: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    app: { findFirst: jest.fn().mockResolvedValue(current) },
     trackedKeyword: {
       findMany: jest.fn().mockResolvedValue([]),
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -187,6 +198,45 @@ describe('KeywordFieldWriter', () => {
     ];
     expect(strings.join('')).toContain('pg_advisory_xact_lock');
     expect(values).toContain(APP.id);
+  });
+
+  it('runs the guard after the field lock and skips every write when it refuses', async () => {
+    const { writer, tx, events, checks } = build();
+
+    await expect(
+      writer.save({
+        app: APP,
+        localization: 'es-MX',
+        phrases: ['habito'],
+        markets: ['us'],
+        guard: () => {
+          events.push('guard');
+          return Promise.resolve(false);
+        },
+      }),
+    ).rejects.toBeInstanceOf(FieldWriteSupersededError);
+
+    expect(events).toEqual(['quota admission', 'field lock', 'guard']);
+    expect(tx.keywordField.upsert).not.toHaveBeenCalled();
+    expect(tx.trackedKeyword.createMany).not.toHaveBeenCalled();
+    expect(tx.trackedKeyword.updateMany).not.toHaveBeenCalled();
+    expect(tx.appLocalization.createMany).not.toHaveBeenCalled();
+    expect(checks.schedule).not.toHaveBeenCalled();
+  });
+
+  it('writes the field when the guard allows', async () => {
+    const { writer, tx } = build();
+
+    await writer.save({
+      app: APP,
+      localization: 'es-MX',
+      phrases: ['habito'],
+      markets: ['us'],
+      guard: () => Promise.resolve(true),
+    });
+
+    expect(tx.keywordField.upsert).toHaveBeenCalledTimes(1);
+    expect(tx.trackedKeyword.createMany).toHaveBeenCalledTimes(1);
   });
 
   it('answers the keyword ids and the markets it tracked in', async () => {
@@ -375,6 +425,64 @@ describe('KeywordFieldWriter', () => {
     expect(tx.appLocalization.createMany).not.toHaveBeenCalled();
   });
 
+  it('records no row for the native home localization', async () => {
+    const { writer, tx } = build();
+
+    await writer.save({
+      app: { ...APP, country: 'pl', defaultLocalization: 'pl' },
+      localization: 'pl',
+      phrases: ['frekwencja'],
+      markets: ['pl'],
+    });
+
+    expect(tx.appLocalization.createMany).not.toHaveBeenCalled();
+  });
+
+  it('records a manual row for en-GB once polish is home', async () => {
+    const { writer, tx } = build();
+
+    await writer.save({
+      app: { ...APP, country: 'pl', defaultLocalization: 'pl' },
+      localization: 'en-GB',
+      phrases: ['school diary'],
+      markets: [],
+    });
+
+    expect(tx.appLocalization.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          appId: APP.id,
+          workspaceId: 'ws1',
+          localization: 'en-GB',
+          origin: 'manual',
+        },
+      ],
+      skipDuplicates: true,
+    });
+  });
+
+  it('records a manual row for a tag that stopped being home before the lock', async () => {
+    const { writer, tx } = build([], {
+      country: 'pl',
+      defaultLocalization: null,
+    });
+
+    await writer.save({
+      app: { ...APP, country: 'pl', defaultLocalization: 'pl' },
+      localization: 'pl',
+      phrases: ['frekwencja'],
+      markets: [],
+    });
+
+    expect(tx.appLocalization.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({ localization: 'pl', origin: 'manual' }),
+        ],
+      }),
+    );
+  });
+
   describe('remove', () => {
     const rowsOf = (...rows: [string, string, string][]) =>
       rows.map(([keywordId, text, country]) => ({
@@ -399,6 +507,17 @@ describe('KeywordFieldWriter', () => {
       await writer.remove(APP, 'es-MX');
 
       expect(events).toEqual(['quota admission', 'field lock']);
+    });
+
+    it('skips the removal when the guard refuses', async () => {
+      const { writer, tx } = build(['habito']);
+
+      await expect(
+        writer.remove(APP, 'es-MX', () => Promise.resolve(false)),
+      ).rejects.toBeInstanceOf(FieldWriteSupersededError);
+
+      expect(tx.keywordField.deleteMany).not.toHaveBeenCalled();
+      expect(tx.appLocalization.deleteMany).not.toHaveBeenCalled();
     });
 
     it('untracks every previous phrase in every market that reads the localization', async () => {

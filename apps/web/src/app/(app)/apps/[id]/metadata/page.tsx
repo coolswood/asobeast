@@ -4,14 +4,22 @@ import { notFound } from "next/navigation";
 import { LocalizationSwitcher } from "@/components/app-detail/LocalizationSwitcher";
 import { MarketSwitcher } from "@/components/app-detail/MarketSwitcher";
 import { MarketSwitcherSkeleton } from "@/components/app-detail/skeletons";
+import { PageHeader } from "@/components/layout/PageHeader";
 import { MetadataAuditView } from "@/components/metadata/MetadataAuditView";
-import { MetadataAuditSkeleton } from "@/components/metadata/skeletons";
+import { MetadataModeSwitch } from "@/components/metadata/MetadataModeSwitch";
+import { MetadataStatusLine } from "@/components/metadata/MetadataStatusLine";
+import {
+  MetadataAuditSkeleton,
+  MetadataStatusSkeleton,
+} from "@/components/metadata/skeletons";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ApiError, getMetadataAssistantStatus } from "@/lib/api";
 import { ownsKeywordFields } from "@/lib/app-localizations";
 import { getQueryClient } from "@/lib/get-query-client";
 import { queryMarket, resolveLocalization, resolveMarket } from "@/lib/market";
 import {
   appDetailOptions,
+  appListingOptions,
   appLocalizationsOptions,
   keywordCountriesOptions,
   listingMarketsOptions,
@@ -20,6 +28,7 @@ import {
   screenshotsOptions,
 } from "@/lib/queries";
 import { localizationParser, marketParser } from "@/lib/search-params";
+import { viewerWhenAnswered } from "@/lib/viewer";
 
 export default async function MetadataPage({
   params,
@@ -58,9 +67,11 @@ export default async function MetadataPage({
     });
   if (!result) {
     return (
-      <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-        Metadata audit is not available for this app yet.
-      </div>
+      <EmptyState
+        title="No metadata audit yet"
+        body="The audit appears once a snapshot of this listing is stored."
+        className="page-wide"
+      />
     );
   }
   const isAppStore = result.store === "APP_STORE";
@@ -70,11 +81,15 @@ export default async function MetadataPage({
       screenshotsOptions(id, queryMarket(market, app.country), localization),
     );
   }
-  const [keywordMarkets, assistant] = await Promise.all([
+  const [keywordMarkets, assistant, signedInUser] = await Promise.all([
     isAppStore
       ? queryClient.fetchQuery(keywordCountriesOptions(id)).catch(() => null)
       : null,
     getMetadataAssistantStatus().catch(() => null),
+    keywordFields ? viewerWhenAnswered() : null,
+    queryClient.prefetchQuery(
+      appListingOptions(id, queryMarket(market, app.country)),
+    ),
     keywordFields
       ? queryClient.prefetchQuery(appLocalizationsOptions(id))
       : null,
@@ -85,19 +100,29 @@ export default async function MetadataPage({
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
-      <div className="page-wide @container/metadata flex flex-col gap-8">
-        <Suspense fallback={<MarketSwitcherSkeleton />}>
-          <div className="flex flex-wrap items-center gap-4">
-            <MarketSwitcher id={id} />
-            <LocalizationSwitcher id={id} />
+      <div className="page-wide @container/metadata flex flex-col gap-6">
+        <PageHeader title="Metadata" titleHidden>
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <Suspense fallback={<MetadataStatusSkeleton />}>
+              <MetadataStatusLine id={id} keywordFields={keywordFields} />
+            </Suspense>
+            <Suspense fallback={<MarketSwitcherSkeleton />}>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <MarketSwitcher id={id} />
+                <LocalizationSwitcher id={id} />
+                {app.isCompetitor ? null : <MetadataModeSwitch />}
+              </div>
+            </Suspense>
           </div>
-        </Suspense>
+        </PageHeader>
         <Suspense fallback={<MetadataAuditSkeleton />}>
           <MetadataAuditView
             id={id}
             canDraft={assistant?.configured === true}
+            draftable={app.isCompetitor !== true}
             hasLocalizations={keywordMarkets !== null}
             keywordFields={keywordFields}
+            ownerWhileLoading={signedInUser?.role === "owner"}
           />
         </Suspense>
       </div>

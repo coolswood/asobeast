@@ -38,10 +38,7 @@ function SetupBanner({ app, more }: { app: AppInSetup; more: number }) {
           {more > 0 ? (
             <>
               {" · "}
-              <Link
-                href="/?view=cards"
-                className="underline decoration-primary underline-offset-4"
-              >
+              <Link href="/?view=cards" className="link-underline">
                 and {pluralize(more, "more app", "more apps")}
               </Link>
             </>

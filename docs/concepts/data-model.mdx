@@ -16,20 +16,23 @@ An app is one row with a home storefront. Keywords are separate rows scoped by t
 | `ApiToken` | A revocable personal API token | Stored as a SHA-256 hash, never as plaintext |
 | `AppGroup` | A linked group of listings across stores | Unique on group and store, so a group holds one app per store |
 | `App` | One tracked listing, with the reply guidelines its AI drafts follow in `replyGuidelines` | Unique on workspace, store, store app id and country |
-| `AppSnapshot` | A captured copy of the listing metadata | Keeps the raw payload for reprocessing. One stream per market: a snapshot with no market is the home listing |
+| `AppSnapshot` | A captured copy of the listing metadata | Keeps the raw payload for reprocessing. A Google Play listing also keeps its counts per star beside the raw payload, which the ratings history reads. One stream per market: a snapshot with no market is the home listing. The app detail answers its genre, developer, content rating, dates, description and release notes from the stored row, and competitors answer the short facts without the text, with no new store request |
 | `Keyword` | A phrase in one store and one storefront | Unique on `text`, `store`, `country` |
 | `TrackedKeyword` | The link between an app and a keyword | Keyed on app and keyword, carries `source` and `relevance` |
 | `KeywordField` | The iOS keyword field of one App Store localization | Keyed on app and localization. Holds the normalized phrases in the order they were saved, and is private to the owner |
 | `AppLocalization` | One App Store localization the app ships beyond the default one of its home storefront | Keyed on app and localization. Origin is `manual` or `detected`. Deleted with its app |
+| `ListingTarget` | The target keywords of one App Store localization | Tenant owned. Keyed on app and localization. Holds up to 10 normalized phrases in slot order, where an empty string is an empty slot. Deleted with its app. See [Target keywords of a localization](/concepts/countries#target-keywords-of-a-localization) |
 | `AppSetup` | The guided setup of one tracked app: status, skipped steps, countries reviewed, selected markets | Keyed on app. Started by the import and kept on the account, so every member and every device sees the same progress. Deleted with its app |
+| `KeywordDiscovery` | One phrase discovery proposed for an app, with the position its last check found, the depth that check covered, its `resultCount` and when it was dismissed | Tenant owned. Keyed on app and keyword. Its keyword and the search results it reads are shared like every `Keyword` and `SerpEntry`. Removed after 60 days without being proposed |
 | `KeywordMetric` | Persisted popularity and difficulty for a day | Keyed on keyword and date |
-| `KeywordRanking` | One position observation | Keyed on app, keyword and date. Carries `depth` |
+| `KeywordInspection` | One on demand inspection of a keyword in one storefront: its scores and provenance, the top 50 search results, the autocomplete and its status | Tenant owned. Points at the shared keyword. Pruned after `RETENTION_KEYWORD_INSPECTIONS_DAYS`. See [Inspect any keyword](/guides/keyword-inspections) |
+| `KeywordRanking` | One position observation | Keyed on app, keyword and date. Carries `depth` and `resultCount` |
 | `SerpEntry` | One search result row for a keyword and day | Keyed on keyword, date and position |
 | `CategoryRank` | A free, paid or grossing chart position | Keyed on app, date, collection and genre |
 | `ChartCapture` | One day of one top chart, captured once for every workspace | Shared store data with no workspace. Unique on store, country, collection, genre, device and date. Carries `depth`, the number of positions the store answered |
 | `ChartEntry` | One row of a top chart capture: a position and the app's title, developer, icon, genre and price class as that storefront showed them that day | Shared store data. Keyed on capture and position, deleted with its capture |
 | `ChartFollow` | One chart kind of a category a workspace wants captured every day; the plan's follow limit counts the categories the rows belong to | Tenant owned. Unique on workspace and chart key |
-| `Review` | A synced store review, with the text of the developer reply the store shows or asobeast posted in `replyText` and the translation kept for one language | Unique on app and store review id |
+| `Review` | A synced store review, with the text of the developer reply the store shows or AsoBeast posted in `replyText` and the translation kept for one language | Unique on app and store review id |
 | `ReviewReply` | The reply kept for one review: its text, how it was made, the owner's replied mark and, once posted, when, what and by whom it was posted to the store | Keyed on review. Tenant owned, deleted with its review and its app |
 | `ChangeEvent` | A detected metadata change | Covers owned and competitor apps, in the home market or any other market you track |
 | `AuditScore` | A daily audit score snapshot | Keyed on app and date |
@@ -56,6 +59,7 @@ erDiagram
   App ||--o{ TrackedKeyword : tracks
   App ||--o{ KeywordField : "stores one per localization"
   App ||--o{ AppLocalization : ships
+  App ||--o{ ListingTarget : "targets per localization"
   App ||--o| AppSetup : "is set up through"
   App ||--o{ Review : collects
   Review ||--o| ReviewReply : "is answered by"
@@ -77,7 +81,7 @@ A workspace owns apps. Each app captures snapshots of its listing and tracks key
 
 ## Rules that are easy to get wrong
 
-- **An app is one row.** Countries live on keyword tracking, not on a second app row. See [Countries and markets](/concepts/countries).
+- **An app is one row per store id and home storefront.** The same app imported from `us` and from `de` is two apps. The markets of one app live on keyword tracking, not on extra app rows. See [Countries and markets](/concepts/countries).
 - **`Keyword` is unique on `text`, `store` and `country`.** The same phrase tracked in two markets is two keyword rows checked by two searches.
 - **A competitor is an app row too.** It carries `isCompetitor` and points at the primary app it was added to.
 - **Popularity and difficulty persist in `KeywordMetric`. Opportunity does not persist.** It is computed in the read layer from the stored popularity and difficulty. See [Popularity, difficulty and opportunity](/concepts/scoring).

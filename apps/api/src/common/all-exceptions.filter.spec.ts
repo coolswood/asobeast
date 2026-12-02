@@ -18,8 +18,10 @@ import { ErrorTracking } from '../observability/error-tracking.service';
 import {
   StoreAppNotFoundError,
   StoreNotSupportedError,
+  StorePoolBusyError,
   StoreRequestError,
 } from '../store-providers/errors';
+import { ProxyPoolStoppingError } from '../store-providers/egress/proxy-pool.service';
 import { UnknownChartGenreError } from '../charts/chart-key';
 import { AllExceptionsFilter } from './all-exceptions.filter';
 
@@ -71,6 +73,31 @@ function bodyParserError(
     type,
   });
 }
+
+const PARSER_REFUSALS: [number, string, string, string][] = [
+  [413, 'Payload Too Large', 'request entity too large', 'entity.too.large'],
+  [413, 'Payload Too Large', 'too many parameters', 'parameters.too.many'],
+  [
+    415,
+    'Unsupported Media Type',
+    'unsupported charset "LATIN1"',
+    'charset.unsupported',
+  ],
+  [
+    415,
+    'Unsupported Media Type',
+    'unsupported content encoding "compress"',
+    'encoding.unsupported',
+  ],
+  [400, 'Bad Request', 'request aborted', 'request.aborted'],
+  [
+    400,
+    'Bad Request',
+    'request size did not match content length',
+    'request.size.invalid',
+  ],
+  [403, 'Forbidden', 'request verification failed', 'entity.verify.failed'],
+];
 
 describe('AllExceptionsFilter', () => {
   it('reports the request path without its query string', () => {
@@ -208,7 +235,7 @@ describe('AllExceptionsFilter', () => {
     expect(status).toBe(HttpStatus.BAD_GATEWAY);
     expect(envelope.error).toBe('Bad Gateway');
     expect(envelope.message).toBe(
-      'The App Store did not answer. Try again in a few minutes.',
+      'The App Store could not be reached. Try again in a few minutes.',
     );
     expect(envelope.message).not.toContain('fetch failed');
   });
@@ -219,8 +246,37 @@ describe('AllExceptionsFilter', () => {
     );
 
     expect(envelope.message).toBe(
-      'Google Play did not answer. Try again in a few minutes.',
+      'Google Play could not be reached. Try again in a few minutes.',
     );
+  });
+
+  it.each([
+    [
+      'TimeoutError: The operation was aborted due to timeout',
+      'Google Play took too long to answer. Try again in a few minutes.',
+    ],
+    [
+      'Request failed with status 429',
+      'Google Play turned the request away for now. Try again in a few minutes.',
+    ],
+    [
+      'RequestError: fetch failed',
+      'Google Play could not be reached. Try again in a few minutes.',
+    ],
+    [
+      'ParseError: title selector not found',
+      'Google Play answered something asobeast could not read. Try again later.',
+    ],
+  ])('answers each store failure reason with 502 (%s)', (cause, sentence) => {
+    const { status, envelope, headers } = capture(
+      new StoreRequestError(Store.GOOGLE_PLAY, 'getApp', cause),
+    );
+
+    expect(status).toBe(HttpStatus.BAD_GATEWAY);
+    expect(envelope.error).toBe('Bad Gateway');
+    expect(envelope.message).toBe(sentence);
+    expect(envelope.retryAfterSeconds).toBeUndefined();
+    expect(headers['Retry-After']).toBeUndefined();
   });
 
   it('does not show the internal store name when an app is missing', () => {
@@ -232,6 +288,17 @@ describe('AllExceptionsFilter', () => {
     expect(envelope.message).toBe('The App Store has no app 904237743.');
   });
 
+  it('names the storefront where the store has no such app', () => {
+    const { status, envelope } = capture(
+      new StoreAppNotFoundError(Store.APP_STORE, '1193357041', 'pk'),
+    );
+
+    expect(status).toBe(HttpStatus.NOT_FOUND);
+    expect(envelope.message).toBe(
+      'The App Store has no app 1193357041 in Pakistan.',
+    );
+  });
+
   it('keeps the underlying message for the operator', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
@@ -241,30 +308,57 @@ describe('AllExceptionsFilter', () => {
     warn.mockRestore();
   });
 
-  it.each([
-    [413, 'Payload Too Large', 'request entity too large', 'entity.too.large'],
-    [413, 'Payload Too Large', 'too many parameters', 'parameters.too.many'],
-    [
-      415,
-      'Unsupported Media Type',
-      'unsupported charset "LATIN1"',
-      'charset.unsupported',
-    ],
-    [
-      415,
-      'Unsupported Media Type',
-      'unsupported content encoding "compress"',
-      'encoding.unsupported',
-    ],
-    [400, 'Bad Request', 'request aborted', 'request.aborted'],
-    [
-      400,
-      'Bad Request',
-      'request size did not match content length',
-      'request.size.invalid',
-    ],
-    [403, 'Forbidden', 'request verification failed', 'entity.verify.failed'],
-  ])(
+  it('logs the not found answer that ended the request, with its storefront', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { status } = capture(
+      new StoreAppNotFoundError(
+        Store.GOOGLE_PLAY,
+        'com.ihg.apps.android',
+        'us',
+      ),
+    );
+
+    expect(status).toBe(HttpStatus.NOT_FOUND);
+    expect(warn).toHaveBeenCalledWith(
+      'GOOGLE_PLAY has no app com.ihg.apps.android in us',
+    );
+    warn.mockRestore();
+  });
+
+  it('keeps a store that did not answer out of error tracking', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { status, tracked } = capture(
+      new StoreRequestError(
+        Store.GOOGLE_PLAY,
+        'getApp',
+        'TimeoutError: The operation was aborted due to timeout',
+      ),
+    );
+
+    expect(status).toBe(HttpStatus.BAD_GATEWAY);
+    expect(tracked).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('still reports a store answer it could not read', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { status, tracked } = capture(
+      new StoreRequestError(
+        Store.GOOGLE_PLAY,
+        'getApp',
+        "Cannot read properties of undefined (reading 'title')",
+      ),
+    );
+
+    expect(status).toBe(HttpStatus.BAD_GATEWAY);
+    expect(tracked).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it.each(PARSER_REFUSALS)(
     'answers %i %s for a body the parser refused as %s',
     (statusCode, error, message, type) => {
       const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation();
@@ -284,6 +378,42 @@ describe('AllExceptionsFilter', () => {
       expect(tracked).not.toHaveBeenCalled();
     },
   );
+
+  it.each(PARSER_REFUSALS)(
+    'answers %i %s when the adapter hands over a parser refusal as %s',
+    (statusCode, error, message, type) => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      const { status, envelope, tracked } = capture(
+        new HttpException(message, statusCode, {
+          cause: bodyParserError(statusCode, message, type),
+        }),
+      );
+
+      expect(status).toBe(statusCode);
+      expect(envelope).toMatchObject({
+        statusCode,
+        error,
+        message,
+        path: '/apps',
+      });
+      expect(logged).not.toHaveBeenCalled();
+      expect(tracked).not.toHaveBeenCalled();
+    },
+  );
+
+  it('names an exception whose body carries no error by its status', () => {
+    const { status, envelope } = capture(
+      new HttpException({ message: 'already linked' }, HttpStatus.CONFLICT),
+    );
+
+    expect(status).toBe(HttpStatus.CONFLICT);
+    expect(envelope).toMatchObject({
+      statusCode: HttpStatus.CONFLICT,
+      error: 'Conflict',
+      message: 'already linked',
+    });
+  });
 
   it('keeps a server error from the parser a 500 with a generic message', () => {
     const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation();
@@ -359,6 +489,69 @@ describe('AllExceptionsFilter', () => {
     });
     expect(headers['Retry-After']).toBe('5');
   });
+  it('answers a busy pool with 503 and a retry hint', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { status, envelope, headers } = capture(
+      new StorePoolBusyError(Store.GOOGLE_PLAY, 4_200),
+    );
+
+    expect(status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(envelope).toMatchObject({
+      statusCode: 503,
+      error: 'Service Unavailable',
+      message:
+        'This server is busy reaching Google Play. Try again in 5 seconds.',
+      retryAfterSeconds: 5,
+    });
+    expect(headers['Retry-After']).toBe('5');
+    warn.mockRestore();
+  });
+
+  it('keeps a busy pool out of error tracking', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { tracked } = capture(
+      new StorePoolBusyError(Store.GOOGLE_PLAY, 4_200),
+    );
+
+    expect(tracked).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      'GOOGLE_PLAY acquire failed: no proxy endpoint was free within the request budget',
+    );
+    warn.mockRestore();
+  });
+
+  it('answers a stopping pool with 503', () => {
+    const { status, envelope, headers, tracked } = capture(
+      new ProxyPoolStoppingError(Store.APP_STORE),
+    );
+
+    expect(status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(envelope).toMatchObject({
+      statusCode: 503,
+      error: 'Service Unavailable',
+      message: 'The API is restarting. Try again in a few seconds.',
+      retryAfterSeconds: 5,
+    });
+    expect(headers['Retry-After']).toBe('5');
+    expect(tracked).not.toHaveBeenCalled();
+  });
+
+  it('still answers a store failure with 502', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    const { status, envelope } = capture(
+      new StoreRequestError(Store.GOOGLE_PLAY, 'getApp', 'fetch failed'),
+    );
+
+    expect(status).toBe(HttpStatus.BAD_GATEWAY);
+    expect(envelope.message).toBe(
+      'Google Play could not be reached. Try again in a few minutes.',
+    );
+    warn.mockRestore();
+  });
+
   it('answers 503 with the wait and the health signals when the database is unreachable', () => {
     const health: HealthStatus = {
       status: 'error',

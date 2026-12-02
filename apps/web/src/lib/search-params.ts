@@ -1,10 +1,13 @@
 import {
+  ADMIN_CONVERSION_WINDOWS,
+  ALERT_FEED_EVENTS,
   ALL_WORKSPACES,
   ACTION_CATEGORIES,
   ACTION_PRIORITIES,
   ACTION_RULES,
   ACTION_STATUSES,
   KEYWORD_BUCKETS,
+  KEYWORD_CLASSES,
   KEYWORD_SORTS,
   KEYWORD_SOURCES,
   KEYWORD_SUGGESTION_STRATEGIES,
@@ -13,12 +16,20 @@ import {
   CHART_COMPARE_WINDOWS,
   CHART_DEVICES,
   COUNTRY_PATTERN,
+  DEFAULT_PORTFOLIO_HISTORY_DAYS,
+  DISCOVERY_STATES,
   OVERALL_GENRE,
+  PAID_PLAN_NAMES,
+  PORTFOLIO_HISTORY_DAYS,
   REVIEW_REPLY_STATES,
   REVIEW_SORTS,
   STORES,
+  WORKSPACE_STAGES,
   isUtcCalendarDate,
   type ActionStatus,
+  type AdminConversionWindow,
+  type PortfolioHistoryDays,
+  WORKSPACE_ID_MAX_LENGTH,
 } from "@asobeast/shared";
 import {
   createLoader,
@@ -27,6 +38,7 @@ import {
   parseAsBoolean,
   parseAsString,
   parseAsStringLiteral,
+  type SingleParser,
 } from "nuqs/server";
 import {
   CHANGE_WINDOWS,
@@ -44,28 +56,48 @@ import {
   type CombinationWordCount,
 } from "./keyword-combinations";
 import { DEFAULT_MCP_CLIENT, MCP_CLIENTS } from "./mcp-snippets";
+import { GAP_TABS } from "./gap-lists";
 import { GRADES } from "./grade";
+import { DEFAULT_TREND_WINDOW, TREND_WINDOWS } from "./trend-window";
+import { KEYWORD_MOVE_FILTERS } from "./keyword-day-change";
+import { KEYWORD_ZONES } from "./keyword-zones";
 import { POSITION_BANDS, VERSUS, type ActivityStatus } from "./table/facets";
+
+export const planParam = parseAsStringLiteral(PAID_PLAN_NAMES);
 
 export const KEYWORD_TABLE_SORTS = [
   ...KEYWORD_SORTS,
   "keyword",
   "source",
+  "change",
   "delta7d",
   "acquisitions",
+  "reveal",
 ] as const;
 
 export const KEYWORD_DEFAULT_SORT = "opportunity";
 
 export const keywordSortParser = parseAsStringLiteral(KEYWORD_TABLE_SORTS);
 
+const parseAsDistinctArrayOf = <Item>(itemParser: SingleParser<Item>) => {
+  const list = parseAsArrayOf(itemParser);
+  return createParser({
+    parse: (value) => {
+      const items = list.parse(value);
+      return items === null ? null : [...new Set(items)];
+    },
+    serialize: list.serialize,
+    eq: list.eq,
+  });
+};
+
 export const searchParser = parseAsString.withDefault("");
 
-export const keywordSourceParser = parseAsArrayOf(
+export const keywordSourceParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(KEYWORD_SOURCES),
 ).withDefault([]);
 
-export const keywordBucketParser = parseAsArrayOf(
+export const keywordBucketParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(KEYWORD_BUCKETS),
 ).withDefault([]);
 
@@ -78,26 +110,42 @@ export const KEYWORD_STATUSES = [
 export const keywordStatusParser =
   parseAsStringLiteral(KEYWORD_STATUSES).withDefault("all");
 
-export const gradeFacetParser = parseAsArrayOf(
+export const gradeFacetParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(GRADES),
 ).withDefault([]);
 
-export const positionBandParser = parseAsArrayOf(
+export const positionBandParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(POSITION_BANDS),
 ).withDefault([]);
 
-export const keywordTagsParser = parseAsArrayOf(parseAsString).withDefault([]);
+export const keywordTagsParser = parseAsDistinctArrayOf(
+  parseAsString,
+).withDefault([]);
+
+export const keywordZoneParser = parseAsStringLiteral(KEYWORD_ZONES);
+
+export const keywordMoveParser = parseAsStringLiteral(KEYWORD_MOVE_FILTERS);
+
+export const keywordClassParser = parseAsDistinctArrayOf(
+  parseAsStringLiteral(KEYWORD_CLASSES),
+).withDefault([]);
+
+export const trendWindowParser =
+  parseAsStringLiteral(TREND_WINDOWS).withDefault(DEFAULT_TREND_WINDOW);
 
 export const keywordFilterParsers = {
   q: searchParser,
   source: keywordSourceParser,
   bucket: keywordBucketParser,
   status: keywordStatusParser,
+  type: keywordClassParser,
   pop: gradeFacetParser,
   diff: gradeFacetParser,
   opp: gradeFacetParser,
   pos: positionBandParser,
   tag: keywordTagsParser,
+  zone: keywordZoneParser,
+  change: keywordMoveParser,
 };
 
 export const COMBINATION_WORD_FILTERS = [
@@ -106,11 +154,11 @@ export const COMBINATION_WORD_FILTERS = [
   "3",
 ] as const satisfies readonly `${CombinationWordCount}`[];
 
-export const combinationWordsParser = parseAsArrayOf(
+export const combinationWordsParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(COMBINATION_WORD_FILTERS),
 ).withDefault([]);
 
-export const combinationStatusParser = parseAsArrayOf(
+export const combinationStatusParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(COMBINATION_STATUSES),
 ).withDefault([]);
 
@@ -191,18 +239,28 @@ export type AppSort = (typeof APP_SORTS)[number];
 export const appSortParser =
   parseAsStringLiteral(APP_SORTS).withDefault("visibility");
 
-export const APP_VIEWS = ["cards", "table"] as const;
+export const KEYWORD_VIEWS = ["table", "map"] as const;
+
+export type KeywordView = (typeof KEYWORD_VIEWS)[number];
+
+export const keywordViewParser =
+  parseAsStringLiteral(KEYWORD_VIEWS).withDefault("table");
+
+export const APP_VIEWS = ["table", "cards"] as const;
 
 export type AppView = (typeof APP_VIEWS)[number];
 
 export const appViewParser =
-  parseAsStringLiteral(APP_VIEWS).withDefault("cards");
+  parseAsStringLiteral(APP_VIEWS).withDefault("table");
+
+export const appStoreParser = parseAsStringLiteral(STORES);
 
 export const appListParsers = {
   q: searchParser,
   sort: appSortParser,
   dir: sortDirectionParser,
   view: appViewParser,
+  store: appStoreParser,
 };
 
 export const ADMIN_WORKSPACE_SORTS = [
@@ -214,12 +272,41 @@ export const ADMIN_WORKSPACE_SORTS = [
   "keywordMarkets",
 ] as const;
 
+export const ADMIN_WORKSPACE_FLAGS = [
+  "ending-soon",
+  "canceling",
+  "deleting",
+  "suspended",
+] as const;
+
+export type AdminWorkspaceFlag = (typeof ADMIN_WORKSPACE_FLAGS)[number];
+
+export const adminStageParser = parseAsDistinctArrayOf(
+  parseAsStringLiteral(WORKSPACE_STAGES),
+).withDefault([]);
+
+export const adminFlagParser = parseAsDistinctArrayOf(
+  parseAsStringLiteral(ADMIN_WORKSPACE_FLAGS),
+).withDefault([]);
+
+export const adminConversionWindowParser = createParser({
+  parse: (value) =>
+    ADMIN_CONVERSION_WINDOWS.find((days) => String(days) === value) ?? null,
+  serialize: (value: AdminConversionWindow) => String(value),
+}).withDefault(ADMIN_CONVERSION_WINDOWS[0]);
+
+export const adminOverviewParsers = { days: adminConversionWindowParser };
+
+export const loadAdminOverviewSearch = createLoader(adminOverviewParsers);
+
 export const adminWorkspaceSortParser = parseAsStringLiteral(
   ADMIN_WORKSPACE_SORTS,
 ).withDefault("created");
 
 export const adminWorkspaceListParsers = {
   q: searchParser,
+  stage: adminStageParser,
+  flag: adminFlagParser,
   sort: adminWorkspaceSortParser,
   dir: sortDirectionParser,
 };
@@ -235,17 +322,19 @@ export const ADMIN_USER_SORTS = [
 export const adminUserSortParser =
   parseAsStringLiteral(ADMIN_USER_SORTS).withDefault("joined");
 
-const WORKSPACE_ID_MAX = 64;
-
 export const adminWorkspaceParser = createParser({
   parse: (value) =>
     value.length > 0 &&
-    value.length <= WORKSPACE_ID_MAX &&
+    value.length <= WORKSPACE_ID_MAX_LENGTH &&
     value !== ALL_WORKSPACES
       ? value
       : null,
   serialize: (value: string) => value,
 });
+
+export const ADMIN_WORKSPACE_SHEET_KEY = "workspace";
+
+export const adminWorkspaceSheetParser = adminWorkspaceParser.withDefault("");
 
 export const adminUserListParsers = {
   q: searchParser,
@@ -267,7 +356,7 @@ export const ADMIN_APP_SORTS = [
 export const adminAppSortParser =
   parseAsStringLiteral(ADMIN_APP_SORTS).withDefault("added");
 
-export const adminStoreParser = parseAsArrayOf(
+export const adminStoreParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(STORES),
 ).withDefault([]);
 
@@ -287,11 +376,39 @@ export const visibilityRangeParser =
 
 export const overviewRangeParsers = {
   range: visibilityRangeParser,
-  distRange: visibilityRangeParser,
   categoryRange: rangeParser,
 };
 
-export const keywordIdsParser = parseAsArrayOf(parseAsString).withDefault([]);
+export const keywordIdsParser = parseAsDistinctArrayOf(
+  parseAsString,
+).withDefault([]);
+
+export type KeywordChartSelection =
+  { mode: "chart"; ids: string[] } | { mode: "hidden" };
+
+const toChartSelection = (ids: string[]): KeywordChartSelection => {
+  const kept = ids.filter((id) => id !== "");
+  return kept.length > 0 ? { mode: "chart", ids: kept } : { mode: "hidden" };
+};
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+const sameChartSelection = (
+  a: KeywordChartSelection,
+  b: KeywordChartSelection,
+): boolean => {
+  if (a.mode !== b.mode) return false;
+  if (a.mode === "chart" && b.mode === "chart") return sameIds(a.ids, b.ids);
+  return true;
+};
+
+export const keywordChartSelectionParser = createParser({
+  parse: (query) => toChartSelection(keywordIdsParser.parse(query) ?? []),
+  serialize: (selection) =>
+    selection.mode === "chart" ? keywordIdsParser.serialize(selection.ids) : "",
+  eq: sameChartSelection,
+}).withDefault({ mode: "hidden" });
 
 export const marketParser = parseAsString.withDefault("");
 
@@ -301,14 +418,55 @@ export const suggestionStrategyParser = parseAsStringLiteral(
   KEYWORD_SUGGESTION_STRATEGIES,
 ).withDefault("metadata");
 
+export const KEYWORDS_TABS = ["tracked", "discovered"] as const;
+export type KeywordsTab = (typeof KEYWORDS_TABS)[number];
+export const keywordsTabParser =
+  parseAsStringLiteral(KEYWORDS_TABS).withDefault("tracked");
+
+export const discoveryStateParser =
+  parseAsStringLiteral(DISCOVERY_STATES).withDefault("all");
+
+export const FOUND_KEYWORD_SORTS = [
+  "keyword",
+  "source",
+  "position",
+  "opportunity",
+  "popularity",
+  "difficulty",
+  "relevance",
+] as const;
+
+export const discoveryTableParsers = {
+  sort: parseAsStringLiteral(FOUND_KEYWORD_SORTS),
+  dir: sortDirectionParser,
+  q: searchParser,
+};
+
+export const DISCOVERY_URL_KEYS = {
+  sort: "foundSort",
+  dir: "foundDir",
+  q: "foundQ",
+} as const satisfies Record<keyof typeof discoveryTableParsers, string>;
+
 export const serpParser = parseAsString.withDefault("");
 
 export const breakdownParser = parseAsString.withDefault("");
 
+export const keywordSheetParser = parseAsString.withDefault("");
+
 export const spiderTermParser = parseAsString.withDefault("");
+
+export const ideasSeedParser = parseAsString.withDefault("");
 
 export const ratingsRangeParser =
   parseAsStringLiteral(RATINGS_RANGES).withDefault("30d");
+
+export const RATINGS_VIEWS = ["average", "volume"] as const;
+
+export type RatingsView = (typeof RATINGS_VIEWS)[number];
+
+export const ratingsViewParser =
+  parseAsStringLiteral(RATINGS_VIEWS).withDefault("average");
 
 export const reviewScoreParser = createParser({
   parse(value) {
@@ -369,6 +527,51 @@ export const moverDaysParser = createParser({
   },
 }).withDefault(7);
 
+export const dashboardRangeParser = createParser({
+  parse(value) {
+    const requested = Number(value);
+    return PORTFOLIO_HISTORY_DAYS.find((days) => days === requested) ?? null;
+  },
+  serialize(value: PortfolioHistoryDays) {
+    return String(value);
+  },
+}).withDefault(DEFAULT_PORTFOLIO_HISTORY_DAYS);
+
+export const DASHBOARD_METRICS = [
+  "visibility",
+  "top10",
+  "moved",
+  "actions",
+] as const;
+
+export type DashboardMetric = (typeof DASHBOARD_METRICS)[number];
+
+export const dashboardMetricParser =
+  parseAsStringLiteral(DASHBOARD_METRICS).withDefault("visibility");
+
+export const DASHBOARD_BREAKDOWNS = ["app", "store"] as const;
+
+export type DashboardBreakdown = (typeof DASHBOARD_BREAKDOWNS)[number];
+
+export const dashboardBreakdownParsers = {
+  by: parseAsStringLiteral(DASHBOARD_BREAKDOWNS).withDefault("app"),
+  scope: parseAsString,
+};
+
+export const MOVER_SPANS = ["run", "range"] as const;
+
+export type MoverSpan = (typeof MOVER_SPANS)[number];
+
+export const moverSpanParser =
+  parseAsStringLiteral(MOVER_SPANS).withDefault("run");
+
+export const RANKINGS_VIEWS = ["chart", "days"] as const;
+
+export type RankingsView = (typeof RANKINGS_VIEWS)[number];
+
+export const rankingsViewParser =
+  parseAsStringLiteral(RANKINGS_VIEWS).withDefault("chart");
+
 export const rankingsRangeParsers = {
   range: rangeParser,
   movers: moverDaysParser,
@@ -379,15 +582,15 @@ export const ACTION_DEFAULT_STATUSES = [
   "SNOOZED",
 ] as const satisfies readonly ActionStatus[];
 
-export const actionStatusParser = parseAsArrayOf(
+export const actionStatusParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(ACTION_STATUSES),
 ).withDefault([...ACTION_DEFAULT_STATUSES]);
 
-export const actionPriorityParser = parseAsArrayOf(
+export const actionPriorityParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(ACTION_PRIORITIES),
 ).withDefault([]);
 
-export const actionRuleParser = parseAsArrayOf(
+export const actionRuleParser = parseAsDistinctArrayOf(
   parseAsStringLiteral(ACTION_RULES),
 ).withDefault([]);
 
@@ -401,11 +604,11 @@ export const actionQueueParsers = {
   status: actionStatusParser,
   priority: actionPriorityParser,
   rule: actionRuleParser,
-  category: parseAsArrayOf(parseAsStringLiteral(ACTION_CATEGORIES)).withDefault(
-    [],
-  ),
-  app: parseAsArrayOf(parseAsString).withDefault([]),
-  market: parseAsArrayOf(parseAsString).withDefault([]),
+  category: parseAsDistinctArrayOf(
+    parseAsStringLiteral(ACTION_CATEGORIES),
+  ).withDefault([]),
+  app: parseAsDistinctArrayOf(parseAsString).withDefault([]),
+  market: parseAsDistinctArrayOf(parseAsString).withDefault([]),
   store: parseAsStringLiteral(STORES),
   q: parseAsString.withDefault(""),
   group: parseAsStringLiteral(ACTION_GROUPS).withDefault("priority"),
@@ -418,8 +621,34 @@ export const CHANGE_OWNERS = ["all", "yours", "competitors"] as const;
 
 export type ChangeOwner = (typeof CHANGE_OWNERS)[number];
 
+export const MOVER_VIEWS = ["all", "up", "down"] as const;
+
+export type MoverView = (typeof MOVER_VIEWS)[number];
+
+export const moverViewParser =
+  parseAsStringLiteral(MOVER_VIEWS).withDefault("all");
+
 export const changeOwnerParser =
   parseAsStringLiteral(CHANGE_OWNERS).withDefault("all");
+
+export const CHANGE_FIELD_GROUPS = [
+  "title",
+  "subtitle",
+  "summary",
+  "description",
+  "screenshots",
+  "icon",
+  "version",
+  "whatsNew",
+  "price",
+  "inAppEvents",
+  "featuring",
+  "editorsChoice",
+] as const;
+
+export type ChangeFieldGroup = (typeof CHANGE_FIELD_GROUPS)[number];
+
+export const changeFieldGroupParser = parseAsStringLiteral(CHANGE_FIELD_GROUPS);
 
 export const mcpClientParser =
   parseAsStringLiteral(MCP_CLIENTS).withDefault(DEFAULT_MCP_CLIENT);
@@ -428,9 +657,37 @@ export const localizationParser = parseAsStringLiteral(
   APP_STORE_LOCALIZATION_IDS,
 );
 
+export const METADATA_MODES = ["live", "draft"] as const;
+
+export type MetadataMode = (typeof METADATA_MODES)[number];
+
+export const metadataModeParser =
+  parseAsStringLiteral(METADATA_MODES).withDefault("live");
+
+export const DENSITY_VIEWS = ["words", "pairs", "triples"] as const;
+
+export type DensityView = (typeof DENSITY_VIEWS)[number];
+
+export const densityViewParser =
+  parseAsStringLiteral(DENSITY_VIEWS).withDefault("words");
+
 export const draftLocaleParser = localizationParser;
 
 export const fieldLocaleParser = localizationParser;
+
+export const fieldAddParser = parseAsArrayOf(parseAsString);
+
+export const fieldFromDraftParser = parseAsBoolean;
+
+export const fieldLeftOutParser = createParser({
+  parse(value) {
+    const count = Number(value);
+    return Number.isSafeInteger(count) && count > 0 ? count : null;
+  },
+  serialize(value: number) {
+    return String(value);
+  },
+});
 
 export const utcDateParser = createParser({
   parse(value) {
@@ -440,6 +697,8 @@ export const utcDateParser = createParser({
     return value;
   },
 });
+
+export const serpDateParser = utcDateParser;
 
 export const CHART_VIEWS = ["columns", "table"] as const;
 
@@ -463,8 +722,80 @@ export const loadChartSearch = createLoader(chartParsers);
 
 export const CHART_SORTS = ["position", "movement", "app", "genre"] as const;
 
+export const CHART_TABLE_VIEWS = ["rows", "history"] as const;
+
+export type ChartTableView = (typeof CHART_TABLE_VIEWS)[number];
+
 export const chartTableParsers = {
   sort: parseAsStringLiteral(CHART_SORTS).withDefault("position"),
   dir: sortDirectionParser,
   q: searchParser,
+  tableView: parseAsStringLiteral(CHART_TABLE_VIEWS).withDefault("rows"),
+};
+
+export const alertFeedParsers = {
+  app: parseAsString,
+  type: parseAsDistinctArrayOf(
+    parseAsStringLiteral(ALERT_FEED_EVENTS),
+  ).withDefault([]),
+  q: searchParser,
+};
+
+export const loadAlertFeedSearch = createLoader(alertFeedParsers);
+
+export const gapTabParser = parseAsStringLiteral(GAP_TABS).withDefault("gaps");
+
+export const GAP_SORTS = [
+  "keyword",
+  "competitor",
+  "theirs",
+  "yours",
+  "popularity",
+  "difficulty",
+  "opportunity",
+  "reason",
+  "margin",
+] as const;
+
+export const GAP_DEFAULT_SORT = "opportunity";
+
+export const gapSortParser =
+  parseAsStringLiteral(GAP_SORTS).withDefault(GAP_DEFAULT_SORT);
+
+export const gapTableParsers = {
+  sort: gapSortParser,
+  dir: sortDirectionParser,
+  q: searchParser,
+  country: countryParser,
+};
+
+export const GAP_URL_KEYS = {
+  sort: "gapSort",
+  dir: "gapDir",
+  q: "gapQ",
+  country: "gapCountry",
+} as const satisfies Record<keyof typeof gapTableParsers, string>;
+
+export const VISIBILITY_VIEWS = [
+  "visibility",
+  "share",
+  "top10",
+  "rating",
+] as const;
+
+export type VisibilityView = (typeof VISIBILITY_VIEWS)[number];
+
+export const visibilityViewParser =
+  parseAsStringLiteral(VISIBILITY_VIEWS).withDefault("visibility");
+
+const inspectionIdParser = createParser({
+  parse: (value) => (value.trim().length > 0 ? value : null),
+  serialize: (value: string) => value,
+});
+
+export const inspectParsers = {
+  id: inspectionIdParser,
+  keyword: parseAsString.withDefault(""),
+  store: parseAsStringLiteral(STORES).withDefault("APP_STORE"),
+  country: countryParser,
 };

@@ -90,12 +90,12 @@ test("the listing fields pair up beside a collapsed sidebar at a tablet width", 
   expect(await columnsAt(page, 820, { sidebar_state: "false" })).toBe(2);
 });
 
-test("a lint badge that fits on one line keeps the standard badge height", async ({
+test("a lint severity that fits on one line keeps one height", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/apps/app-he/metadata");
-  const badges = page.locator(`${FIELD_GRID} li [data-slot=badge]`);
+  const badges = page.locator(`${FIELD_GRID} li [data-slot=lint-severity]`);
   await expect(badges).toHaveCount(6);
 
   const heights = await badges.evaluateAll((badges) =>

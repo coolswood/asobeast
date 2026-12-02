@@ -111,7 +111,7 @@ export function SaveKeywordFieldDialog({
                   <ReadRoleBadge role={market.role} />
                   {market.newPhrases.length > 0 ? (
                     <span className="text-caption text-muted-foreground">
-                      {market.newPhrases.length} new
+                      {`${market.newPhrases.length} new`}
                     </span>
                   ) : null}
                 </div>
@@ -126,7 +126,7 @@ export function SaveKeywordFieldDialog({
             <Alert role="note" variant={quota.over ? "warning" : "default"}>
               {quota.over ? <TriangleAlert aria-hidden /> : null}
               <AlertDescription>
-                {quota.text}
+                <span>{quota.text}</span>
                 {quota.upgrade ? (
                   <>
                     {" "}
@@ -139,19 +139,28 @@ export function SaveKeywordFieldDialog({
             </Alert>
           ) : null}
           {error ? (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-dense text-destructive">
               {error}
             </p>
           ) : null}
         </DialogBody>
 
         <DialogFooter>
-          <Button variant="outline" disabled={pending} onClick={onClose}>
+          <Button
+            variant="outline"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (!pending) onClose();
+            }}
+          >
             Cancel
           </Button>
           <Button
-            disabled={pending || quota?.over === true}
-            onClick={() => onConfirm(trackIn)}
+            disabled={quota?.over === true}
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (!pending) onConfirm(trackIn);
+            }}
           >
             {pending ? <Loader2 className="animate-spin" /> : null}
             {pending

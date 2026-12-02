@@ -4,6 +4,8 @@ import {
   type AlertBatchPayload,
 } from '@asobeast/shared';
 import {
+  isRankMoveGroup,
+  MOVES_PER_APP,
   REPORT_GROUP_KINDS,
   type AlertReport,
   type GroupTone,
@@ -11,10 +13,19 @@ import {
   type ReportGroup,
   type ReportGroupKind,
   type ReportIdentity,
+  type ReportLink,
   type ReportRow,
   type ReportTone,
 } from './report';
+import {
+  chartMoveRows,
+  chartMoveTone,
+  mergeChartMoves,
+} from './report-chart-moves';
 import { reportLinks, type ReportLinks } from './report-links';
+import { availabilityRow } from './report-availability';
+import { ratingDropRow } from './report-rating-drop';
+import { reviewSpikeRow, reviewSpikeTone } from './report-review-spike';
 import {
   actionRow,
   changeRows,
@@ -24,6 +35,7 @@ import {
   overtakeRow,
   rankRow,
   reviewRow,
+  reviewsTone,
 } from './report-rows';
 import { appName, plural } from './report-sentences';
 
@@ -46,7 +58,16 @@ interface GroupSource {
 
 const always = (tone: GroupTone) => (): GroupTone => tone;
 
+const newReviewsOf = (section: Section) => section.newReviews ?? [];
+
+const reviewSpikesOf = (section: Section) => section.reviewSpikes ?? [];
+
 const GROUP_SOURCES: Record<ReportGroupKind, GroupSource> = {
+  availability: {
+    title: 'Store availability',
+    tone: always('down'),
+    rows: (section) => (section.availability ?? []).map(availabilityRow),
+  },
   rankDrops: {
     title: 'Rank drops',
     tone: always('down'),
@@ -86,6 +107,11 @@ const GROUP_SOURCES: Record<ReportGroupKind, GroupSource> = {
     rows: (section, country) =>
       (section.overtakes ?? []).map((alert) => overtakeRow(alert, country)),
   },
+  chartMoves: {
+    title: 'Chart moves',
+    tone: (section) => chartMoveTone(section.chartMoves ?? []),
+    rows: (section) => chartMoveRows(section.chartMoves ?? []),
+  },
   serpEntrants: {
     title: 'New in the top 10',
     tone: always('neutral'),
@@ -97,10 +123,26 @@ const GROUP_SOURCES: Record<ReportGroupKind, GroupSource> = {
     tone: always('neutral'),
     rows: (section) => section.changes.flatMap(changeRows),
   },
+  ratingDrops: {
+    title: 'Rating drops',
+    tone: always('down'),
+    rows: (section) => (section.ratingDrops ?? []).map(ratingDropRow),
+  },
   negativeReviews: {
     title: 'Negative reviews',
     tone: always('down'),
     rows: (section) => section.negativeReviews.map(reviewRow),
+  },
+  newReviews: {
+    title: 'New reviews',
+    tone: (section) =>
+      reviewsTone(newReviewsOf(section).map((alert) => alert.review.score)),
+    rows: (section) => newReviewsOf(section).map(reviewRow),
+  },
+  reviewSpikes: {
+    title: 'Review spikes',
+    tone: (section) => reviewSpikeTone(reviewSpikesOf(section)),
+    rows: (section) => reviewSpikesOf(section).map(reviewSpikeRow),
   },
   actions: {
     title: 'New actions',
@@ -121,16 +163,47 @@ function capped(
   rows: ReportRow[],
   caps: ReportCaps,
 ): ReportGroup {
-  return { ...head, rows: rows.slice(0, caps.rows), total: rows.length };
+  const cap = isRankMoveGroup(head.kind)
+    ? Math.min(caps.rows, MOVES_PER_APP)
+    : caps.rows;
+  return { ...head, rows: rows.slice(0, cap), total: rows.length };
+}
+
+function reviewScoresOf(section: Section, kind: ReportGroupKind): number[] {
+  switch (kind) {
+    case 'negativeReviews':
+      return section.negativeReviews.map((alert) => alert.review.score);
+    case 'newReviews':
+      return newReviewsOf(section).map((alert) => alert.review.score);
+    default:
+      return [];
+  }
+}
+
+function groupLink(
+  kind: ReportGroupKind,
+  section: Section,
+  total: number,
+  links: ReportLinks,
+): ReportLink | null {
+  if (kind === 'chartMoves') {
+    return links.charts(section.chartMoves?.[0]?.chart ?? null, total);
+  }
+  if (kind === 'availability') return null;
+  return links.group(
+    section.app.id,
+    kind,
+    total,
+    reviewScoresOf(section, kind),
+  );
 }
 
 function ownedGroups(section: Section, build: Build): ReportGroup[] {
-  const scores = section.negativeReviews.map((alert) => alert.review.score);
   return REPORT_GROUP_KINDS.flatMap((kind) => {
     const source = GROUP_SOURCES[kind];
     const rows = source.rows(section, section.app.country);
     if (rows.length === 0) return [];
-    const link = build.links.group(section.app.id, kind, rows.length, scores);
+    const link = groupLink(kind, section, rows.length, build.links);
     return [
       capped(
         { kind, title: source.title, tone: source.tone(section), link },
@@ -175,20 +248,33 @@ function competitorApp(
   primaryId: string,
   build: Build,
 ): ReportApp {
-  const rows = competitor.changes.flatMap(changeRows);
-  const changes = capped(
-    {
-      kind: 'changes',
-      title: GROUP_SOURCES.changes.title,
-      tone: 'neutral',
-      link: build.links.group(primaryId, 'changes', rows.length),
-    },
-    rows,
-    build.caps,
-  );
+  const availabilityRows = (competitor.availability ?? []).map(availabilityRow);
+  const listingChanges = competitor.changes.flatMap(changeRows);
+  const groups = [
+    capped(
+      {
+        kind: 'availability',
+        title: GROUP_SOURCES.availability.title,
+        tone: 'neutral',
+        link: null,
+      },
+      availabilityRows,
+      build.caps,
+    ),
+    capped(
+      {
+        kind: 'changes',
+        title: GROUP_SOURCES.changes.title,
+        tone: 'neutral',
+        link: build.links.group(primaryId, 'changes', listingChanges.length),
+      },
+      listingChanges,
+      build.caps,
+    ),
+  ];
   return {
     ...shell(competitor.app, 'competitor', build),
-    groups: rows.length > 0 ? [changes] : [],
+    groups: groups.filter((group) => group.total > 0),
   };
 }
 
@@ -292,14 +378,19 @@ export function buildReport(
 }
 
 export interface ReportCounts {
+  availability: number;
   rankDrops: number;
   rankImprovements: number;
   milestones: number;
   firstRankings: number;
   overtakes: number;
+  chartMoves: number;
   serpEntrants: number;
   changes: number;
+  ratingDrops: number;
   negativeReviews: number;
+  newReviews: number;
+  reviewSpikes: number;
   actions: number;
 }
 
@@ -310,14 +401,31 @@ export function reportCounts(payload: AlertBatchPayload): ReportCounts {
       0,
     );
   return {
+    availability: payload.apps.reduce(
+      (sum, section) =>
+        sum +
+        (section.availability ?? []).length +
+        section.competitors.reduce(
+          (inner, competitor) => inner + (competitor.availability ?? []).length,
+          0,
+        ),
+      0,
+    ),
     rankDrops: count((section) => section.rankDrops),
     rankImprovements: count((section) => section.rankImprovements),
     milestones: count((section) => section.rankMilestones),
     firstRankings: count((section) => section.firstRankings),
     overtakes: count((section) => section.overtakes),
+    chartMoves: payload.apps.reduce(
+      (sum, section) => sum + mergeChartMoves(section.chartMoves ?? []).length,
+      0,
+    ),
     serpEntrants: count((section) => section.serpEntrants),
     changes: count((section) => section.changes),
+    ratingDrops: count((section) => section.ratingDrops),
     negativeReviews: count((section) => section.negativeReviews),
+    newReviews: count((section) => section.newReviews),
+    reviewSpikes: count((section) => section.reviewSpikes),
     actions: count((section) => section.actions),
   };
 }

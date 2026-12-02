@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Store } from '@prisma/client';
+import { AppSnapshot, Prisma, Store } from '@prisma/client';
 import { tokenize, TrackedKeywordItem } from '@asobeast/shared';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { Env } from '../config/env';
@@ -8,6 +8,7 @@ import { KeywordFieldService } from '../keywords/keyword-field.service';
 import { KeywordsService } from '../keywords/keywords.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ScreenshotsService } from '../screenshots/screenshots.service';
+import { pageExtractFacts } from '../store-providers/page-extract-facts';
 import { extractRawFacts } from '../store-providers/raw-facts';
 import { effectiveRun } from './audit-run-state';
 import { AuditAiService } from './audit-ai.service';
@@ -16,9 +17,11 @@ import {
   AuditCompetitor,
   AuditContext,
   AuditCreativeState,
+  AuditExtract,
   AuditKeyword,
   AuditVisibility,
   DAY_MS,
+  FeaturingReads,
 } from './audit-scoring';
 import {
   CompetitorIcon,
@@ -44,6 +47,7 @@ export interface AuditApp {
 export const REVIEW_WINDOW_DAYS = 90;
 export const VISIBILITY_WINDOW_DAYS = 8;
 export const VISIBILITY_TREND_DAYS = 7;
+export const FEATURING_FRESH_DAYS = 3;
 
 const iconCompetitors = (
   competitors: { id: string; iconUrl: string | null }[],
@@ -53,6 +57,19 @@ const iconCompetitors = (
       iconUrl === null ? [] : [{ appId: id, iconUrl }],
     )
     .slice(0, MAX_COMPETITOR_ICONS);
+
+const extractOf = (
+  snapshot: AppSnapshot | null,
+  fallback: boolean,
+): AuditExtract | null => {
+  if (snapshot === null) {
+    return null;
+  }
+  const facts = pageExtractFacts(snapshot.raw);
+  return facts === null
+    ? null
+    : { facts, asOf: snapshot.capturedAt.toISOString().slice(0, 10), fallback };
+};
 
 @Injectable()
 export class AuditContextLoader {
@@ -97,6 +114,41 @@ export class AuditContextLoader {
     }
     const { screenshots } = await this.screenshots.forApp(app.id);
     return readCaptionTexts(screenshots);
+  }
+
+  private async featuring(app: AuditApp): Promise<FeaturingReads | null> {
+    if (app.store !== Store.APP_STORE) {
+      return null;
+    }
+    const connection = await this.prisma.storeConnection.findFirst({
+      where: { store: Store.APP_STORE },
+      select: { status: true },
+    });
+    if (!connection || connection.status === 'rejected') {
+      return null;
+    }
+    const row = await this.prisma.featuringSync.findFirst({
+      where: { appId: app.id },
+    });
+    if (!row || row.readAt === null) {
+      return null;
+    }
+    const freshFor = FEATURING_FRESH_DAYS * DAY_MS;
+    if (Date.now() - row.readAt.getTime() >= freshFor) {
+      return null;
+    }
+    return {
+      draftNominations: row.draftNominations,
+      submittedNominations: row.submittedNominations,
+      submittedDate: row.submittedDate,
+      publishStartDate: row.publishStartDate,
+      publishEndDate: row.publishEndDate,
+      promoFilled: row.promoFilled,
+      promoTotal: row.promoTotal,
+      roleRefused: row.roleRefused,
+      nominationsError: row.nominationsError,
+      promoError: row.promoError,
+    };
   }
 
   private async visibility(appId: string): Promise<AuditVisibility> {
@@ -185,6 +237,30 @@ export class AuditContextLoader {
     };
   }
 
+  private async extractSource(
+    store: Store,
+    appId: string,
+    latest: AppSnapshot | null,
+  ): Promise<{ snapshot: AppSnapshot | null; fallback: boolean }> {
+    if (store !== Store.APP_STORE || latest === null) {
+      return { snapshot: null, fallback: false };
+    }
+    if (pageExtractFacts(latest.raw) !== null) {
+      return { snapshot: latest, fallback: false };
+    }
+    return {
+      snapshot: await this.prisma.appSnapshot.findFirst({
+        where: {
+          appId,
+          ...HOME_LISTING,
+          raw: { path: ['pageExtract'], not: Prisma.AnyNull },
+        },
+        orderBy: NEWEST_FIRST,
+      }),
+      fallback: true,
+    };
+  }
+
   async load(appId: string): Promise<AuditContext> {
     const app = await this.app(appId);
     const reviewCutoff = new Date(Date.now() - REVIEW_WINDOW_DAYS * DAY_MS);
@@ -199,12 +275,16 @@ export class AuditContextLoader {
       keywordField,
       visibility,
       screenshotCaptions,
+      featuring,
     ] = await Promise.all([
       this.prisma.appSnapshot.findFirst({
         where: { appId, ...HOME_LISTING },
         orderBy: NEWEST_FIRST,
       }),
-      this.keywords.listTracked(appId),
+      this.keywords.listTracked(appId, undefined, undefined, {
+        brandFacts: true,
+        coverageFacts: true,
+      }),
       this.keywords.compare(appId, false),
       this.prisma.app.findMany({
         where: { primaryAppId: appId },
@@ -242,12 +322,19 @@ export class AuditContextLoader {
       this.keywordField(app),
       this.visibility(appId),
       this.screenshotCaptions(app),
+      this.featuring(app),
     ]);
 
     const active = tracked.filter(
       (item) => item.active && item.country === app.country,
     );
     const facts = extractRawFacts(app.store, latest?.raw);
+    const { snapshot: extractSource, fallback } = await this.extractSource(
+      app.store,
+      appId,
+      latest,
+    );
+    const extract = extractOf(extractSource, fallback);
     const mapped = competitors.map(toAuditCompetitor);
     const creative = this.creativeState(
       {
@@ -275,6 +362,8 @@ export class AuditContextLoader {
       storeUpdatedAt: latest?.storeUpdatedAt ?? null,
       now: new Date(),
       rawFacts: facts,
+      extract,
+      featuring,
       keywords: active.map(toAuditKeyword),
       visibility,
       comparison,
@@ -297,6 +386,7 @@ export class AuditContextLoader {
       aiStatus: {
         configured: this.auditAi.configured,
         model: insight?.model ?? this.auditAi.model,
+        provider: this.auditAi.provider,
         generatedAt: insight?.generatedAt?.toISOString() ?? null,
         stale: creative.stale,
       },
@@ -309,11 +399,13 @@ const toAuditKeyword = (item: TrackedKeywordItem): AuditKeyword => ({
   text: item.text,
   source: item.source,
   bucket: item.bucket,
+  keywordClass: item.keywordClass ?? null,
   relevance: item.relevance ?? 0,
   position: item.latestPosition,
   traffic: item.traffic,
   volume: item.volume,
   opportunity: item.opportunity,
+  uncovered: item.uncovered === true,
 });
 
 const toAuditCompetitor = (row: {

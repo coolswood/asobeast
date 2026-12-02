@@ -6,7 +6,7 @@ import {
   STORE_SEARCH_QUERY_MAX_LENGTH,
   STORES,
 } from '@asobeast/shared';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   IsIn,
   IsInt,
@@ -18,9 +18,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-
-const trim = ({ value }: { value: unknown }): unknown =>
-  typeof value === 'string' ? value.trim() : value;
+import { Trimmed } from '../../common/validation/trimmed.decorator';
 
 export class StoreSearchQueryDto {
   @ApiProperty({ enum: STORES })
@@ -35,17 +33,20 @@ export class StoreSearchQueryDto {
     example: 'focus timer',
     maxLength: STORE_SEARCH_QUERY_MAX_LENGTH,
   })
-  @Transform(trim)
+  @Trimmed()
   @IsString()
   @IsNotEmpty()
   @MaxLength(STORE_SEARCH_QUERY_MAX_LENGTH)
   q!: string;
 
-  @ApiPropertyOptional({ default: QUERY_BOUNDS.storeSearchLimit.default })
+  @ApiPropertyOptional({
+    type: 'integer',
+    default: QUERY_BOUNDS.storeSearchLimit.default,
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(QUERY_BOUNDS.storeSearchLimit.min)
   @Max(QUERY_BOUNDS.storeSearchLimit.max)
-  limit = QUERY_BOUNDS.storeSearchLimit.default;
+  limit: number = QUERY_BOUNDS.storeSearchLimit.default;
 }

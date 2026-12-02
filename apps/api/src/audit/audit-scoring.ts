@@ -7,13 +7,16 @@ import {
   AuditCheckStatus,
   AuditUnlock,
   KeywordBucket,
+  KeywordClass,
   KeywordComparison,
   LintIssue,
   normalizeText,
   tokenize,
 } from '@asobeast/shared';
+import { fitsOwnListing } from '../keywords/keyword-class';
 import { clamp } from '../scoring/formulas';
 import { round1 } from './audit-engine';
+import { PageExtractFacts } from '../store-providers/page-extract-facts';
 import { RawAppFacts } from '../store-providers/raw-facts';
 import {
   AnalyzedMedia,
@@ -26,11 +29,13 @@ export interface AuditKeyword {
   text: string;
   source: KeywordSource;
   bucket: KeywordBucket | null;
+  keywordClass: KeywordClass | null;
   relevance: number;
   position: number | null;
   traffic: number | null;
   volume: number | null;
   opportunity: number | null;
+  uncovered: boolean;
 }
 
 export interface AuditCompetitor {
@@ -70,6 +75,25 @@ export interface AuditCreativeState {
   stale: boolean;
 }
 
+export interface AuditExtract {
+  facts: PageExtractFacts;
+  asOf: string;
+  fallback: boolean;
+}
+
+export interface FeaturingReads {
+  draftNominations: number;
+  submittedNominations: number;
+  submittedDate: Date | null;
+  publishStartDate: Date | null;
+  publishEndDate: Date | null;
+  promoFilled: number;
+  promoTotal: number;
+  roleRefused: boolean;
+  nominationsError: string | null;
+  promoError: string | null;
+}
+
 export interface AuditContext {
   appId: string;
   store: Store;
@@ -84,6 +108,8 @@ export interface AuditContext {
   storeUpdatedAt: Date | null;
   now: Date;
   rawFacts: RawAppFacts;
+  extract: AuditExtract | null;
+  featuring: FeaturingReads | null;
   keywords: AuditKeyword[];
   visibility: AuditVisibility;
   comparison: KeywordComparison;
@@ -399,6 +425,11 @@ export const priorityKeywords = (keywords: AuditKeyword[]): AuditKeyword[] =>
           (b.opportunity ?? 0) - (a.opportunity ?? 0) ||
           a.text.localeCompare(b.text),
       ),
+  );
+
+export const listingTargets = (keywords: AuditKeyword[]): AuditKeyword[] =>
+  priorityKeywords(keywords).filter((keyword) =>
+    fitsOwnListing(keyword.keywordClass),
   );
 
 export const similarCompetitor = (

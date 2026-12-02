@@ -1,12 +1,23 @@
 import {
   ADMIN_SIGNUP_DAYS,
+  BILLING_INTERVALS,
+  PAID_PLAN_NAMES,
   PLAN_NAMES,
+  WORKSPACE_STAGES,
+  billingIntervalOf,
+  effectivePlan,
   type AdminCount,
   type AdminOverview,
+  type AdminPayingCount,
   type AdminSignupDay,
-  type PlanEntitlement,
+  type WorkspaceStage,
 } from '@asobeast/shared';
 import { planScopeOf } from '../auth/plan-limits';
+import {
+  cancelingOf,
+  workspaceStageOf,
+  type WorkspaceFlagSource,
+} from '../billing/workspace-stage';
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -20,7 +31,8 @@ export interface KeyedCount {
   count: number;
 }
 
-export interface WorkspaceRow extends PlanEntitlement {
+export interface WorkspaceRow extends WorkspaceFlagSource {
+  billingInterval: string | null;
   suspendedAt: Date | null;
   deletionDueAt: Date | null;
 }
@@ -67,6 +79,31 @@ export function signupSeries(
   });
 }
 
+interface StagedRow {
+  row: WorkspaceRow;
+  stage: WorkspaceStage;
+}
+
+function payingByPlan(staged: StagedRow[], now: Date): AdminPayingCount[] {
+  const paying = staged
+    .filter(({ stage }) => stage === 'paying')
+    .map(({ row }) => ({
+      plan: effectivePlan(row, now),
+      interval: billingIntervalOf(row.billingInterval),
+    }));
+  return PAID_PLAN_NAMES.flatMap((plan) =>
+    [...BILLING_INTERVALS, null]
+      .map((interval) => ({
+        plan,
+        interval,
+        count: paying.filter(
+          (row) => row.plan === plan && row.interval === interval,
+        ).length,
+      }))
+      .filter((row) => row.interval !== null || row.count > 0),
+  );
+}
+
 export function tallyWorkspaces(
   rows: WorkspaceRow[],
   billing: boolean,
@@ -76,10 +113,21 @@ export function tallyWorkspaces(
     key: planScopeOf(billing, row, now).plan,
     count: 1,
   }));
+  const staged: StagedRow[] = rows.map((row) => ({
+    row,
+    stage: workspaceStageOf(billing, row, now),
+  }));
   return {
     total: rows.length,
     suspended: rows.filter((row) => row.suspendedAt !== null).length,
     pendingDeletion: rows.filter((row) => row.deletionDueAt !== null).length,
     byPlan: countsByKey(PLAN_NAMES, plans),
+    byStage: countsByKey(
+      WORKSPACE_STAGES,
+      staged.map(({ stage }) => ({ key: stage, count: 1 })),
+    ),
+    canceling: staged.filter(({ row, stage }) => cancelingOf(stage, row))
+      .length,
+    payingByPlan: payingByPlan(staged, now),
   };
 }

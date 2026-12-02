@@ -27,7 +27,7 @@ function Section({
 }) {
   return (
     <section className="flex flex-col gap-3">
-      <h3 className="text-subtitle">{title}</h3>
+      <h3 className="text-heading">{title}</h3>
       {children}
     </section>
   );
@@ -38,7 +38,7 @@ function SampleReviews({ item }: { item: ActionItem }) {
   return (
     <Link
       href={`/apps/${item.scope.appId}/reviews`}
-      className="self-start text-sm font-medium underline-offset-4 hover:underline"
+      className="self-start text-dense font-medium underline-offset-4 hover:underline"
     >
       Read the sample reviews
     </Link>

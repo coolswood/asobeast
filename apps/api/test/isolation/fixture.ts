@@ -42,6 +42,7 @@ export interface IsolationWorkspace {
   keywordId: string;
   otherMarketKeywordId: string;
   privateKeywordId: string;
+  discoveryKeywordId: string;
   webhookId: string;
   emailAlertId: string;
   actionId: string;
@@ -266,8 +267,26 @@ async function seedWorkspace(
       origin: 'manual',
     },
   });
+  await db.listingTarget.create({
+    data: {
+      appId: apple.id,
+      workspaceId: id,
+      localization: 'en-US',
+      slots: [`${id} target`],
+    },
+  });
   await db.appSetup.create({
     data: { appId: apple.id, workspaceId: id, status: 'in_progress' },
+  });
+  await db.featuringSync.create({
+    data: {
+      appId: apple.id,
+      workspaceId: id,
+      submittedNominations: 1,
+      promoFilled: 2,
+      promoTotal: 3,
+      readAt: new Date(),
+    },
   });
 
   const keyword = await db.keyword.upsert({
@@ -307,6 +326,19 @@ async function seedWorkspace(
       },
     });
   }
+
+  const discoveryKeyword = await db.keyword.create({
+    data: { text: `${id} discovery`, store: Store.APP_STORE, country: 'us' },
+  });
+  await db.keywordDiscovery.create({
+    data: {
+      appId: apple.id,
+      workspaceId: id,
+      keywordId: discoveryKeyword.id,
+      source: 'title',
+      relevance: 90,
+    },
+  });
 
   for (const [index, day] of [0, 1, 2].entries()) {
     await db.keywordRanking.create({
@@ -520,6 +552,7 @@ async function seedWorkspace(
     keywordId: keyword.id,
     otherMarketKeywordId: otherMarket.id,
     privateKeywordId: privateKeyword.id,
+    discoveryKeywordId: discoveryKeyword.id,
     webhookId: webhook.id,
     emailAlertId: emailAlert.id,
     actionId: action.id,

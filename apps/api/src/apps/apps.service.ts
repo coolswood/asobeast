@@ -13,6 +13,8 @@ import {
   SnapshotDiffResult,
   SUPPORTED_STORES,
 } from '@asobeast/shared';
+import { KeywordDiscoveryPlanner } from '../keyword-discovery/discovery-planner.service';
+import { KeywordTracker } from '../keywords/keyword-tracker';
 import { KeywordsService } from '../keywords/keywords.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoreNotSupportedError } from '../store-providers/errors';
@@ -27,12 +29,16 @@ import { AppCaptureService } from './app-capture.service';
 import { AppSetupService } from './app-setup.service';
 import { reviewSyncJobOptions } from '../jobs/job-options';
 import { QuotaService } from '../auth/quota.service';
-import { ProxyEgress } from '../store-providers/egress/proxy-egress.service';
+import {
+  ANY_FREE_ENDPOINT,
+  ProxyEgress,
+} from '../store-providers/egress/proxy-egress.service';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
 import { toAppDetail, toAppListItem } from './apps.mapper';
 import { FirstRunScheduler } from './first-run.scheduler';
 import { ListingCaptureService } from './listing-capture.service';
 import { ListingReadService } from './listing-read.service';
+import { DefaultLocalizationRecorder } from './default-localization-recorder';
 import { LocalizedListingCapture } from './localized-listing-capture.service';
 import { LATEST_HOME_LISTING } from './listing';
 
@@ -56,7 +62,10 @@ export class AppsService {
     private readonly workspace: WorkspaceContext,
     private readonly firstRun: FirstRunScheduler,
     private readonly localizations: LocalizedListingCapture,
+    private readonly defaults: DefaultLocalizationRecorder,
     private readonly setups: AppSetupService,
+    private readonly discoveries: KeywordDiscoveryPlanner,
+    private readonly tracker: KeywordTracker,
   ) {}
 
   private queueFor(store: Store): Queue {
@@ -100,8 +109,17 @@ export class AppsService {
     );
 
     await this.beginSetup(app);
-    await this.localizations.capture(app, market, snapshot);
-    await this.keywords.syncFromSnapshot(app.id);
+    const localized = await this.localizations.capture(app, market, snapshot);
+    const defaultLocalization = await this.defaults.record(
+      app,
+      market,
+      snapshot,
+      localized,
+    );
+    const tracked = await this.keywords.trackFromSnapshot(app.id);
+
+    await this.scheduleFirstRun(app.id);
+    await this.tracker.enqueueFirstScores(tracked, app);
 
     await this.queueFor(store).add(
       JOBS.SYNC_REVIEWS,
@@ -115,9 +133,9 @@ export class AppsService {
       { jobId: reviewsBackfillJobId(app.id), ...reviewSyncJobOptions(store) },
     );
 
-    await this.scheduleFirstRun(app.id);
+    await this.scheduleFirstDiscovery(app.id);
 
-    return toAppDetail(app, snapshot, [], null);
+    return toAppDetail({ ...app, defaultLocalization }, snapshot, [], null);
   }
 
   private async beginSetup(app: { id: string; country: string }) {
@@ -136,6 +154,16 @@ export class AppsService {
     } catch (error: unknown) {
       this.logger.error(
         `could not schedule the first run for ${appId}, so its positions wait for the next daily run: ${reason(error)}`,
+      );
+    }
+  }
+
+  private async scheduleFirstDiscovery(appId: string): Promise<void> {
+    try {
+      await this.discoveries.plan(appId);
+    } catch (error: unknown) {
+      this.logger.error(
+        `could not plan the first keyword discoveries of ${appId}, so they wait for the weekly job: ${reason(error)}`,
       );
     }
   }
@@ -215,8 +243,12 @@ export class AppsService {
       return { country, status: 'available' };
     }
 
-    const [result] = await this.egress.through(app.store, country, () =>
-      this.registry.get(app.store).availability(app.storeAppId, [country]),
+    const [result] = await this.egress.through(
+      app.store,
+      country,
+      () =>
+        this.registry.get(app.store).availability(app.storeAppId, [country]),
+      ANY_FREE_ENDPOINT,
     );
 
     return result ?? { country, status: 'unknown' };

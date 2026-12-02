@@ -18,7 +18,7 @@ Two things are counted per client address instead, because no workspace is known
 
 An IPv4 client address is counted on its own, and an IPv4 address written in IPv4-mapped IPv6 form counts as that IPv4 address. An IPv6 client address is counted by the /64 network it belongs to, because one connection is usually assigned a whole /64 and could otherwise reset the count by moving to the next address in it. Two devices on one IPv6 network therefore share an allowance.
 
-## Self hosted instances are unlimited
+## Self-hosted instances are unlimited
 
 With `BILLING_ENABLED` set to `false` there are no API rate limits at all beyond the existing authentication throttle, which answers a refusal with the same error envelope, `retryAfterSeconds` and `Retry-After` as the plan limits. See [How are sign in attempts throttled?](/security/authentication#how-are-sign-in-attempts-throttled) The only cost of a read is your own machine, and the only real constraint is store collection, bounded by `SCRAPE_ITUNES_RPM` and `SCRAPE_GPLAY_RPM`. See [The daily pipeline and rate limits](/concepts/pipeline).
 
@@ -28,17 +28,19 @@ Everything below applies to a metered instance.
 
 ## Request size limits apply everywhere
 
-These ceilings are resource safety rather than plan capacity, so they hold on a self hosted instance too.
+These ceilings are resource safety rather than plan capacity, so they hold on a self-hosted instance too.
 
 | Limit | Value | Endpoint |
 | --- | --- | --- |
 | Keywords per bulk add | 200 | `POST /apps/{id}/keywords` |
 | Rows per keyword import | 500 | `POST /apps/{id}/keywords/import` and `POST /apps/{id}/keywords/import/preview` |
 | Bytes of one import request | 100 KB, as for every request | the same two endpoints |
+| Keyword ids per bulk change | 500 | `POST /apps/{id}/keywords/bulk` |
 | Characters per keyword phrase | 100 | `POST /apps/{id}/keywords` and the keyword field saves |
 | Characters of keyword field text | 1,000 | `PUT /apps/{id}/keyword-field`, `PUT /apps/{id}/keyword-fields/{localization}` and its preview |
 | Characters of the normalized keyword field | 100 | the same saves |
 | Markets in `trackIn` | 200 | `PUT /apps/{id}/keyword-fields/{localization}` |
+| Target keywords per localization | 10 | `PUT /apps/{id}/localizations/{localization}/targets` |
 
 A keyword is also capped at five words. Each tracked keyword market costs one real store search every day, so a pasted spreadsheet column or a scripting mistake would otherwise multiply a workspace's daily store volume without anyone choosing to. Exceeding any of these returns `400` and writes nothing, so a refused batch never lands half applied. Split a larger list across several requests.
 
@@ -50,7 +52,7 @@ The keyword field text may run to 1,000 characters, so spacing and duplicates in
 
 | Class | What it covers | Drawn from |
 | --- | --- | --- |
-| Read | Anything that returns stored data, including exports and the previews of keyword imports and keyword field saves, which validate and write nothing | The generous per minute budget |
+| Read | Anything that returns stored data, including exports and the previews of keyword imports, keyword field saves and draft listings (`POST /apps/{id}/metadata/coverage-preview`), which validate and write nothing | The generous per minute budget |
 | Write | Configuration changes such as adding a keyword or a competitor | The tighter write budget |
 | Store | Refresh, finding localizations, run daily, score, keyword suggestions, deep search, importing an app, adding a competitor, name search and similar apps lookups, and capturing a top chart | The write budget, plus its own on demand allowance |
 
@@ -84,7 +86,7 @@ A class is also not a permission. A read only token may call any endpoint that d
 
 A chart category is one store, storefront, category and device, and its free, paid and grossing charts count once. See [Read top charts](/guides/top-charts#what-does-it-cost).
 
-A trial runs at Indie limits. A workspace whose plan has lapsed keeps the same read allowance, because its data stays readable and exportable while its capacity does not.
+A trialing workspace runs at the limits of the plan it chose, and reports that plan, with the AI allowance at 25 calls until the first charge. A workspace whose plan has lapsed keeps the same read allowance, because its data stays readable and exportable while its capacity does not.
 
 ## The hosted MCP endpoint has its own budget
 
@@ -101,7 +103,7 @@ Every response carries the tightest limit the request touched.
 | `RateLimit-Limit` | The allowance for the window closest to closing |
 | `RateLimit-Remaining` | What is left in that window |
 | `RateLimit-Reset` | Seconds until that window reopens |
-| `Retry-After` | Present on `429` only. Seconds until the refused request can succeed |
+| `Retry-After` | Present on `429`, and on the `503` an unreachable Redis or database, a busy server or a restarting API causes. Seconds until the refused request can succeed |
 
 A client that reads `RateLimit-Remaining` and honours `Retry-After` never needs to guess.
 
@@ -130,7 +132,7 @@ A client that reads `RateLimit-Remaining` and honours `Retry-After` never needs 
 
 ## A spent on demand allowance names its action
 
-Refresh, run daily, score, keyword suggestions, deep search, importing an app, adding a competitor, store lookups and capturing a top chart each carry an allowance of their own, counted per day, or per hour for keyword suggestions and store lookups. A store lookup is a name search or a similar apps lookup. Competitor suggestions never answer `429` for a spent store lookup allowance: they still answer the keyword result apps, with `similar` set to `unavailable`. When one is spent the `429` carries the same `rateLimit` object with `rateClass` set to `store`, and `action` names which allowance closed: `refresh`, `runDaily`, `score`, `suggestions`, `spider`, `importApp`, `addCompetitor`, `storeLookup` or `chartCapture`.
+Refresh, run daily, score, keyword suggestions, deep search, importing an app, adding a competitor, store lookups and capturing a top chart each carry an allowance of their own, counted per day, or per hour for keyword suggestions and store lookups. A store lookup is a name search or a similar apps lookup. Competitor suggestions never answer `429` for a spent store lookup allowance: they still answer the keyword result apps, with `similar` set to `unavailable`. A keyword inspection spends one score. When one is spent the `429` carries the same `rateLimit` object with `rateClass` set to `store`, and `action` names which allowance closed: `refresh`, `runDaily`, `score`, `suggestions`, `spider`, `importApp`, `addCompetitor`, `storeLookup` or `chartCapture`.
 
 Finding localizations (`POST /apps/{id}/localizations/detect`) is not an allowance of its own. It spends one refresh, and only when it queues at least one store lookup, so a request that finds every language already listed or already asked today costs nothing. When the refresh allowance is spent it answers `429` with `action` set to `refresh`.
 
@@ -138,16 +140,16 @@ Finding localizations (`POST /apps/{id}/localizations/detect`) is not an allowan
 {
   "statusCode": 429,
   "error": "Too Many Requests",
-  "message": "Run daily limit reached: the trial plan allows 5 requests per day. Try again in 12 hours 52 minutes.",
+  "message": "Run daily limit reached: the indie plan allows 5 requests per day. Try again in 12 hours 52 minutes.",
   "path": "/apps/cl123/run-daily",
   "timestamp": "2026-10-05T10:30:26.118Z",
   "rateLimit": {
     "window": "day",
     "rateClass": "store",
-    "plan": "trial",
+    "plan": "indie",
     "limit": 5,
     "resetSeconds": 46275,
-    "upgradeTo": "indie",
+    "upgradeTo": "ultimate",
     "action": "runDaily"
   },
   "retryAfterSeconds": 46275
@@ -157,6 +159,8 @@ Finding localizations (`POST /apps/{id}/localizations/detect`) is not an allowan
 The allowance resets at 00:00 UTC for a daily window and at the top of the hour for an hourly one, so `Retry-After` is the exact wait.
 
 A deep search spends one allowance for the 27 lookups it queues, and only when it queues something. Starting a term whose lookups are all stored for today, or still waiting in the queue from an earlier start, costs nothing. Importing an app the workspace already tracks, adding a competitor it already has, capturing a top chart already captured today or being captured by another request at that moment, and a request the plan has no room for cost nothing either, because they make no store request.
+
+An import, a new competitor or a refresh that the server's own store capacity turned away, answered with `503` "This server is busy reaching…", gives its allowance back, because nothing was asked of the store. Every other failure keeps it: the store was asked.
 
 ## A rate limit is not a quota
 
@@ -189,7 +193,7 @@ Counters live in Redis, and a counter that cannot be read must never make the re
 
 Everything that only reads PostgreSQL keeps working, so a signed in browser session keeps its dashboards and exports through a Redis restart. A client that gets the `503` should wait the seconds in `Retry-After`. The first attempt after Redis returns succeeds within a couple of seconds, with no restart of the API. The API log names the outage in one JSON warning every thirty seconds, for the request path and the queues together, and prints no stack trace for each reconnect attempt. Queued work waits and resumes on its own once Redis is back. The same holds for an API that starts while Redis is already down: it serves requests at once, registers its scheduled jobs when Redis returns, and stops promptly on a shutdown signal either way, within a few seconds, cutting any request still waiting on Redis (see [What a restart does to a job in flight](/operations/upgrades#what-a-restart-does-to-a-job-in-flight)).
 
-A self hosted instance has no plan limits, so the first row and the row about allowances do not apply to it. The other three rows apply to every instance.
+A self-hosted instance has no plan limits, so the first row and the row about allowances do not apply to it. The other three rows apply to every instance.
 
 ## Suspension
 

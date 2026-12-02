@@ -4,11 +4,90 @@ import {
   type ServerResponse,
 } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  ALERT_EVENT_ITEMS,
+  ALERT_EVENTS_COOKIE,
+  ALERT_EVENTS_SLOW_MS,
+  filterAlertEvents,
+} from "./alert-feed-fixtures.mts";
+import {
+  API_TOKENS,
+  API_TOKENS_COOKIE,
+  LONG_ALERT,
+  LONG_ALERT_COOKIE,
+  SOLO_TEAM,
+  SOLO_TEAM_COOKIE,
+} from "./settings-fixtures.mts";
+import { DEEP_CHART_COOKIE, deepChartPage } from "./top-charts-fixtures.mts";
+import { CHANGES_STATE_COOKIE, changesState } from "./changes-fixtures.mts";
+import {
+  METADATA_AUDIT_COOKIE,
+  metadataAuditVariant,
+} from "./metadata-fixtures.mts";
+import {
+  HISTOGRAM_FAILING_COOKIE,
+  RATINGS_HISTORY_COOKIE,
+  RATINGS_HISTORY_SETS,
+  RIVALS_FAILING_COOKIE,
+} from "./reviews-fixtures.mts";
+import { auditHistoryFor } from "./audit-fixtures.mts";
 import { BREAKDOWNS } from "./keyword-breakdowns.mts";
+import {
+  FAIL_CHANGES_COOKIE,
+  withDiscoveryIcons,
+} from "./competitors-fixtures.mts";
+import { analysisOf, visibilityComparedFor } from "./gap-mock.mts";
+import {
+  SERP_HISTORY,
+  SERP_STALE_HISTORY,
+  serpOnDay,
+} from "./serp-history.mts";
+import "./keyword-map.mts";
+import "./keyword-insights.mts";
 import { planMockImport } from "./keyword-import.mts";
 import { summarizeActions } from "./actions-summary.mts";
 import { echoRequest } from "./echo-request.mts";
+import {
+  discoveriesFor,
+  DISCOVERY_COMPETITOR_REFUSAL,
+  DISCOVERY_FAIL_WRITE_COOKIE,
+  DISCOVERY_NONE_COOKIE,
+  DISCOVERY_PENDING_COOKIE,
+  DISCOVERY_REFUSE_COOKIE,
+  DISCOVERY_SPENT_COOKIE,
+  DISCOVERY_UNFIT_COOKIE,
+  dismissDiscoveries,
+  refreshDiscoveries,
+  resetDiscoveries,
+  setDiscoverySettings,
+  spiderRefusedEnvelope,
+  trackDiscoveries,
+} from "./keyword-discoveries.mts";
+import {
+  deleteInspection,
+  listInspections,
+  readInspection,
+  releaseQueuedInspections,
+  requestInspection,
+  resetInspections,
+  seedInspections,
+} from "./keyword-inspections-mock.mts";
+import { seededInspections } from "./keyword-inspection-fixtures.mts";
 import { funnelFor } from "./store-funnel.mts";
+import {
+  COVERAGE_PREVIEW_FAIL_COOKIE,
+  COVERAGE_PREVIEW_MARKETS_COOKIE,
+  mockCoveragePreview,
+  previewMarketsOf,
+} from "./coverage-preview.mts";
+import {
+  listingTargetsOf,
+  resetListingTargets,
+  saveListingTargetsOf,
+  seedListingTargets,
+  storedTargetSlots,
+  TARGETS_FULL_COOKIE,
+} from "./listing-targets.mts";
 import {
   STORE_CONNECT_OFF_COOKIE,
   STORE_CONNECTION_ACTIVE,
@@ -50,16 +129,29 @@ import {
   trendFor,
 } from "./action-details.mts";
 import {
+  CROWDED_ACTIONS,
+  CROWDED_COOKIE,
+  SPARSE_ACTION_ACTIVITY,
+} from "./actions-fixtures.mts";
+import {
   ACTIONS,
   ACTION_SUMMARY,
   APP_1_KEYWORDS,
   APP_1_MARKET_SUMMARIES,
   APP_AUDIT,
-  AUDIT_HISTORY_POINTS,
   LONG_AUDIT,
   APP_GP_CHANGE_IMPACT,
   PLAY_AUDIT,
   PLAY_CHANGE_IMPACT_COOKIE,
+  RANKINGS_FAIL_COOKIE,
+  PL_HISTORY_COOKIE,
+  PL_HISTORY_KEYWORD,
+  PL_HISTORY_SERIES,
+  NO_APPS_COOKIE,
+  STALE_CAPTURE_COOKIE,
+  NO_APPS_KEYWORD_ID,
+  NO_APPS_DISCOVERY_KEYWORD_ID,
+  NO_APPS_SERIES,
   PROVISIONAL_AUDIT,
   METADATA_AUDIT,
   APP_1_PL_SCREENSHOTS,
@@ -70,12 +162,18 @@ import {
   METADATA_AUDITS,
   UNREAD_MARKET_COOKIE,
   UNREAD_MARKET_COVERAGE_ROW,
+  WORDS_SPLIT_COOKIE,
+  WORDS_SPLIT_COVERAGE_ROW,
   APP_1_LISTING_MARKETS,
+  APP_1_UNCAPTURED_LISTING_MARKETS,
+  APP_1_WIDE_LISTING_MARKETS,
   APP_1_PL_CHANGES,
   APP_1_PL_DETAIL,
   METADATA_DRAFTS,
   APP_LONG_METADATA_DRAFTS,
   APP_1_KEYWORD_COUNTRIES,
+  APP_TICKS_DETAIL,
+  APP_TICKS_MARKETS,
   INITIAL_LOCALIZATION_SEEDS,
   DETECTABLE_LOCALIZATIONS,
   DETECT_REFUSED_MESSAGE,
@@ -86,6 +184,8 @@ import {
   SUGGESTIONS,
   AWAITING_ALERT,
   AWAITING_ALERT_COOKIE,
+  ESSENTIAL_ALERT,
+  ESSENTIAL_ALERT_COOKIE,
   EMAIL_ALERTS,
   EMAIL_DELIVERIES,
   FIRST_RUN_COMPLETE,
@@ -98,7 +198,9 @@ import {
   FIRST_RUN_UNSCHEDULED,
   HEALTH,
   RUN_STATUS,
+  EMPTY_PORTFOLIO_VISIBILITY,
   RUN_STATUS_DELAYED,
+  RUN_STATUS_RUNNING,
   STORE_HEALTH_BROKEN,
   STORE_HEALTH_OK,
   IMPORTED_APP,
@@ -122,8 +224,10 @@ import {
   UNSUBSCRIBED_RECIPIENT,
   OVER_LIMIT_BUDGET,
   PORTFOLIO,
+  UNDISCOVERED_BUDGET,
   RATE_LIMIT_RESET_SECONDS,
   RECENT_CHANGES,
+  VARIED_RECENT_CHANGES,
   SCREENSHOTS,
   SERP_SNAPSHOTS,
   WEBHOOK_PAIR,
@@ -157,12 +261,17 @@ import {
   CROWDED_COMPARISON,
   UNCHECKED_COMPARISON,
   UNCHECKED_COMPARISON_COOKIE,
+  GAP_STATE_COOKIE,
+  FAIL_ANALYSIS_COOKIE,
   CROWDED_COMPETITORS,
   CROWDED_COMPETITORS_COOKIE,
   DELISTED_AT,
   DELISTED_COOKIE,
   PRICED_REFRESHES,
+  manualKeyword,
+  BENCHMARK_ID_PREFIX,
 } from "./fixtures.mts";
+import { portfolioHistoryFor } from "./portfolio-history.mts";
 import {
   EMPTY_PORTFOLIO_INSIGHTS,
   FRESH_PORTFOLIO_INSIGHTS,
@@ -172,7 +281,11 @@ import {
   UNRANKED_PORTFOLIO_INSIGHTS,
 } from "./portfolio-insights.mts";
 import type {
+  KeywordInspectionRequest,
   AccountPlan,
+  KeywordDiscoveryDismissRequest,
+  KeywordDiscoverySettingsRequest,
+  KeywordDiscoveryTrackRequest,
   AppAnnotationCreateRequest,
   AppAnnotationItem,
   AppDetail,
@@ -182,11 +295,13 @@ import type {
   ReviewReplyPatchRequest,
   KeywordSuggestionStrategy,
   AddAppLocalizationRequest,
+  ListingTargetsRequest,
   AppLocalizationItem,
   AppLocalizationOrigin,
   AppLocalizationsResult,
   KeywordFieldPreviewRequest,
   KeywordFieldSavePreview,
+  ListingMarket,
   LocalizationDetectionResult,
   LocalizedKeywordFieldRequest,
   LocalizedKeywordFieldResult,
@@ -222,6 +337,7 @@ import type {
   KeywordAddRequest,
   KeywordFieldResult,
   KeywordImportRequest,
+  CoveragePreviewRequest,
   MetadataAssistantRequest,
   MetadataAssistantResult,
   MetadataAuditResult,
@@ -229,22 +345,39 @@ import type {
   ParsedStoreUrl,
   StoreHealthReport,
   WorkspaceRunStatus,
+  PortfolioHistory,
+  PortfolioInsights,
   PortfolioSummary,
+  AuthStatus,
+  RankingSeries,
+  KeywordBulkRequest,
+  KeywordBulkResult,
+  KeywordClass,
   KeywordUpdateRequest,
   TrackedKeywordItem,
+  VisibilityHistory,
   WebhookCreateRequest,
   WebhookItem,
   WebhookUpdateRequest,
   WorkspaceDeletionStatus,
   AppSetupState,
   AppSetupUpdateRequest,
+  WorkspaceChecklistUpdateRequest,
   KeywordComparison,
+  KeywordDiscoveryList,
+  SerpEntryItem,
+  SerpSnapshot,
+  StoreImportState,
 } from "@asobeast/shared";
 import {
+  QUERY_BOUNDS,
+  WORKSPACE_GOALS,
   COUNTRY_PATTERN,
   DELETION_CONFIRMATION,
+  DELETION_REASONS,
   KEYWORD_BULK_ADD_LIMIT,
   KEYWORD_IMPORT_LIMIT,
+  isKeywordClass,
   isKeywordTag,
   KEYWORD_FIELD_CHAR_LIMIT,
   KEYWORD_TAGS_MAX,
@@ -254,11 +387,14 @@ import {
   keywordFieldChars,
   parseKeywordField,
   keywordFieldLocalizations,
-  readLocalizations,
+  defaultLocalizationIn,
   APP_STORE_LOCALIZATIONS,
   type AppStoreLocalization,
+  type LocalizationReadRole,
   isAppStoreLocalization,
   SESSION_COOKIE,
+  DEFAULT_PORTFOLIO_HISTORY_DAYS,
+  PORTFOLIO_HISTORY_DAYS,
   SELF_HOSTED_LIMITS,
   UPGRADE_PATH,
   parseStoreUrl,
@@ -273,10 +409,30 @@ import {
   type ChartFollowItem,
   type ChartKey,
   type ChartPage,
+  isRatingDropTenths,
+  type AlertsConfig,
+  RANK_DROP_THRESHOLD_MAX,
+  RANK_DROP_THRESHOLD_MIN,
+  normalizeReviewScores,
+  RATING_DROP_DEFAULT_TENTHS,
   type Store,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
+  type SupportActionResult,
   webhookChannelOf,
+  coveragePreviewOverflow,
 } from "@asobeast/shared";
 import { SETUP_SESSION_COOKIE } from "./setup-session.mts";
+import {
+  CHECKLIST_COOKIE,
+  CHECKLIST_FAIL_COOKIE,
+  CHECKLIST_READ_FAIL_COOKIE,
+  checklistOf,
+  HIDDEN_BY_DEFAULT,
+  isChecklistScenario,
+  VISIBLE,
+  type ChecklistPreferences,
+} from "./workspace-checklist.mts";
 import {
   ALL_VIEWERS,
   OWNER_ID,
@@ -285,14 +441,27 @@ import {
 } from "./viewer.mts";
 import {
   ADMIN_OVERVIEW,
+  ADMIN_OVERVIEW_NOBODY_PAYING,
   ADMIN_OVERVIEW_SELF_HOSTED,
   CAPACITY_REPORT,
   PROXY_POOL_OFF,
   PROXY_POOL_ON,
   SUPPORT_WORKSPACES,
+  supportWorkspaceDetail,
   adminAppList,
   adminUserList,
 } from "./admin-fixtures.mts";
+import {
+  adminConversion,
+  adminDepartureList,
+} from "./admin-conversion-fixtures.mts";
+
+import {
+  edgeSerpMovers,
+  RANKINGS_EDGE_COOKIE,
+  windowAnnotations,
+} from "./rankings-fixtures.mts";
+const BENCHMARK_RIVAL_PATH = new RegExp(`^/apps/${BENCHMARK_ID_PREFIX}[^/]+/`);
 
 const PORT = Number(process.env.MOCK_API_PORT ?? 4100);
 const ERROR_ID = "err-app";
@@ -328,46 +497,57 @@ function resetKeywords(only?: string): void {
   }
 }
 
-function manualKeyword(
-  appId: string,
-  text: string,
-  country: string,
-  index: number,
-): TrackedKeywordItem {
+function applyBulkChange(
+  dataset: (typeof DATASETS)[string],
+  request: KeywordBulkRequest,
+): KeywordBulkResult {
+  const ids = [...new Set(request.keywordIds)];
+  const tracked = dataset.keywords.filter((row) => ids.includes(row.keywordId));
+  const found = new Set(tracked.map((row) => row.keywordId));
+  const touched = tracked.filter((row) =>
+    request.action === "pause"
+      ? row.active
+      : request.action === "resume"
+        ? !row.active
+        : true,
+  );
+  if (request.action === "untrack") {
+    dataset.keywords = dataset.keywords.filter(
+      (row) => !found.has(row.keywordId),
+    );
+  } else {
+    touched.forEach((row) => {
+      row.active = request.action === "resume";
+    });
+  }
   return {
-    keywordId: `kw-${appId}-added-${index}`,
-    text,
-    country,
-    serpVolatility7d: null,
-    source: "MANUAL",
-    active: true,
-    latestPosition: null,
-    latestDepth: null,
-    latestCheckedOn: null,
-    previousPosition: null,
-    positionDelta1d: null,
-    positionDelta7d: null,
-    traffic: null,
-    difficulty: null,
-    volume: null,
-    relevance: null,
-    opportunity: null,
-    bucket: null,
-    scoredAt: null,
-    scoreProvenance: null,
+    action: request.action,
+    requested: ids.length,
+    changed: touched.length,
+    unchanged: tracked.length - touched.length,
+    missing: ids.filter((id) => !found.has(id)),
   };
 }
 
-const annotations = new Map<
-  string,
-  Map<string, Pick<TrackedKeywordItem, "tags" | "note">>
->();
+interface KeywordAnnotation extends Pick<TrackedKeywordItem, "tags" | "note"> {
+  keywordClassOverride?: KeywordClass | null;
+}
+
+const annotations = new Map<string, Map<string, KeywordAnnotation>>();
 
 function annotated(
   appId: string,
   keyword: TrackedKeywordItem,
 ): TrackedKeywordItem {
-  return { ...keyword, ...annotations.get(appId)?.get(keyword.keywordId) };
+  const { keywordClassOverride, ...stored } =
+    annotations.get(appId)?.get(keyword.keywordId) ?? {};
+  return {
+    ...keyword,
+    ...stored,
+    ...(keywordClassOverride
+      ? { keywordClass: keywordClassOverride, keywordClassSource: "owner" }
+      : {}),
+  };
 }
 
 const APP_ANNOTATION_SEED: AppAnnotationItem[] = [
@@ -404,8 +584,12 @@ let appAnnotations: AppAnnotationItem[] = structuredClone(APP_ANNOTATION_SEED);
 let appAnnotationIds = APP_ANNOTATION_SEED.length;
 
 const actions: ActionItem[] = ACTIONS.map((action) => structuredClone(action));
+const crowdedActions: ActionItem[] = CROWDED_ACTIONS.map((action) =>
+  structuredClone(action),
+);
+const SEEDED_ACTIONS = [...ACTIONS, ...CROWDED_ACTIONS];
 const actionEvents: Record<string, ActionEventItem[]> =
-  initialActionEvents(ACTIONS);
+  initialActionEvents(SEEDED_ACTIONS);
 const portfolioApps = [...PORTFOLIO.apps, PENDING_PORTFOLIO_APP];
 
 const setupSessions = new Map<string, Map<string, AppSetupState>>();
@@ -415,6 +599,48 @@ function setupSession(req: IncomingMessage): Map<string, AppSetupState> {
   const setups = setupSessions.get(session) ?? new Map();
   setupSessions.set(session, setups);
   return setups;
+}
+
+const checklistSessions = new Map<string, ChecklistPreferences>();
+
+const checklistSessionOf = (req: IncomingMessage): string =>
+  cookieValue(req, SETUP_SESSION_COOKIE) ?? "";
+
+function checklistPreferencesOf(req: IncomingMessage): ChecklistPreferences {
+  return checklistSessions.get(checklistSessionOf(req)) ?? VISIBLE;
+}
+
+function workspaceChecklistAnswer(req: IncomingMessage) {
+  const scenario = cookieValue(req, CHECKLIST_COOKIE);
+  return isChecklistScenario(scenario)
+    ? checklistOf(scenario, checklistPreferencesOf(req))
+    : checklistOf("partial", HIDDEN_BY_DEFAULT);
+}
+
+function refusesChecklistPatch(
+  patch: WorkspaceChecklistUpdateRequest,
+): boolean {
+  const goal: unknown = patch.goal;
+  const dismissed: unknown = patch.dismissed;
+  const knownGoal =
+    goal === undefined ||
+    goal === null ||
+    WORKSPACE_GOALS.some((candidate) => candidate === goal);
+  const knownDismissal =
+    dismissed === undefined || typeof dismissed === "boolean";
+  return !knownGoal || !knownDismissal;
+}
+
+function patchChecklistPreferences(
+  current: ChecklistPreferences,
+  patch: WorkspaceChecklistUpdateRequest,
+): ChecklistPreferences {
+  const goal = patch.goal === undefined ? current.goal : patch.goal;
+  if (patch.dismissed === undefined) return { ...current, goal };
+  const dismissedAt = patch.dismissed
+    ? (current.dismissedAt ?? new Date().toISOString())
+    : null;
+  return { goal, dismissedAt };
 }
 
 function setupOf(
@@ -506,12 +732,48 @@ const VIEWER_USERS: Record<Viewer, Partial<AuthUser>> = {
     role: "member",
     platformOperator: false,
   },
+  "lapsed-member": {
+    id: "u4",
+    email: "lapsed-member@example.com",
+    name: "Lapsed member",
+    role: "member",
+    plan: "free",
+    entitled: false,
+    platformOperator: false,
+  },
   "lapsed-operator": { plan: "free", entitled: false },
   "unconfirmed-operator": {
     plan: "free",
     entitled: false,
     emailVerified: false,
     trialAwaitsConfirmation: true,
+    trialAwaitsCheckout: true,
+    entryStep: "confirm-email",
+  },
+  "checkout-pending": {
+    plan: "free",
+    entitled: false,
+    platformOperator: false,
+    trialAwaitsConfirmation: false,
+    trialAwaitsCheckout: true,
+    entryStep: "choose-plan",
+  },
+  "checkout-pending-unconfirmed": {
+    plan: "free",
+    entitled: false,
+    platformOperator: false,
+    emailVerified: false,
+    trialAwaitsConfirmation: true,
+    trialAwaitsCheckout: true,
+    entryStep: "confirm-email",
+  },
+  trialing: {
+    plan: "indie",
+    entitled: true,
+    platformOperator: false,
+    trialing: true,
+    trialEndsAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+    planExpiresAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
   },
 };
 const ACCOUNT_PLAN: AccountPlan = {
@@ -524,6 +786,7 @@ const ACCOUNT_PLAN: AccountPlan = {
   cancelAtPeriodEnd: false,
   trialEndsAt: null,
   renewsAt: null,
+  scheduledPlan: null,
   upgradeTo: null,
   upgradePath: UPGRADE_PATH,
   limits: SELF_HOSTED_LIMITS,
@@ -534,6 +797,7 @@ const ACCOUNT_PLAN: AccountPlan = {
   },
 };
 const BILLING_COOKIE = "e2e_billing";
+const ACCOUNT_DOWN_COOKIE = "e2e_account_down";
 const METADATA_AI_COOKIE = "e2e_metadata_ai";
 const METADATA_AI_MODEL = "gpt-test";
 const REPLY_TRUNCATED_COOKIE = "e2e_reply_truncated";
@@ -603,8 +867,13 @@ function resetActions(): void {
     actions.length,
     ...ACTIONS.map((action) => structuredClone(action)),
   );
+  crowdedActions.splice(
+    0,
+    crowdedActions.length,
+    ...CROWDED_ACTIONS.map((action) => structuredClone(action)),
+  );
   for (const id of Object.keys(actionEvents)) delete actionEvents[id];
-  Object.assign(actionEvents, initialActionEvents(ACTIONS));
+  Object.assign(actionEvents, initialActionEvents(SEEDED_ACTIONS));
 }
 
 interface ActionTransitionBody {
@@ -670,7 +939,9 @@ function transition(action: ActionItem, body: ActionTransitionBody): void {
 }
 
 function actionDetail(action: ActionItem): ActionDetail {
-  const trend = trendFor(action);
+  const home =
+    DATASETS[action.scope.appId]?.detail.country ?? action.scope.country;
+  const trend = trendFor(action, home);
   return {
     ...action,
     events: actionEvents[action.id] ?? [],
@@ -849,6 +1120,43 @@ const REVIEW_SETS: Record<string, typeof UPDATE_THEME_REVIEWS> = {
   emoji: EMOJI_REVIEWS,
 };
 
+const hasPolishHistory = (req: IncomingMessage) =>
+  hasCookie(req, PL_HISTORY_COOKIE, "1");
+
+const hasNoApps = (req: IncomingMessage) => hasCookie(req, NO_APPS_COOKIE, "1");
+
+function withNoAppsDiscovery(list: KeywordDiscoveryList): KeywordDiscoveryList {
+  return {
+    ...list,
+    items: list.items.map((item) =>
+      item.keywordId === NO_APPS_DISCOVERY_KEYWORD_ID
+        ? { ...item, resultCount: 0 }
+        : item,
+    ),
+  };
+}
+
+function rankingsIn(
+  rankings: RankingSeries,
+  query: URLSearchParams,
+): RankingSeries {
+  const ids = query.get("keywordIds")?.split(",").filter(Boolean) ?? [];
+  const from = query.get("from");
+  const to = query.get("to");
+  const country = query.get("country");
+  return {
+    series: rankings.series
+      .filter((item) => ids.length === 0 || ids.includes(item.keywordId))
+      .filter((item) => !country || item.country === country)
+      .map((item) => ({
+        ...item,
+        points: item.points.filter(
+          (point) => (!from || point.date >= from) && (!to || point.date <= to),
+        ),
+      })),
+  };
+}
+
 const reviewSetOf = (req: IncomingMessage) =>
   REVIEW_SETS[cookieValue(req, "e2e_reviews") ?? ""];
 
@@ -885,6 +1193,58 @@ function appRoute(
   };
 }
 
+function withinHistoryRange(
+  route: Route,
+  maxDaysOf: (query: URLSearchParams) => number,
+): Route {
+  return {
+    ...route,
+    handler: (params, req, res) => {
+      const path = req.url ?? "/";
+      const query = new URL(path, "http://localhost").searchParams;
+      const from = query.get("from");
+      const to = query.get("to") ?? new Date().toISOString().slice(0, 10);
+      const maxDays = maxDaysOf(query);
+      if (from && Date.parse(to) - Date.parse(from) > maxDays * DAY_MS) {
+        const message = `Range must not exceed ${maxDays} days`;
+        return json(res, 400, errorEnvelope(400, path, message));
+      }
+      return route.handler(params, req, res);
+    },
+  };
+}
+
+const visibilityHistoryDays = (query: URLSearchParams) =>
+  query.get("compare") === "competitors"
+    ? QUERY_BOUNDS.snapshotHistoryDays.max
+    : QUERY_BOUNDS.historyDays.max;
+
+function discoveryWrite<T>(
+  method: "POST" | "PATCH",
+  pattern: RegExp,
+  handle: (
+    id: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    body: T,
+  ) => void,
+): Route {
+  return {
+    method,
+    pattern,
+    handler: ([id], req, res) => {
+      withBody<T>(req, res, (body) => {
+        const path = req.url ?? "/";
+        if (!DATASETS[id]) return json(res, 404, errorEnvelope(404, path));
+        if (hasCookie(req, DISCOVERY_FAIL_WRITE_COOKIE, "1")) {
+          return json(res, 500, errorEnvelope(500, path));
+        }
+        handle(id, req, res, body);
+      });
+    },
+  };
+}
+
 function isPolishListingOf(
   dataset: (typeof DATASETS)[string],
   query: URLSearchParams,
@@ -892,54 +1252,171 @@ function isPolishListingOf(
   return dataset.detail.id === "app-1" && query.get("country") === "pl";
 }
 
+class Refusal {
+  readonly status: number;
+  readonly message: string | undefined;
+
+  constructor(status: number, message?: string) {
+    this.status = status;
+    this.message = message;
+  }
+}
+
+type GatedReply = (
+  req: IncomingMessage,
+  query: URLSearchParams,
+  params: string[],
+) => unknown;
+
 function gatedRoute(
+  method: "GET" | "POST",
   pattern: RegExp,
-  pick: (req: IncomingMessage, query: URLSearchParams) => unknown,
+  reply: GatedReply,
   admits: (req: IncomingMessage) => boolean,
 ): Route {
   return {
-    method: "GET",
+    method,
     pattern,
-    handler: (_params, req, res) => {
+    handler: async (params, req, res) => {
       const path = req.url ?? "/";
       if (!admits(req)) return json(res, 404, errorEnvelope(404, path));
-      json(res, 200, pick(req, new URL(path, "http://localhost").searchParams));
+      const answer = await reply(
+        req,
+        new URL(path, "http://localhost").searchParams,
+        params,
+      );
+      if (answer instanceof Refusal) {
+        return json(
+          res,
+          answer.status,
+          errorEnvelope(answer.status, path, answer.message),
+        );
+      }
+      json(res, method === "POST" ? 201 : 200, answer);
     },
   };
 }
 
-function operatorRoute(
-  pattern: RegExp,
-  pick: (req: IncomingMessage, query: URLSearchParams) => unknown,
-): Route {
-  return gatedRoute(pattern, pick, (req) => viewerOf(req).platformOperator);
+function operatorRoute(pattern: RegExp, reply: GatedReply): Route {
+  return gatedRoute(
+    "GET",
+    pattern,
+    reply,
+    (req) => viewerOf(req).platformOperator,
+  );
+}
+
+function admitsSupport(req: IncomingMessage): boolean {
+  const viewer = viewerOf(req);
+  return (
+    viewer.platformOperator &&
+    viewer.entitled &&
+    !hasCookie(req, "e2e_admin_refused", "1")
+  );
 }
 
 function supportRoute(
   pattern: RegExp,
-  pick: (req: IncomingMessage, query: URLSearchParams) => unknown,
+  reply: GatedReply,
+  method: "GET" | "POST" = "GET",
 ): Route {
-  return gatedRoute(pattern, pick, (req) => {
-    const viewer = viewerOf(req);
-    return (
-      viewer.platformOperator &&
-      viewer.entitled &&
-      !hasCookie(req, "e2e_admin_refused", "1")
+  return gatedRoute(method, pattern, reply, admitsSupport);
+}
+
+const OPERATOR_WORKSPACE_NOT_SUSPENDABLE =
+  "The operator workspace cannot be suspended, because the operator would lose the surfaces that restore it";
+
+const NOTHING_QUEUED = "queued 0 apps, 0 keywords, 0 categories, 0 reviews";
+
+const SUPPORT_ACTION_ANSWERS: Record<
+  string,
+  { detail: string; unknownWorkspace: Refusal | string }
+> = {
+  suspend: {
+    detail: "every write and on-demand action is now refused",
+    unknownWorkspace: new Refusal(404, "Resource not found"),
+  },
+  restore: {
+    detail: "the workspace may write again",
+    unknownWorkspace: new Refusal(404, "Resource not found"),
+  },
+  "run-daily": {
+    detail: "queued 2 apps, 14 keywords, 1 categories, 2 reviews",
+    unknownWorkspace: NOTHING_QUEUED,
+  },
+  reconcile: {
+    detail: "checked 1, corrected 0",
+    unknownWorkspace: new Refusal(404, "Workspace not found"),
+  },
+};
+
+function supportActionRefusal(raw: string): Refusal | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(raw || "{}");
+  } catch {
+    return new Refusal(400, "The request body is not valid JSON");
+  }
+  const { confirm, reason, ...extra } = (body ?? {}) as Record<string, unknown>;
+  if (Object.keys(extra).length > 0) {
+    return new Refusal(
+      400,
+      `property ${Object.keys(extra)[0]} should not exist`,
     );
-  });
+  }
+  if (confirm !== true)
+    return new Refusal(400, "confirm must be equal to true");
+  if (
+    typeof reason !== "string" ||
+    reason.length < SUPPORT_REASON_MIN_LENGTH ||
+    reason.length > SUPPORT_REASON_MAX_LENGTH
+  ) {
+    return new Refusal(
+      400,
+      `reason must be longer than or equal to ${SUPPORT_REASON_MIN_LENGTH} and shorter than or equal to ${SUPPORT_REASON_MAX_LENGTH} characters`,
+    );
+  }
+  return null;
+}
+
+async function supportAction(
+  req: IncomingMessage,
+  [rawId, action]: string[],
+): Promise<SupportActionResult | Refusal> {
+  const refused = supportActionRefusal(await readBody(req));
+  if (refused) return refused;
+  const workspaceId = decodeURIComponent(rawId);
+  const answer = SUPPORT_ACTION_ANSWERS[action];
+  const known = SUPPORT_WORKSPACES.some(
+    (row) => row.workspaceId === workspaceId,
+  );
+  if (action === "suspend" && workspaceId === "ws_default") {
+    return new Refusal(409, OPERATOR_WORKSPACE_NOT_SUSPENDABLE);
+  }
+  const detail = known ? answer.detail : answer.unknownWorkspace;
+  if (detail instanceof Refusal) return detail;
+  return {
+    action: action as SupportActionResult["action"],
+    workspaceId,
+    detail,
+  };
 }
 
 function splitValues(value: string | null): string[] {
   return value ? value.split(",").filter(Boolean) : [];
 }
 
-function filterActions(url: URL, appId?: string): ActionItem[] {
+function filterActions(
+  url: URL,
+  appId?: string,
+  rows: readonly ActionItem[] = actions,
+): ActionItem[] {
   const statuses = splitValues(url.searchParams.get("status"));
   const priorities = splitValues(url.searchParams.get("priority"));
   const rules = splitValues(url.searchParams.get("rule"));
   const wanted = statuses.length > 0 ? statuses : ["OPEN", "SNOOZED"];
 
-  return actions
+  return rows
     .filter((action) => wanted.includes(action.status))
     .filter(
       (action) =>
@@ -994,6 +1471,48 @@ function withBody<T>(
 function refusesEvents(events: unknown): boolean {
   return events !== undefined && !(Array.isArray(events) && events.length > 0);
 }
+
+function refusesRatingDropTenths(tenths: unknown): boolean {
+  return tenths !== undefined && !isRatingDropTenths(tenths);
+}
+
+function alertsConfigOf(req: IncomingMessage): AlertsConfig {
+  const emailEnabled = !hasCookie(req, "e2e_smtp_off", "1");
+  return {
+    emailEnabled,
+    rankDropThreshold: 5,
+    essentialAlertsNeed: !emailEnabled
+      ? "smtp"
+      : hasCookie(req, "e2e_https_needed", "1")
+        ? "https"
+        : null,
+    essentialAlertsPending: !hasCookie(req, "e2e_essentials_settled", "1"),
+  };
+}
+
+function refusesThreshold(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  return !(
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= RANK_DROP_THRESHOLD_MIN &&
+    value <= RANK_DROP_THRESHOLD_MAX
+  );
+}
+
+const thresholdEnvelope = (path: string) =>
+  errorEnvelope(
+    400,
+    path,
+    `rankDropThreshold must be an integer between ${RANK_DROP_THRESHOLD_MIN} and ${RANK_DROP_THRESHOLD_MAX}`,
+  );
+
+const ratingDropTenthsEnvelope = (path: string) =>
+  errorEnvelope(
+    400,
+    path,
+    "ratingDropTenths must be an integer between 1 and 10",
+  );
 
 function trackedFromKeywordField(
   text: string,
@@ -1066,8 +1585,13 @@ function keywordFieldTarget(
     );
     return undefined;
   }
-  const read = readLocalizations(country);
-  const requested = query.get("localization") ?? read[0];
+  const read = storefrontReadsOf(
+    dataset.detail.id,
+    dataset.detail.country,
+    country,
+  ).map((entry) => entry.localization);
+  const requested =
+    query.get("localization") ?? defaultLocalizationIn(dataset.detail, country);
   const localization = read.find((tag) => tag === requested);
   if (!localization) {
     const names = read.map((tag) => APP_STORE_LOCALIZATIONS[tag]).join(", ");
@@ -1095,18 +1619,48 @@ function trackedMarketsOf(id: string): string[] {
     .map((key) => key.slice(id.length + 1));
 }
 
-const readsTag = (
+function storefrontReadsOf(
+  id: string,
+  home: string,
+  country: string,
+): { localization: AppStoreLocalization; role: LocalizationReadRole }[] {
+  const listed = keywordFieldLocalizations(country).map(
+    (localization, index) => ({
+      localization,
+      role: index === 0 ? ("default" as const) : ("additional" as const),
+    }),
+  );
+  const own = country === home ? homeTagOf(id, home) : listed[0].localization;
+  return listed.some((read) => read.localization === own)
+    ? listed
+    : [{ localization: own, role: "default" as const }, ...listed];
+}
+
+const readerRoleOf = (
+  id: string,
+  home: string,
   country: string,
   localization: AppStoreLocalization,
-): boolean => keywordFieldLocalizations(country).includes(localization);
+): LocalizationReadRole | null =>
+  storefrontReadsOf(id, home, country).find(
+    (read) => read.localization === localization,
+  )?.role ?? null;
+
+const homeOf = (id: string): string => DATASETS[id]?.detail.country ?? "us";
+
+const readsTag = (
+  id: string,
+  country: string,
+  localization: AppStoreLocalization,
+): boolean => readerRoleOf(id, homeOf(id), country, localization) !== null;
 
 function heldByAnotherField(
   id: string,
   country: string,
   phrase: string,
 ): boolean {
-  return keywordFieldLocalizations(country).some((tag) =>
-    keywordFields.get(fieldKey(id, tag))?.includes(phrase),
+  return storefrontReadsOf(id, homeOf(id), country).some(({ localization }) =>
+    keywordFields.get(fieldKey(id, localization))?.includes(phrase),
   );
 }
 
@@ -1129,7 +1683,7 @@ function storeKeywordField(
     keywordFieldTracked.set(trackedKey(id, country), tracked);
   }
   for (const country of trackedMarketsOf(id)) {
-    if (!readsTag(country, localization)) continue;
+    if (!readsTag(id, country, localization)) continue;
     for (const phrase of dropped) {
       if (!heldByAnotherField(id, country, phrase)) {
         keywordFieldTracked.get(trackedKey(id, country))?.delete(phrase);
@@ -1170,6 +1724,9 @@ const shippedLocalizations = new Map<
   string,
   Map<AppStoreLocalization, ShippedOrigin>
 >();
+const storeManagedFields = new Map<string, string | null>();
+const storeImportStates = new Map<string, StoreImportState>();
+const pendingLocalizationReads = new Set<string>();
 const seededMarkets = new Map<string, string[]>();
 const fieldRequests = new Map<string, string[]>();
 const loggedRequests = new Map<string, number>();
@@ -1180,6 +1737,42 @@ function countLoggedRequest(kind: string, req: IncomingMessage): void {
   if (token === undefined) return;
   const key = `${kind}:${token}`;
   loggedRequests.set(key, (loggedRequests.get(key) ?? 0) + 1);
+}
+
+function targetsRefusal(
+  dataset: (typeof DATASETS)[string],
+  localization: string,
+): string | null {
+  if (dataset.detail.isCompetitor) {
+    return "A competitor app has no localizations or keyword fields; use its primary app";
+  }
+  if (dataset.detail.store !== "APP_STORE") {
+    return "Target keywords are picked per App Store localization; Google Play has no localizations here";
+  }
+  if (!isAppStoreLocalization(localization)) {
+    return `Unknown App Store localization: ${localization}`;
+  }
+  return null;
+}
+
+function targetsDataset(
+  id: string,
+  localization: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+): (typeof DATASETS)[string] | undefined {
+  const path = req.url ?? "/";
+  const dataset = DATASETS[id];
+  if (!dataset) {
+    json(res, 404, errorEnvelope(404, path, `App ${id} not found`));
+    return undefined;
+  }
+  const refusal = targetsRefusal(dataset, localization);
+  if (refusal !== null) {
+    json(res, 400, errorEnvelope(400, path, refusal));
+    return undefined;
+  }
+  return dataset;
 }
 
 function logFieldRequest(id: string, req: IncomingMessage): void {
@@ -1209,7 +1802,30 @@ function seedLocalizations(id: string, seed: LocalizationSeed): void {
     id,
     new Map((seed.shipped ?? []).map((row) => [row.localization, row.origin])),
   );
+  const followsStore =
+    seed.storeManaged === true ||
+    seed.storeImport === "following" ||
+    seed.storeImport === "paused";
+  if (followsStore) {
+    storeManagedFields.set(
+      id,
+      seed.storeSyncAt === undefined
+        ? KEYWORD_FIELD_UPDATED_AT
+        : seed.storeSyncAt,
+    );
+  } else {
+    storeManagedFields.delete(id);
+  }
+  storeImportStates.set(
+    id,
+    seed.storeImport ?? (followsStore ? "following" : "available"),
+  );
   seededMarkets.set(id, seed.markets ?? []);
+  if (seed.pending === true) {
+    pendingLocalizationReads.add(id);
+  } else {
+    pendingLocalizationReads.delete(id);
+  }
   fieldRequests.delete(id);
 }
 
@@ -1303,7 +1919,7 @@ function localizationItemOf(
 ): AppLocalizationItem {
   const phrases = keywordFields.get(fieldKey(id, localization)) ?? [];
   const origin: AppLocalizationOrigin =
-    localization === keywordFieldLocalizations(home)[0]
+    localization === homeTagOf(id, home)
       ? "home"
       : (shippedLocalizations.get(id)?.get(localization) ?? "manual");
   return {
@@ -1313,21 +1929,21 @@ function localizationItemOf(
     charactersUsed: keywordFieldChars(phrases),
     charactersLimit: KEYWORD_FIELD_CHAR_LIMIT,
     readBy: markets.flatMap((country) => {
-      const index = keywordFieldLocalizations(country).indexOf(localization);
-      return index < 0
-        ? []
-        : [
-            {
-              country,
-              role:
-                index === 0 ? ("default" as const) : ("additional" as const),
-              home: country === home,
-            },
-          ];
+      const role = readerRoleOf(id, home, country, localization);
+      return role === null ? [] : [{ country, role, home: country === home }];
     }),
     updatedAt: phrases.length > 0 ? KEYWORD_FIELD_UPDATED_AT : null,
   };
 }
+
+const homeTagOf = (id: string, home: string): AppStoreLocalization =>
+  defaultLocalizationIn(
+    {
+      country: home,
+      defaultLocalization: DATASETS[id]?.detail.defaultLocalization,
+    },
+    home,
+  );
 
 function shippedTags(id: string, home: string): AppStoreLocalization[] {
   const saved = [...keywordFields.keys()]
@@ -1336,7 +1952,7 @@ function shippedTags(id: string, home: string): AppStoreLocalization[] {
     .filter(isAppStoreLocalization);
   return [
     ...new Set([
-      keywordFieldLocalizations(home)[0],
+      homeTagOf(id, home),
       ...(shippedLocalizations.get(id)?.keys() ?? []),
       ...saved,
     ]),
@@ -1348,9 +1964,18 @@ function localizationsOf(id: string, home: string): AppLocalizationsResult {
   const items = shippedTags(id, home).map((tag) =>
     localizationItemOf(id, home, tag, markets),
   );
+  const syncedAt = storeManagedFields.get(id);
+  const storeImport = storeImportStates.get(id) ?? "available";
   return {
     home,
     markets,
+    storeManaged: storeImport === "following",
+    storeSync:
+      syncedAt === undefined
+        ? null
+        : { at: syncedAt, version: "2.4.1", error: null },
+    storeImport,
+    pending: pendingLocalizationReads.has(id),
     localizations: items.sort(
       (left, right) =>
         Number(right.origin === "home") - Number(left.origin === "home") ||
@@ -1376,12 +2001,12 @@ function marketReadsOf(
   return {
     country,
     home: country === home,
-    localizations: keywordFieldLocalizations(country).map(
-      (localization, index): MarketLocalizationRead => {
+    localizations: storefrontReadsOf(id, home, country).map(
+      ({ localization, role }): MarketLocalizationRead => {
         const item = shipped.get(localization);
         return {
           localization,
-          role: index === 0 ? "default" : "additional",
+          role,
           shipped: item !== undefined,
           origin: item?.origin ?? null,
           phrases: item?.phrases ?? [],
@@ -1416,10 +2041,7 @@ function detectLocalizations(
 
 function recordShipped(id: string, localization: AppStoreLocalization): void {
   const home = DATASETS[id]?.detail.country;
-  if (
-    home === undefined ||
-    localization === keywordFieldLocalizations(home)[0]
-  ) {
+  if (home === undefined || localization === homeTagOf(id, home)) {
     return;
   }
   if (!keywordFields.has(fieldKey(id, localization))) return;
@@ -1480,7 +2102,7 @@ function trackInRefusal(
     if (!markets.includes(country)) {
       return `${country.toUpperCase()} is not one of this app's markets`;
     }
-    if (!readsTag(country, localization)) {
+    if (!readsTag(id, country, localization)) {
       return `The ${country.toUpperCase()} storefront does not read ${APP_STORE_LOCALIZATIONS[localization]}`;
     }
   }
@@ -1546,8 +2168,15 @@ function capturedCompetitor(
   const similar = Object.values(SIMILAR_APPS)
     .flatMap((entry) => entry.items)
     .find((item) => item.storeAppId === parsed.storeAppId);
+  const ranked = Object.values(SERP_HISTORY)
+    .flatMap((history) => history.flatMap((snapshot) => snapshot.entries))
+    .find((entry) => entry.storeAppId === parsed.storeAppId);
   const title =
-    discovered?.title ?? searched?.title ?? similar?.title ?? parsed.storeAppId;
+    discovered?.title ??
+    searched?.title ??
+    similar?.title ??
+    ranked?.title ??
+    parsed.storeAppId;
 
   return {
     id: `comp-${parsed.storeAppId}`,
@@ -1567,6 +2196,34 @@ function capturedCompetitor(
       version: "1.0.0",
       capturedAt: new Date().toISOString(),
     },
+  };
+}
+
+function serpDatasetOf(keywordId: string) {
+  return Object.values(DATASETS).find((dataset) =>
+    dataset.keywords.some((keyword) => keyword.keywordId === keywordId),
+  );
+}
+
+function withTrackedCompetitors(
+  keywordId: string,
+  snapshot: SerpSnapshot,
+): SerpSnapshot {
+  const tracked = new Set(
+    serpDatasetOf(keywordId)?.competitors.map((row) => row.id) ?? [],
+  );
+  const annotate = <
+    T extends Pick<SerpEntryItem, "storeAppId" | "appId" | "isCompetitor">,
+  >(
+    row: T,
+  ): T =>
+    tracked.has(`comp-${row.storeAppId}`)
+      ? { ...row, appId: `comp-${row.storeAppId}`, isCompetitor: true }
+      : row;
+  return {
+    ...snapshot,
+    entries: snapshot.entries.map(annotate),
+    exits: snapshot.exits?.map(annotate),
   };
 }
 
@@ -1644,11 +2301,24 @@ function auditFor(id: string, req: IncomingMessage, res: ServerResponse): void {
     json(res, 200, {
       ...base,
       creative: null,
-      ai: { ...base.ai, configured: false, model: null, run: null },
+      ai: {
+        ...base.ai,
+        configured: false,
+        model: null,
+        provider: null,
+        run: null,
+      },
     });
     return;
   }
-  const configured = { ...base.ai, configured: true, model: "gpt-5.6-luna" };
+  const configured = {
+    ...base.ai,
+    configured: true,
+    model: "gpt-5.6-luna",
+    provider: hasCookie(req, "e2e_ai_provider", "compatible")
+      ? ("compatible" as const)
+      : ("openai" as const),
+  };
   if (hasCookie(req, "e2e_ai_stale", "1")) {
     json(res, 200, {
       ...base,
@@ -1774,6 +2444,14 @@ function requestAuditRun(req: IncomingMessage, res: ServerResponse): void {
   );
 }
 
+function actionsCrowded(req: IncomingMessage): boolean {
+  return hasCookie(req, CROWDED_COOKIE, "1");
+}
+
+function actionRows(req: IncomingMessage): ActionItem[] {
+  return actionsCrowded(req) ? crowdedActions : actions;
+}
+
 function actionsUngenerated(req: IncomingMessage): boolean {
   return hasCookie(req, "e2e_actions_ungenerated", "1");
 }
@@ -1792,7 +2470,7 @@ function actionSummaryFor(req: IncomingMessage): ActionSummary {
   const country = url.searchParams.get("country");
   const scoped = actionsUngenerated(req)
     ? []
-    : actions.filter(
+    : actionRows(req).filter(
         (action) =>
           (!appId || action.scope.appId === appId) &&
           (!store || action.scope.store === store) &&
@@ -1836,7 +2514,11 @@ function actionListFor(
   appId?: string,
 ): { items: ActionItem[]; total: number; generatedAt: string | null } {
   const url = new URL(req.url ?? "/", "http://localhost");
-  const items = actionsUngenerated(req) ? [] : filterActions(url, appId);
+  const items = actionsUngenerated(req)
+    ? []
+    : actionsCrowded(req)
+      ? filterActions(url, appId, crowdedActions)
+      : filterActions(url, appId);
   return { items, total: items.length, generatedAt: actionsGeneratedAt(req) };
 }
 
@@ -1867,7 +2549,22 @@ function deletionStatusFor(req: IncomingMessage): WorkspaceDeletionStatus {
   return requestedAt ? scheduledDeletion(requestedAt) : UNSCHEDULED_DELETION;
 }
 
+function insightsFor(req: IncomingMessage): PortfolioInsights {
+  if (hasCookie(req, "portfolio_empty", "1")) return EMPTY_PORTFOLIO_INSIGHTS;
+  if (hasCookie(req, "portfolio_many", "1")) return MANY_PORTFOLIO_INSIGHTS;
+  if (hasCookie(req, "portfolio_insights_quiet", "1")) {
+    return QUIET_PORTFOLIO_INSIGHTS;
+  }
+  if (hasCookie(req, "portfolio_insights_unranked", "1")) {
+    return UNRANKED_PORTFOLIO_INSIGHTS;
+  }
+  return hasCookie(req, "portfolio_insights_fresh", "1")
+    ? FRESH_PORTFOLIO_INSIGHTS
+    : PORTFOLIO_INSIGHTS;
+}
+
 function runStatusFor(req: IncomingMessage): WorkspaceRunStatus {
+  if (hasCookie(req, "e2e_run_running", "1")) return RUN_STATUS_RUNNING;
   return hasCookie(req, "e2e_run_delayed", "1")
     ? RUN_STATUS_DELAYED
     : RUN_STATUS;
@@ -1919,6 +2616,35 @@ const API_LATENCY_COOKIE = "e2e_api_latency";
 const BUDGET_HOLD_COOKIE = "e2e_budget_hold";
 const BUDGET_QUOTA_COOKIE = "e2e_budget_quota";
 const STALE_MARKET_COOKIE = "e2e_stale_market";
+const RATINGS_MARKETS_COOKIE = "e2e_ratings_markets";
+
+const DAY_MS = 86_400_000;
+const EARLIER_RANGE_DROP = 8;
+
+function visibilityThrough(
+  history: VisibilityHistory,
+  to: string | null,
+): VisibilityHistory {
+  const newest = history.points.at(-1)?.date;
+  if (!to || !newest || to >= newest) return history;
+  const shift = Date.parse(newest) - Date.parse(to);
+  return {
+    points: history.points.map((point) => ({
+      date: new Date(Date.parse(point.date) - shift).toISOString().slice(0, 10),
+      visibility: Math.max(0, point.visibility - EARLIER_RANGE_DROP),
+    })),
+  };
+}
+
+function listingMarketsOf(req: IncomingMessage): ListingMarket[] {
+  if (hasCookie(req, RATINGS_MARKETS_COOKIE, "wide")) {
+    return APP_1_WIDE_LISTING_MARKETS;
+  }
+  if (hasCookie(req, RATINGS_MARKETS_COOKIE, "uncaptured")) {
+    return APP_1_UNCAPTURED_LISTING_MARKETS;
+  }
+  return APP_1_LISTING_MARKETS;
+}
 const BUDGET_HOT_COOKIE = "e2e_budget_hot";
 const HEALTH_COOKIE = "e2e_health";
 const PROXY_DEADLINE_OVERRUN_MS = 3_000;
@@ -1926,6 +2652,7 @@ const BUDGETS_BY_QUOTA = new Map<string | undefined, DailyBudget>([
   ["lapsed", LAPSED_BUDGET],
   ["over", OVER_LIMIT_BUDGET],
   ["markets", MARKET_BUDGET],
+  ["undiscovered", UNDISCOVERED_BUDGET],
 ]);
 const INSIGHTS_HOLD_COOKIE = "e2e_insights_hold";
 
@@ -2052,6 +2779,9 @@ function chartPageFor(
   if (listsNoApps(req, "e2e_chart_lists_no_apps", key.collection)) {
     return pageWithoutApps();
   }
+  if (hasCookie(req, DEEP_CHART_COOKIE, "1")) {
+    return deepChartPage(date, key.collection) ?? TOP_CHART_PAGE_EMPTY;
+  }
   const captured = chartCaptures.some((body) => sameChart(body, key));
   if (captured && (!date || date === utcDaysAgo(0))) {
     return capturedTodayPage(
@@ -2127,6 +2857,62 @@ function chartAnswer(req: IncomingMessage): [number, unknown] {
 }
 
 const routes: Route[] = [
+  {
+    method: "POST",
+    pattern: /^\/keyword-inspections$/,
+    handler: (_p, req, res) =>
+      withBody<KeywordInspectionRequest>(req, res, (body) =>
+        json(res, 202, requestInspection(body)),
+      ),
+  },
+  {
+    method: "GET",
+    pattern: /^\/keyword-inspections$/,
+    handler: (_p, _req, res) => json(res, 200, listInspections()),
+  },
+  {
+    method: "GET",
+    pattern: /^\/keyword-inspections\/([^/]+)$/,
+    handler: ([id], req, res) => {
+      const inspection = readInspection(id);
+      if (!inspection)
+        return json(res, 404, errorEnvelope(404, req.url ?? "/"));
+      json(res, 200, inspection);
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/keyword-inspections\/([^/]+)$/,
+    handler: ([id], req, res) => {
+      if (!deleteInspection(id))
+        return json(res, 404, errorEnvelope(404, req.url ?? "/"));
+      res.writeHead(204).end();
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/__reset-keyword-inspections$/,
+    handler: (_p, _req, res) => {
+      resetInspections();
+      json(res, 200, { ok: true });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/__seed-keyword-inspections$/,
+    handler: (_p, _req, res) => {
+      seedInspections(seededInspections());
+      json(res, 200, { ok: true });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/__release-keyword-inspections$/,
+    handler: (_p, _req, res) => {
+      releaseQueuedInspections();
+      json(res, 200, { ok: true });
+    },
+  },
   {
     method: "GET",
     pattern: /^\/charts$/,
@@ -2340,11 +3126,14 @@ const routes: Route[] = [
       res.end();
     },
   },
-  supportRoute(/^\/admin\/support\/overview$/, (req) =>
-    hasCookie(req, "e2e_admin_self_hosted", "1")
-      ? ADMIN_OVERVIEW_SELF_HOSTED
-      : ADMIN_OVERVIEW,
-  ),
+  supportRoute(/^\/admin\/support\/overview$/, (req) => {
+    if (hasCookie(req, "e2e_admin_self_hosted", "1")) {
+      return ADMIN_OVERVIEW_SELF_HOSTED;
+    }
+    return hasCookie(req, "e2e_admin_nobody_paying", "1")
+      ? ADMIN_OVERVIEW_NOBODY_PAYING
+      : ADMIN_OVERVIEW;
+  }),
   operatorRoute(/^\/admin\/capacity$/, () => CAPACITY_REPORT),
   {
     method: "GET",
@@ -2361,7 +3150,28 @@ const routes: Route[] = [
   operatorRoute(/^\/admin\/proxy-pool$/, (req) =>
     hasCookie(req, "e2e_proxy_pool", "1") ? PROXY_POOL_ON : PROXY_POOL_OFF,
   ),
+  supportRoute(/^\/admin\/support\/conversion$/, (req, query) =>
+    adminConversion(
+      query.get("days") === "90" ? 90 : 30,
+      !hasCookie(req, "e2e_admin_self_hosted", "1"),
+      hasCookie(req, "e2e_admin_conversion_empty", "1"),
+    ),
+  ),
+  supportRoute(/^\/admin\/support\/departures$/, (req) =>
+    adminDepartureList(hasCookie(req, "e2e_admin_conversion_empty", "1")),
+  ),
   supportRoute(/^\/admin\/support\/workspaces$/, () => SUPPORT_WORKSPACES),
+  supportRoute(
+    /^\/admin\/support\/workspaces\/([^/]+)$/,
+    (_req, _query, [workspaceId]) =>
+      supportWorkspaceDetail(decodeURIComponent(workspaceId)) ??
+      new Refusal(404, "Workspace not found"),
+  ),
+  supportRoute(
+    /^\/admin\/support\/workspaces\/([^/]+)\/(suspend|restore|run-daily|reconcile)$/,
+    (req, _query, params) => supportAction(req, params),
+    "POST",
+  ),
   supportRoute(/^\/admin\/support\/users$/, (req, query) =>
     adminUserList(
       query.get("workspaceId"),
@@ -2443,6 +3253,16 @@ const routes: Route[] = [
       insightsHold(token).resolve();
       json(res, 200, { released: true });
     },
+  },
+  {
+    method: "POST",
+    pattern: /^\/auth\/(register|verify)$/,
+    handler: ([entry], req, res) =>
+      withBody<unknown>(req, res, () =>
+        json(res, entry === "register" ? 201 : 200, viewerOf(req), {
+          "set-cookie": `${SESSION_COOKIE}=e2e; Path=/`,
+        }),
+      ),
   },
   {
     method: "POST",
@@ -2541,18 +3361,23 @@ const routes: Route[] = [
     handler: (_p, req, res) => {
       const setupRequired = hasCookie(req, "e2e_setup_required", "1");
       const authenticated = signedIn(req);
+      const billing = hasCookie(req, BILLING_COOKIE, "1");
       json(res, 200, {
-        billing: hasCookie(req, BILLING_COOKIE, "1"),
+        billing,
+        confirmsEmail: billing && !hasCookie(req, "e2e_smtp_off", "1"),
         registrationOpen: setupRequired,
         setupRequired,
         authenticated,
-      });
+      } satisfies AuthStatus);
     },
   },
   {
     method: "GET",
     pattern: /^\/auth\/me$/,
     handler: (_p, req, res) => {
+      if (hasCookie(req, ACCOUNT_DOWN_COOKIE, "1")) {
+        return json(res, 503, errorEnvelope(503, req.url ?? "/auth/me"));
+      }
       if (!signedIn(req)) {
         return json(res, 401, errorEnvelope(401, req.url ?? "/auth/me"));
       }
@@ -2594,8 +3419,22 @@ const routes: Route[] = [
       if (!hasCookie(req, SESSION_COOKIE)) {
         return json(res, 401, errorEnvelope(401, req.url ?? "/workspace/team"));
       }
-      json(res, 200, TEAM);
+      json(
+        res,
+        200,
+        hasCookie(req, SOLO_TEAM_COOKIE, "solo") ? SOLO_TEAM : TEAM,
+      );
     },
+  },
+  {
+    method: "GET",
+    pattern: /^\/auth\/tokens$/,
+    handler: (_p, req, res) =>
+      json(
+        res,
+        200,
+        hasCookie(req, API_TOKENS_COOKIE, "many") ? API_TOKENS : [],
+      ),
   },
   {
     method: "GET",
@@ -2761,15 +3600,20 @@ const routes: Route[] = [
     method: "POST",
     pattern: /^\/account\/deletion$/,
     handler: (_p, req, res) =>
-      withBody<{ confirm?: string }>(req, res, (body) => {
-        if (body.confirm !== DELETION_CONFIRMATION) {
+      withBody<{ confirm?: string; reason?: unknown }>(req, res, (body) => {
+        const reasonRefused =
+          body.reason !== undefined &&
+          !DELETION_REASONS.some((reason) => reason === body.reason);
+        if (body.confirm !== DELETION_CONFIRMATION || reasonRefused) {
           return json(
             res,
             400,
             errorEnvelope(
               400,
               req.url ?? "/account/deletion",
-              `confirm must be equal to ${DELETION_CONFIRMATION}`,
+              reasonRefused
+                ? `reason must be one of the following values: ${DELETION_REASONS.join(", ")}`
+                : `confirm must be equal to ${DELETION_CONFIRMATION}`,
             ),
           );
         }
@@ -2867,6 +3711,7 @@ const routes: Route[] = [
           ? []
           : listed.map((app) => withDelisted(req, withSetup(req, app))),
         groups: empty ? [] : PORTFOLIO.groups,
+        visibility: empty ? EMPTY_PORTFOLIO_VISIBILITY : PORTFOLIO.visibility,
         totals: {
           ...PORTFOLIO.totals,
           apps: empty ? 0 : listed.length,
@@ -2876,21 +3721,41 @@ const routes: Route[] = [
   },
   {
     method: "GET",
+    pattern: /^\/portfolio\/history$/,
+    handler: (_p, req, res) => {
+      const path = req.url ?? "/portfolio/history";
+      const requested = Number(
+        new URL(path, "http://localhost").searchParams.get("days") ??
+          DEFAULT_PORTFOLIO_HISTORY_DAYS,
+      );
+      const days = PORTFOLIO_HISTORY_DAYS.find((each) => each === requested);
+      if (days === undefined) {
+        return json(res, 400, errorEnvelope(400, path));
+      }
+      const query = new URL(path, "http://localhost").searchParams;
+      const store = STORES.find((each) => each === query.get("store"));
+      if (query.has("store") && store === undefined) {
+        return json(res, 400, errorEnvelope(400, path));
+      }
+      const listed = hasCookie(req, "portfolio_many", "1")
+        ? [...portfolioApps, ...MANY_PORTFOLIO_APPS]
+        : portfolioApps;
+      const history: PortfolioHistory = portfolioHistoryFor(
+        days,
+        hasCookie(req, "portfolio_empty", "1") ? [] : listed,
+        insightsFor(req),
+        { appId: query.get("appId") ?? undefined, store },
+      );
+      const token = cookieValue(req, INSIGHTS_HOLD_COOKIE);
+      if (!token) return json(res, 200, history);
+      void insightsHold(token).promise.then(() => json(res, 200, history));
+    },
+  },
+  {
+    method: "GET",
     pattern: /^\/portfolio\/insights$/,
     handler: (_p, req, res) => {
-      if (hasCookie(req, "portfolio_empty", "1")) {
-        return json(res, 200, EMPTY_PORTFOLIO_INSIGHTS);
-      }
-      if (hasCookie(req, "portfolio_many", "1")) {
-        return json(res, 200, MANY_PORTFOLIO_INSIGHTS);
-      }
-      const insights = hasCookie(req, "portfolio_insights_quiet", "1")
-        ? QUIET_PORTFOLIO_INSIGHTS
-        : hasCookie(req, "portfolio_insights_unranked", "1")
-          ? UNRANKED_PORTFOLIO_INSIGHTS
-          : hasCookie(req, "portfolio_insights_fresh", "1")
-            ? FRESH_PORTFOLIO_INSIGHTS
-            : PORTFOLIO_INSIGHTS;
+      const insights = insightsFor(req);
       const token = cookieValue(req, INSIGHTS_HOLD_COOKIE);
       if (!token) return json(res, 200, insights);
       void insightsHold(token).promise.then(() => json(res, 200, insights));
@@ -2899,7 +3764,14 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: /^\/changes\/recent$/,
-    handler: (_p, _q, res) => json(res, 200, RECENT_CHANGES),
+    handler: (_p, req, res) =>
+      json(
+        res,
+        200,
+        hasCookie(req, "recent_changes_varied", "1")
+          ? VARIED_RECENT_CHANGES
+          : RECENT_CHANGES,
+      ),
   },
   {
     method: "GET",
@@ -2920,14 +3792,24 @@ const routes: Route[] = [
     pattern: /^\/webhooks$/,
     handler: (_p, req, res) => {
       withBody<WebhookCreateRequest>(req, res, (body) => {
+        if (refusesRatingDropTenths(body.ratingDropTenths)) {
+          return json(res, 400, ratingDropTenthsEnvelope(req.url ?? "/"));
+        }
+        if (refusesThreshold(body.rankDropThreshold)) {
+          return json(res, 400, thresholdEnvelope(req.url ?? "/"));
+        }
         const webhook: WebhookItem = {
           id: `hook-${webhooks.length + 1}`,
           url: body.url,
           events: body.events,
+          reviewScores: normalizeReviewScores(body.reviewScores ?? []),
           active: true,
           hasSecret: Boolean(body.secret),
           createdAt: new Date().toISOString(),
           channel: webhookChannelOf(body.url),
+          confirmDrops: body.confirmDrops === true,
+          ratingDropTenths: body.ratingDropTenths ?? RATING_DROP_DEFAULT_TENTHS,
+          rankDropThreshold: body.rankDropThreshold ?? null,
         };
         webhooks.unshift(webhook);
         json(res, 201, webhook);
@@ -2949,13 +3831,31 @@ const routes: Route[] = [
             errorEnvelope(400, path, "events should not be empty"),
           );
         }
+        if (refusesRatingDropTenths(body.ratingDropTenths)) {
+          return json(res, 400, ratingDropTenthsEnvelope(path));
+        }
+        if (refusesThreshold(body.rankDropThreshold)) {
+          return json(res, 400, thresholdEnvelope(path));
+        }
         if (body.url !== undefined) {
           webhook.url = body.url;
           webhook.channel = webhookChannelOf(body.url);
         }
         if (body.events !== undefined) webhook.events = body.events;
+        if (body.reviewScores !== undefined) {
+          webhook.reviewScores = normalizeReviewScores(body.reviewScores);
+        }
         if (body.active !== undefined) webhook.active = body.active;
         if (body.secret !== undefined) webhook.hasSecret = body.secret !== "";
+        if (body.confirmDrops !== undefined) {
+          webhook.confirmDrops = body.confirmDrops;
+        }
+        if (body.ratingDropTenths !== undefined) {
+          webhook.ratingDropTenths = body.ratingDropTenths;
+        }
+        if (body.rankDropThreshold !== undefined) {
+          webhook.rankDropThreshold = body.rankDropThreshold;
+        }
         json(res, 200, webhook);
       });
     },
@@ -2963,8 +3863,7 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: /^\/alerts\/config$/,
-    handler: (_p, req, res) =>
-      json(res, 200, { emailEnabled: !hasCookie(req, "e2e_smtp_off", "1") }),
+    handler: (_p, req, res) => json(res, 200, alertsConfigOf(req)),
   },
   {
     method: "GET",
@@ -3009,11 +3908,15 @@ const routes: Route[] = [
         200,
         hasCookie(req, "e2e-empty-alerts", "1")
           ? []
-          : hasCookie(req, "e2e-unsubscribed-alert", "1")
-            ? [UNSUBSCRIBED_ALERT, ...emailAlerts]
-            : hasCookie(req, AWAITING_ALERT_COOKIE, "1")
-              ? [AWAITING_ALERT]
-              : emailAlerts,
+          : hasCookie(req, ESSENTIAL_ALERT_COOKIE, "1")
+            ? [ESSENTIAL_ALERT]
+            : hasCookie(req, "e2e-unsubscribed-alert", "1")
+              ? [UNSUBSCRIBED_ALERT, ...emailAlerts]
+              : hasCookie(req, AWAITING_ALERT_COOKIE, "1")
+                ? [AWAITING_ALERT]
+                : hasCookie(req, LONG_ALERT_COOKIE, "1")
+                  ? [LONG_ALERT, ...emailAlerts]
+                  : emailAlerts,
       ),
   },
   {
@@ -3021,14 +3924,24 @@ const routes: Route[] = [
     pattern: /^\/email-alerts$/,
     handler: (_p, req, res) => {
       withBody<EmailAlertCreateRequest>(req, res, (body) => {
+        if (refusesRatingDropTenths(body.ratingDropTenths)) {
+          return json(res, 400, ratingDropTenthsEnvelope(req.url ?? "/"));
+        }
+        if (refusesThreshold(body.rankDropThreshold)) {
+          return json(res, 400, thresholdEnvelope(req.url ?? "/"));
+        }
         const trusted = body.email === TRUSTED_RECIPIENT;
         const alert: EmailAlertItem = {
           id: `email-${emailAlerts.length + 1}`,
           email: body.email,
           events: body.events,
+          reviewScores: normalizeReviewScores(body.reviewScores ?? []),
           active: true,
           confirmed: trusted,
           createdAt: new Date().toISOString(),
+          confirmDrops: body.confirmDrops === true,
+          ratingDropTenths: body.ratingDropTenths ?? RATING_DROP_DEFAULT_TENTHS,
+          rankDropThreshold: body.rankDropThreshold ?? null,
         };
         emailAlerts.unshift(alert);
         json(
@@ -3061,11 +3974,54 @@ const routes: Route[] = [
             errorEnvelope(400, path, "events should not be empty"),
           );
         }
+        if (refusesRatingDropTenths(body.ratingDropTenths)) {
+          return json(res, 400, ratingDropTenthsEnvelope(path));
+        }
+        if (refusesThreshold(body.rankDropThreshold)) {
+          return json(res, 400, thresholdEnvelope(path));
+        }
         if (body.email !== undefined) alert.email = body.email;
         if (body.events !== undefined) alert.events = body.events;
+        if (body.reviewScores !== undefined) {
+          alert.reviewScores = normalizeReviewScores(body.reviewScores);
+        }
         if (body.active !== undefined) alert.active = body.active;
+        if (body.confirmDrops !== undefined) {
+          alert.confirmDrops = body.confirmDrops;
+        }
+        if (body.ratingDropTenths !== undefined) {
+          alert.ratingDropTenths = body.ratingDropTenths;
+        }
+        if (body.rankDropThreshold !== undefined) {
+          alert.rankDropThreshold = body.rankDropThreshold;
+        }
         json(res, 200, alert);
       });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/alerts\/events$/,
+    handler: async (_p, req, res) => {
+      const path = req.url ?? "/";
+      const state = cookieValue(req, ALERT_EVENTS_COOKIE);
+      if (state === "error") return json(res, 500, errorEnvelope(500, path));
+      if (state === "slow") await delay(ALERT_EVENTS_SLOW_MS);
+      if (state === "empty") {
+        return json(res, 200, { events: [], nextCursor: null });
+      }
+      const answer = filterAlertEvents(
+        ALERT_EVENT_ITEMS,
+        new URL(path, "http://localhost").searchParams,
+      );
+      if (answer.status !== 200) {
+        return json(
+          res,
+          answer.status,
+          errorEnvelope(answer.status, path, answer.message),
+        );
+      }
+      json(res, 200, answer.body);
     },
   },
   {
@@ -3085,6 +4041,22 @@ const routes: Route[] = [
     method: "GET",
     pattern: /^\/keywords\/([^/]+)\/serp$/,
     handler: ([keywordId], req, res) => {
+      const history =
+        keywordId === NO_APPS_KEYWORD_ID &&
+        hasCookie(req, STALE_CAPTURE_COOKIE, "1")
+          ? SERP_STALE_HISTORY
+          : SERP_HISTORY;
+      const days = history[keywordId];
+      if (days) {
+        const date = new URL(req.url ?? "/", "http://mock").searchParams.get(
+          "date",
+        );
+        return json(
+          res,
+          200,
+          withTrackedCompetitors(keywordId, serpOnDay(days, date)),
+        );
+      }
       const snapshot = SERP_SNAPSHOTS[keywordId];
       if (!snapshot) {
         return json(res, 404, errorEnvelope(404, req.url ?? "/"));
@@ -3131,6 +4103,41 @@ const routes: Route[] = [
       isPolishListingOf(dataset, query) ? APP_1_PL_DETAIL : dataset.detail,
     ),
   ),
+  {
+    method: "GET",
+    pattern: /^\/workspace\/checklist$/,
+    handler: (_p, req, res) => {
+      if (hasCookie(req, CHECKLIST_READ_FAIL_COOKIE, "1")) {
+        return json(res, 500, errorEnvelope(500, req.url ?? "/"));
+      }
+      json(res, 200, workspaceChecklistAnswer(req));
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/workspace\/checklist$/,
+    handler: (_p, req, res) => {
+      const path = req.url ?? "/";
+      withBody<WorkspaceChecklistUpdateRequest>(req, res, (patch) => {
+        if (refusesChecklistPatch(patch)) {
+          return json(res, 400, errorEnvelope(400, path));
+        }
+        if (hasCookie(req, CHECKLIST_FAIL_COOKIE, "1")) {
+          return json(res, 500, errorEnvelope(500, path));
+        }
+        const scenario = cookieValue(req, CHECKLIST_COOKIE);
+        if (!isChecklistScenario(scenario)) {
+          return json(res, 200, checklistOf("partial", HIDDEN_BY_DEFAULT));
+        }
+        const next = patchChecklistPreferences(
+          checklistPreferencesOf(req),
+          patch,
+        );
+        checklistSessions.set(checklistSessionOf(req), next);
+        json(res, 200, checklistOf(scenario, next));
+      });
+    },
+  },
   appRoute(/^\/apps\/([^/]+)\/setup$/, (dataset, _query, req) =>
     setupOf(req, dataset.detail),
   ),
@@ -3171,7 +4178,7 @@ const routes: Route[] = [
   },
   appRoute(/^\/apps\/([^/]+)\/listing-markets$/, (dataset, _query, req) =>
     dataset.detail.id === "app-1"
-      ? APP_1_LISTING_MARKETS.map((market) => ({
+      ? listingMarketsOf(req).map((market) => ({
           ...market,
           tracked:
             market.home || !hasCookie(req, STALE_MARKET_COOKIE, market.country),
@@ -3182,6 +4189,9 @@ const routes: Route[] = [
             home: true,
             capturedAt: dataset.detail.latestSnapshot?.capturedAt ?? null,
             tracked: true,
+            ...(dataset.detail.defaultLocalization
+              ? { localizations: [dataset.detail.defaultLocalization] }
+              : {}),
           },
         ],
   ),
@@ -3198,6 +4208,86 @@ const routes: Route[] = [
   appRoute(/^\/apps\/([^/]+)\/funnel$/, (dataset, query) =>
     funnelFor(dataset.detail.id, query.get("country")),
   ),
+  {
+    method: "GET",
+    pattern: /^\/apps\/([^/]+)\/keyword-discoveries$/,
+    handler: ([id], req, res) => {
+      const path = req.url ?? "/";
+      if (id === ERROR_ID || hasCookie(req, "e2e-fail-app", "1")) {
+        return json(res, 500, errorEnvelope(500, path));
+      }
+      const dataset = DATASETS[id];
+      if (!dataset) return json(res, 404, errorEnvelope(404, path));
+      if (dataset.detail.isCompetitor) {
+        return json(
+          res,
+          400,
+          errorEnvelope(400, path, DISCOVERY_COMPETITOR_REFUSAL),
+        );
+      }
+      const discoveries = discoveriesFor(
+        id,
+        dataset.detail.store,
+        new URL(path, "http://localhost").searchParams.get("country"),
+        {
+          pending: hasCookie(req, DISCOVERY_PENDING_COOKIE, "1"),
+          none: hasCookie(req, DISCOVERY_NONE_COOKIE, "1"),
+          unfit: hasCookie(req, DISCOVERY_UNFIT_COOKIE, "1"),
+        },
+      );
+      json(
+        res,
+        200,
+        id === "app-1" && hasNoApps(req)
+          ? withNoAppsDiscovery(discoveries)
+          : discoveries,
+      );
+    },
+  },
+  discoveryWrite(
+    "POST",
+    /^\/apps\/([^/]+)\/keyword-discoveries\/track$/,
+    (id, req, res, body: KeywordDiscoveryTrackRequest) =>
+      json(
+        res,
+        200,
+        trackDiscoveries(id, body, hasCookie(req, DISCOVERY_UNFIT_COOKIE, "1")),
+      ),
+  ),
+  discoveryWrite(
+    "POST",
+    /^\/apps\/([^/]+)\/keyword-discoveries\/dismiss$/,
+    (id, _req, res, body: KeywordDiscoveryDismissRequest) =>
+      json(res, 200, dismissDiscoveries(id, body.keywordIds)),
+  ),
+  discoveryWrite(
+    "POST",
+    /^\/apps\/([^/]+)\/keyword-discoveries\/refresh$/,
+    (id, req, res) =>
+      hasCookie(req, DISCOVERY_REFUSE_COOKIE, "1")
+        ? json(res, 429, spiderRefusedEnvelope(req.url ?? "/"), {
+            "retry-after": "4",
+          })
+        : json(
+            res,
+            202,
+            refreshDiscoveries(id, hasCookie(req, DISCOVERY_SPENT_COOKIE, "1")),
+          ),
+  ),
+  discoveryWrite(
+    "PATCH",
+    /^\/apps\/([^/]+)\/keyword-discoveries\/settings$/,
+    (id, _req, res, body: KeywordDiscoverySettingsRequest) =>
+      json(res, 200, setDiscoverySettings(id, body.autoTrackRanked)),
+  ),
+  {
+    method: "POST",
+    pattern: /^\/__reset\/keyword-discoveries(?:\/([^/]+))?$/,
+    handler: ([id], _req, res) => {
+      resetDiscoveries(id);
+      json(res, 200, { reset: true });
+    },
+  },
   appRoute(/^\/apps\/([^/]+)\/summary$/, (dataset, query) =>
     dataset.detail.id === "app-1"
       ? (APP_1_MARKET_SUMMARIES[query.get("country") ?? ""] ?? dataset.summary)
@@ -3264,6 +4354,35 @@ const routes: Route[] = [
           201,
           dataset.keywords.filter((row) => row.country === country),
         );
+      });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/apps\/([^/]+)\/keywords\/bulk$/,
+    handler: ([id], req, res) => {
+      withBody<KeywordBulkRequest>(req, res, (body) => {
+        const path = req.url ?? "/";
+        const dataset = DATASETS[id];
+        if (!dataset) return json(res, 404, errorEnvelope(404, path));
+        if (hasCookie(req, "e2e-fail-keyword-bulk", "1")) {
+          return json(res, 500, errorEnvelope(500, path));
+        }
+        if (
+          body.action === "resume" &&
+          hasCookie(req, "e2e-bulk-over-quota", "1")
+        ) {
+          return json(
+            res,
+            403,
+            errorEnvelope(
+              403,
+              path,
+              "Keyword markets limit reached: 1,000 of 1,000 used on the indie plan, 3 more requested",
+            ),
+          );
+        }
+        json(res, 200, applyBulkChange(dataset, body));
       });
     },
   },
@@ -3369,12 +4488,26 @@ const routes: Route[] = [
       const scoped = country
         ? dataset.keywords.filter((keyword) => keyword.country === country)
         : dataset.keywords;
+      const noAppsScoped =
+        id === "app-1" && hasNoApps(req)
+          ? scoped.map((keyword) =>
+              keyword.keywordId === NO_APPS_KEYWORD_ID
+                ? { ...keyword, latestResultCount: 0 }
+                : keyword,
+            )
+          : scoped;
+      const polishHistory =
+        id === "app-1" && country === "pl" && hasPolishHistory(req)
+          ? [PL_HISTORY_KEYWORD]
+          : [];
       json(
         res,
         200,
         sortKeywords(
           [
-            ...scoped.map((keyword) => annotated(id, keyword)),
+            ...[...noAppsScoped, ...polishHistory].map((keyword) =>
+              annotated(id, keyword),
+            ),
             ...(id === "app-1" ? firstCheckRows(req) : []),
           ],
           query.get("sort"),
@@ -3403,20 +4536,39 @@ const routes: Route[] = [
         ) {
           return json(res, 400, errorEnvelope(400, path, "invalid tags"));
         }
+        if (
+          body.keywordClass !== undefined &&
+          body.keywordClass !== null &&
+          !isKeywordClass(body.keywordClass)
+        ) {
+          return json(
+            res,
+            400,
+            errorEnvelope(
+              400,
+              path,
+              "keywordClass must be one of the following values: ownBrand, competitorBrand, generic",
+            ),
+          );
+        }
         const current = annotated(id, keyword);
-        const stored = {
+        const appAnnotations = annotations.get(id) ?? new Map();
+        const previous: KeywordAnnotation | undefined =
+          appAnnotations.get(keywordId);
+        appAnnotations.set(keywordId, {
           tags: tags ?? current.tags ?? [],
           note:
             body.note === undefined
               ? (current.note ?? null)
               : normalizeKeywordNote(body.note),
-        };
-        const appAnnotations = annotations.get(id) ?? new Map();
-        appAnnotations.set(keywordId, stored);
+          keywordClassOverride:
+            body.keywordClass === undefined
+              ? previous?.keywordClassOverride
+              : body.keywordClass,
+        });
         annotations.set(id, appAnnotations);
         json(res, 200, {
-          ...current,
-          ...stored,
+          ...annotated(id, keyword),
           active: body.active ?? current.active,
         });
       });
@@ -3454,7 +4606,10 @@ const routes: Route[] = [
           errorEnvelope(404, path, `No listing captured for ${market}`),
         );
       }
-      const audit = METADATA_AUDITS[id] ?? METADATA_AUDIT;
+      const audit = metadataAuditVariant(
+        cookieValue(req, METADATA_AUDIT_COOKIE),
+        METADATA_AUDITS[id] ?? METADATA_AUDIT,
+      );
       const home = DATASETS[id]?.detail.country;
       json(
         res,
@@ -3469,6 +4624,9 @@ const routes: Route[] = [
                   ...audit.coverage,
                   ...(hasCookie(req, UNREAD_MARKET_COOKIE, "1")
                     ? [UNREAD_MARKET_COVERAGE_ROW]
+                    : []),
+                  ...(hasCookie(req, WORDS_SPLIT_COOKIE, "1")
+                    ? [WORDS_SPLIT_COVERAGE_ROW]
                     : []),
                 ]
               : audit.coverage.filter((row) => (row.country ?? home) === home),
@@ -3513,6 +4671,79 @@ const routes: Route[] = [
     },
   },
   {
+    method: "POST",
+    pattern: /^\/apps\/([^/]+)\/metadata\/coverage-preview$/,
+    handler: ([id], req, res) => {
+      withBody<CoveragePreviewRequest>(req, res, (body) => {
+        const path = req.url ?? "/";
+        const dataset = DATASETS[id];
+        if (!dataset) {
+          return json(res, 404, errorEnvelope(404, path, "App not found"));
+        }
+        if (dataset.detail.isCompetitor) {
+          return json(
+            res,
+            400,
+            errorEnvelope(
+              400,
+              path,
+              "A competitor app has no draft; draft its primary app instead",
+            ),
+          );
+        }
+        const store = dataset.detail.store;
+        if (
+          store === "GOOGLE_PLAY" &&
+          (body.subtitle !== undefined || body.keywordField !== undefined)
+        ) {
+          return json(
+            res,
+            400,
+            errorEnvelope(
+              400,
+              path,
+              "Google Play has no subtitle or keyword field; draft the short description instead",
+            ),
+          );
+        }
+        const overflow = coveragePreviewOverflow(body);
+        if (overflow) {
+          return json(
+            res,
+            400,
+            errorEnvelope(
+              400,
+              path,
+              `${overflow.field} must be at most ${overflow.limit} characters`,
+            ),
+          );
+        }
+        if (hasCookie(req, COVERAGE_PREVIEW_FAIL_COOKIE, "1")) {
+          return json(res, 500, errorEnvelope(500, path));
+        }
+        const audit = METADATA_AUDITS[id] ?? METADATA_AUDIT;
+        json(
+          res,
+          200,
+          mockCoveragePreview(
+            { ...audit, appId: id, store },
+            dataset.detail.country,
+            body,
+            {
+              previewMarkets: previewMarketsOf(
+                cookieValue(req, COVERAGE_PREVIEW_MARKETS_COOKIE),
+              ),
+              targetSlots:
+                store === "APP_STORE"
+                  ? storedTargetSlots(id, body.localization ?? "en-US")
+                  : [],
+            },
+          ),
+        );
+      });
+    },
+  },
+  {
     method: "GET",
     pattern: /^\/apps\/([^/]+)\/audit$/,
     handler: ([id], req, res) => {
@@ -3548,7 +4779,10 @@ const routes: Route[] = [
     handler: ([id], req, res) =>
       apps.some((app) => app.id === id)
         ? json(res, 200, {
-            points: id === "app-gp" ? AUDIT_HISTORY_POINTS : [],
+            points: auditHistoryFor(
+              id,
+              hasCookie(req, "e2e_audit", "provisional"),
+            ),
           })
         : json(res, 404, errorEnvelope(404, req.url ?? "/", "App not found")),
   },
@@ -3564,6 +4798,18 @@ const routes: Route[] = [
         return json(res, 500, errorEnvelope(500, path));
       }
       if (id === "app-1") return json(res, 200, APP_1_KEYWORD_COUNTRIES);
+      if (id === APP_TICKS_DETAIL.id) {
+        return json(
+          res,
+          200,
+          APP_TICKS_MARKETS.map((country) => ({
+            country,
+            keywordCount: dataset.keywords.filter(
+              (keyword) => keyword.country === country,
+            ).length,
+          })),
+        );
+      }
       json(res, 200, [
         {
           country: dataset.detail.country,
@@ -3641,8 +4887,12 @@ const routes: Route[] = [
       json(res, 200, base);
     },
   },
-  appRoute(/^\/apps\/([^/]+)\/changes$/, (dataset, query) =>
-    isPolishListingOf(dataset, query) ? APP_1_PL_CHANGES : dataset.changes,
+  appRoute(
+    /^\/apps\/([^/]+)\/changes$/,
+    (dataset, query, req) =>
+      changesState(cookieValue(req, CHANGES_STATE_COOKIE)) ??
+      (isPolishListingOf(dataset, query) ? APP_1_PL_CHANGES : dataset.changes),
+    (req) => hasCookie(req, FAIL_CHANGES_COOKIE, "1"),
   ),
   appRoute(/^\/apps\/([^/]+)\/changes\/impact$/, (dataset, _query, req) =>
     dataset.detail.id === APP_GP_CHANGE_IMPACT.appId &&
@@ -3654,12 +4904,14 @@ const routes: Route[] = [
     /^\/apps\/([^/]+)\/competitors\/discovery$/,
     (dataset, _query, req) => {
       countLoggedRequest("discovery", req);
-      return dataset.discovery;
+      return hasCookie(req, CROWDED_COMPETITORS_COOKIE, "1")
+        ? withDiscoveryIcons(dataset.discovery)
+        : dataset.discovery;
     },
   ),
   {
     method: "GET",
-    pattern: /^\/__log\/(discovery|compare)-requests\/([^/]+)$/,
+    pattern: /^\/__log\/(discovery|compare|analysis)-requests\/([^/]+)$/,
     handler: ([kind, token], _req, res) =>
       json(res, 200, { count: loggedRequests.get(`${kind}:${token}`) ?? 0 }),
   },
@@ -3694,7 +4946,23 @@ const routes: Route[] = [
           errorEnvelope(404, path, `Keyword ${keywordId} is not tracked`),
         );
       }
-      json(res, 200, breakdown);
+      json(
+        res,
+        200,
+        id === "app-1" && keywordId === NO_APPS_KEYWORD_ID && hasNoApps(req)
+          ? {
+              ...breakdown,
+              apps: breakdown.apps.map((entry) =>
+                entry.ranking && entry.ranking.position === null
+                  ? {
+                      ...entry,
+                      ranking: { ...entry.ranking, resultCount: 0 },
+                    }
+                  : entry,
+              ),
+            }
+          : breakdown,
+      );
     },
   },
   appRoute(/^\/apps\/([^/]+)\/keywords\/compare$/, (dataset, query, req) => {
@@ -3711,8 +4979,55 @@ const routes: Route[] = [
     };
   }),
 
-  appRoute(/^\/apps\/([^/]+)\/rankings$/, (dataset) => dataset.rankings),
-  appRoute(/^\/apps\/([^/]+)\/serp-movers$/, (dataset) => dataset.serpMovers),
+  appRoute(
+    /^\/apps\/([^/]+)\/rankings$/,
+    (dataset, query, req) => {
+      const base =
+        dataset.detail.id === "app-1" && hasPolishHistory(req)
+          ? { series: [...dataset.rankings.series, PL_HISTORY_SERIES] }
+          : dataset.rankings;
+      return rankingsIn(
+        dataset.detail.id === "app-1" && hasNoApps(req)
+          ? {
+              series: base.series.map((item) =>
+                item.keywordId === NO_APPS_KEYWORD_ID ? NO_APPS_SERIES : item,
+              ),
+            }
+          : base,
+        query,
+      );
+    },
+    (req) => hasCookie(req, RANKINGS_FAIL_COOKIE, "1"),
+  ),
+  {
+    method: "GET",
+    pattern: /^\/apps\/([^/]+)\/serp-movers$/,
+    handler: ([id], req, res) => {
+      const path = req.url ?? "/";
+      if (id === ERROR_ID || hasCookie(req, "e2e-fail-app", "1")) {
+        return json(res, 500, errorEnvelope(500, path));
+      }
+      const dataset = DATASETS[id];
+      if (!dataset) return json(res, 404, errorEnvelope(404, path));
+      if (hasCookie(req, RANKINGS_EDGE_COOKIE, "1")) {
+        return json(res, 200, edgeSerpMovers());
+      }
+      const query = new URL(path, "http://localhost").searchParams;
+      const market = query.get("country");
+      if (market === null) return json(res, 200, dataset.serpMovers);
+      const inMarket = new Set(
+        dataset.keywords
+          .filter((item) => item.country === market && item.active)
+          .map((item) => item.keywordId),
+      );
+      return json(res, 200, {
+        windowDays: dataset.serpMovers.windowDays,
+        items: dataset.serpMovers.items.filter((item) =>
+          inMarket.has(item.keywordId),
+        ),
+      });
+    },
+  },
   {
     method: "GET",
     pattern: /^\/apps\/([^/]+)\/annotations$/,
@@ -3720,6 +5035,9 @@ const routes: Route[] = [
       const path = req.url ?? "/";
       if (id === ERROR_ID) return json(res, 500, errorEnvelope(500, path));
       if (!DATASETS[id]) return json(res, 404, errorEnvelope(404, path));
+      if (hasCookie(req, RANKINGS_EDGE_COOKIE, "1")) {
+        return json(res, 200, { annotations: windowAnnotations() });
+      }
       json(res, 200, {
         annotations: appAnnotations.filter((row) => row.appId === id),
       });
@@ -3769,13 +5087,32 @@ const routes: Route[] = [
       json(res, 200, { reset: true });
     },
   },
-  appRoute(
-    /^\/apps\/([^/]+)\/visibility-history$/,
-    (dataset) => dataset.visibility,
+  withinHistoryRange(
+    appRoute(/^\/apps\/([^/]+)\/visibility-history$/, (dataset, query) =>
+      query.get("compare") === "competitors"
+        ? visibilityComparedFor(dataset, query)
+        : visibilityThrough(dataset.visibility, query.get("to")),
+    ),
+    visibilityHistoryDays,
   ),
   appRoute(
-    /^\/apps\/([^/]+)\/rank-distribution-history$/,
-    (dataset) => dataset.rankDistributionHistory,
+    /^\/apps\/([^/]+)\/competitors\/analysis$/,
+    (dataset, _query, req) => {
+      countLoggedRequest("analysis", req);
+      return analysisOf(
+        dataset,
+        cookieValue(req, GAP_STATE_COOKIE),
+        hasCookie(req, CROWDED_COMPETITORS_COOKIE, "1"),
+      );
+    },
+    (req) => hasCookie(req, FAIL_ANALYSIS_COOKIE, "1"),
+  ),
+  withinHistoryRange(
+    appRoute(
+      /^\/apps\/([^/]+)\/rank-distribution-history$/,
+      (dataset) => dataset.rankDistributionHistory,
+    ),
+    () => QUERY_BOUNDS.historyDays.max,
   ),
   appRoute(
     /^\/apps\/([^/]+)\/category-ranks$/,
@@ -3974,7 +5311,7 @@ const routes: Route[] = [
       const path = req.url ?? "/";
       const home = app.dataset.detail.country;
       const name = APP_STORE_LOCALIZATIONS[app.tag];
-      if (app.tag === keywordFieldLocalizations(home)[0]) {
+      if (app.tag === homeTagOf(id, home)) {
         return json(
           res,
           409,
@@ -3998,6 +5335,66 @@ const routes: Route[] = [
       }
       storeKeywordField(id, app.tag, [], []);
       shippedLocalizations.get(id)?.delete(app.tag);
+      res.writeHead(204).end();
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/apps\/([^/]+)\/keyword-fields\/import$/,
+    handler: ([id], req, res) => {
+      const app = fieldAppFor(id, undefined, req, res);
+      if (!app) return;
+      const path = req.url ?? "/";
+      const home = app.dataset.detail.country;
+      const state = storeImportStates.get(id) ?? "available";
+      if (state === "following") {
+        return json(
+          res,
+          409,
+          errorEnvelope(
+            409,
+            path,
+            "App Store Connect already imports the keyword fields of this app. Stop importing to edit them here again.",
+          ),
+        );
+      }
+      if (state !== "available") {
+        return json(
+          res,
+          409,
+          errorEnvelope(
+            409,
+            path,
+            "Importing the keyword fields needs an active App Store Connect connection. Connect or verify the key in Integrations first.",
+          ),
+        );
+      }
+      storeManagedFields.set(id, KEYWORD_FIELD_UPDATED_AT);
+      storeImportStates.set(id, "following");
+      json(res, 200, localizationsOf(id, home));
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/apps\/([^/]+)\/keyword-fields\/import$/,
+    handler: ([id], req, res) => {
+      const app = fieldAppFor(id, undefined, req, res);
+      if (!app) return;
+      const path = req.url ?? "/";
+      const state = storeImportStates.get(id) ?? "available";
+      if (state !== "following" && state !== "paused") {
+        return json(
+          res,
+          404,
+          errorEnvelope(
+            404,
+            path,
+            "This app does not follow App Store Connect",
+          ),
+        );
+      }
+      storeManagedFields.delete(id);
+      storeImportStates.set(id, "available");
       res.writeHead(204).end();
     },
   },
@@ -4141,6 +5538,70 @@ const routes: Route[] = [
     },
   },
   {
+    method: "GET",
+    pattern: /^\/apps\/([^/]+)\/localizations\/([^/]+)\/targets$/,
+    handler: ([id, localization], req, res) => {
+      const dataset = targetsDataset(id, localization, req, res);
+      if (!dataset) return;
+      json(
+        res,
+        200,
+        listingTargetsOf({
+          id,
+          localization,
+          home: dataset.detail.country,
+          keywords: dataset.keywords,
+        }),
+      );
+    },
+  },
+  {
+    method: "PUT",
+    pattern: /^\/apps\/([^/]+)\/localizations\/([^/]+)\/targets$/,
+    handler: ([id, localization], req, res) => {
+      withBody<ListingTargetsRequest>(req, res, (body) => {
+        const dataset = targetsDataset(id, localization, req, res);
+        if (!dataset) return;
+        const answer = saveListingTargetsOf(
+          {
+            id,
+            localization,
+            home: dataset.detail.country,
+            keywords: dataset.keywords,
+          },
+          body,
+          hasCookie(req, TARGETS_FULL_COOKIE, "1"),
+        );
+        if (answer.status === 400) {
+          return json(
+            res,
+            400,
+            errorEnvelope(400, req.url ?? "/", answer.message),
+          );
+        }
+        json(res, 200, answer.body);
+      });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/__seed\/listing-targets\/([^/]+)\/([^/]+)$/,
+    handler: ([id, localization], req, res) => {
+      withBody<{ slots: string[] }>(req, res, ({ slots }) => {
+        seedListingTargets(id, localization, slots);
+        json(res, 200, { seeded: true });
+      });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/__reset\/listing-targets\/([^/]+)$/,
+    handler: ([id], _req, res) => {
+      resetListingTargets(id);
+      json(res, 200, { reset: true });
+    },
+  },
+  {
     method: "POST",
     pattern: /^\/__seed\/localizations\/([^/]+)$/,
     handler: ([id], req, res) => {
@@ -4166,13 +5627,22 @@ const routes: Route[] = [
     pattern: /^\/__log\/field-requests\/([^/]+)$/,
     handler: ([id], _req, res) => json(res, 200, fieldRequests.get(id) ?? []),
   },
-  appRoute(
-    /^\/apps\/([^/]+)\/ratings-history$/,
-    (dataset) => dataset.ratingsHistory,
+  withinHistoryRange(
+    appRoute(
+      /^\/apps\/([^/]+)\/ratings-history$/,
+      (dataset, _query, req) =>
+        RATINGS_HISTORY_SETS[cookieValue(req, RATINGS_HISTORY_COOKIE) ?? ""] ??
+        dataset.ratingsHistory,
+      (req) =>
+        hasCookie(req, RIVALS_FAILING_COOKIE, "1") &&
+        BENCHMARK_RIVAL_PATH.test(req.url ?? ""),
+    ),
+    () => QUERY_BOUNDS.snapshotHistoryDays.max,
   ),
   appRoute(
     /^\/apps\/([^/]+)\/reviews\/histogram$/,
     (dataset) => dataset.ratingsHistogram,
+    (req) => hasCookie(req, HISTOGRAM_FAILING_COOKIE, "1"),
   ),
   appRoute(
     /^\/apps\/([^/]+)\/reviews\/themes$/,
@@ -4364,7 +5834,9 @@ const routes: Route[] = [
     handler: (_p, req, res) => {
       const activity = actionsUngenerated(req)
         ? EMPTY_ACTION_ACTIVITY
-        : ACTION_ACTIVITY;
+        : actionsCrowded(req)
+          ? SPARSE_ACTION_ACTIVITY
+          : ACTION_ACTIVITY;
       const token = cookieValue(req, "e2e_activity_hold");
       if (!token) return json(res, 200, activity);
       void activityHold(token).promise.then(() => json(res, 200, activity));
@@ -4404,7 +5876,7 @@ const routes: Route[] = [
     method: "GET",
     pattern: /^\/actions\/([^/]+)$/,
     handler: (params, req, res) => {
-      const action = actions.find((row) => row.id === params[0]);
+      const action = actionRows(req).find((row) => row.id === params[0]);
       if (!action) return json(res, 404, errorEnvelope(404, req.url ?? "/"));
       json(res, 200, actionDetail(action));
     },
@@ -4423,7 +5895,7 @@ const routes: Route[] = [
           conflicts: [],
         };
         for (const id of body.ids) {
-          const action = actions.find((row) => row.id === id);
+          const action = actionRows(req).find((row) => row.id === id);
           if (!action) {
             result.missing.push(id);
           } else if (action.status === "RESOLVED" && body.status !== "OPEN") {
@@ -4443,7 +5915,7 @@ const routes: Route[] = [
     handler: (params, req, res) => {
       withBody<ActionTransitionBody>(req, res, (body) => {
         const path = req.url ?? "/";
-        const action = actions.find((row) => row.id === params[0]);
+        const action = actionRows(req).find((row) => row.id === params[0]);
         if (!action) return json(res, 404, errorEnvelope(404, path));
         if (action.id === "act-degraded") {
           return json(res, 500, errorEnvelope(500, path));
@@ -4518,6 +5990,25 @@ const routes: Route[] = [
               field: "screenshotImages",
               before: "8 screenshots",
               after: "8 screenshots, reordered",
+            },
+            {
+              field: "inAppEvents",
+              before: null,
+              after: null,
+              detail: {
+                kind: "events",
+                added: [
+                  {
+                    appEventId: "e1",
+                    title: "Double XP weekend",
+                    kind: "SPECIAL_EVENT",
+                    badge: "AVAILABLE",
+                    startsAt: "2026-11-20T00:00:00.000Z",
+                    endsAt: "2026-11-27T00:00:00.000Z",
+                  },
+                ],
+                removed: [],
+              },
             },
           ],
           country: "us",

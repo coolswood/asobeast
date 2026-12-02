@@ -1,34 +1,27 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Store } from '@prisma/client';
-import {
-  KeywordScope,
-  RANK_DEPTH,
-  RankingSeries,
-  SERP_DEPTH,
-} from '@asobeast/shared';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma, Store } from '@prisma/client';
+import { KeywordScope, RankingSeries } from '@asobeast/shared';
 import { CollectionEligibility } from '../auth/collection-eligibility.service';
 import { CrossTenantAccess } from '../common/tenancy/cross-tenant-access';
 import { WorkspaceContext } from '../common/tenancy/workspace-context';
 import { PrismaService } from '../prisma/prisma.service';
-import { ImplausibleResultError } from '../store-providers/errors';
-import {
-  askAgainWhileEmpty,
-  EMPTY_ANSWER_RETRIES,
-  isImplausiblyEmpty,
-  settleOnLastAttempt,
-} from '../store-providers/result-plausibility';
-import { StoreProviderRegistry } from '../store-providers/store-provider.registry';
-import { SearchItem } from '../store-providers/types';
 import { RankingHistoryQueryDto } from './dto/ranking-history-query.dto';
 import { CompetitorCapture, RankCapture } from './rank-milestones';
 import { RankingAlertsService } from './ranking-alerts.service';
 import { DAY_MS, toDateKey, utcToday } from './rankings.support';
+import {
+  positionsByStoreAppId,
+  PreviouslyRanked,
+  reachedDepth,
+  recheckCandidates,
+  SerpCapture,
+} from './serp-capture';
 import { SerpSnapshotDay } from './serp-movers';
+import { topTenOf } from './top-ten';
 
 const HISTORY_DAYS = 30;
 
-interface RankedApp {
-  storeAppId: string;
+interface RankedApp extends PreviouslyRanked {
   workspaceId: string;
 }
 
@@ -48,17 +41,17 @@ interface RecordInput {
   keyword: KeywordScope;
   date: Date;
   positionByStoreAppId: Map<string, number>;
+  depth: number;
+  resultCount: number | null;
   primaryNames: Map<string, string | null>;
   competitorsOf: Map<string, CompetitorRef[]>;
 }
 
 @Injectable()
 export class RankingsService {
-  private readonly logger = new Logger(RankingsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly registry: StoreProviderRegistry,
+    private readonly capture: SerpCapture,
     private readonly rankingAlerts: RankingAlertsService,
     private readonly workspace: WorkspaceContext,
     private readonly crossTenant: CrossTenantAccess,
@@ -74,10 +67,11 @@ export class RankingsService {
       return;
     }
 
+    const date = utcToday();
     const tracked =
       await this.crossTenant.becauseThisWorkIsNotOwnedByOneWorkspace(
         'one search serves every workspace tracking the phrase in that market',
-        () => this.trackedApps(keywordId, keyword.store),
+        () => this.trackedApps(keywordId, keyword.store, date),
       );
     const { apps, primaryNames, competitorsOf } = await this.collectableFor(
       tracked,
@@ -87,38 +81,22 @@ export class RankingsService {
       return;
     }
 
-    const results = await this.search(keyword, finalAttempt);
-    if (!results) return;
+    const answer = await this.capture.search(
+      keyword,
+      finalAttempt,
+      recheckCandidates(apps.values()),
+    );
+    if (!answer) return;
+    const { results, resultCount } = answer;
 
-    const positionByStoreAppId = new Map<string, number>();
-    results.forEach((item, index) => {
-      if (!positionByStoreAppId.has(item.storeAppId)) {
-        positionByStoreAppId.set(item.storeAppId, index + 1);
-      }
-    });
-
-    const date = utcToday();
-    const entries = results.slice(0, SERP_DEPTH).map((item, index) => ({
-      keywordId,
-      date,
-      position: index + 1,
-      storeAppId: item.storeAppId,
-      title: item.title,
-      developer: item.developer ?? null,
-      iconUrl: item.iconUrl ?? null,
-      ratingAvg: item.ratingAvg ?? null,
-      ratingCount: item.ratingCount ?? null,
-    }));
+    const positionByStoreAppId = positionsByStoreAppId(results);
+    const depth = reachedDepth(results);
     const baseline = await this.rankingAlerts.entrantBaseline(keywordId, date);
-
-    await this.prisma.withTransaction(async (tx) => {
-      await tx.serpEntry.deleteMany({ where: { keywordId, date } });
-      await tx.serpEntry.createMany({ data: entries });
-    });
+    const entries = await this.capture.store(keywordId, date, results);
 
     const today: SerpSnapshotDay = {
       date: toDateKey(date),
-      entries: entries.map(({ position, storeAppId, title }) => ({
+      entries: topTenOf(entries).map(({ position, storeAppId, title }) => ({
         position,
         storeAppId,
         title,
@@ -132,6 +110,8 @@ export class RankingsService {
           keyword,
           date,
           positionByStoreAppId,
+          depth,
+          resultCount,
           primaryNames,
           competitorsOf,
         });
@@ -143,45 +123,6 @@ export class RankingsService {
         }
       });
     }
-  }
-
-  private async search(
-    keyword: KeywordScope,
-    finalAttempt: boolean,
-  ): Promise<SearchItem[] | null> {
-    const provider = this.registry.get(keyword.store);
-    const ask = () =>
-      provider.search(keyword.text, keyword.country, RANK_DEPTH);
-    const results = await ask();
-    if (results.length > 0) return results;
-
-    const today = utcToday();
-    const lastRanked = await this.prisma.serpEntry.findFirst({
-      where: { keywordId: keyword.id, date: { lt: today } },
-      orderBy: { date: 'desc' },
-      select: { date: true },
-    });
-    if (
-      !lastRanked ||
-      !isImplausiblyEmpty({
-        resultCount: 0,
-        lastSeenOn: lastRanked.date,
-        today,
-      })
-    ) {
-      return results;
-    }
-    const retries = EMPTY_ANSWER_RETRIES[keyword.store];
-    const again = await askAgainWhileEmpty(ask, retries, results);
-    if (again.length > 0) return again;
-    return settleOnLastAttempt(
-      new ImplausibleResultError(
-        keyword.store,
-        `"${keyword.text}" returned no results in ${keyword.country} but ranked apps on ${toDateKey(lastRanked.date)}`,
-        { retryable: retries > 0 },
-      ),
-      { finalAttempt, logger: this.logger, next: 'check', settled: null },
-    );
   }
 
   private async collectableFor(
@@ -207,7 +148,15 @@ export class RankingsService {
   }
 
   private async recordPositions(input: RecordInput): Promise<void> {
-    const { owned, keyword, date, positionByStoreAppId, primaryNames } = input;
+    const {
+      owned,
+      keyword,
+      date,
+      positionByStoreAppId,
+      depth,
+      resultCount,
+      primaryNames,
+    } = input;
     const captures = new Map<string, RankCapture>();
     for (const [appId, { storeAppId, workspaceId }] of owned) {
       const position = positionByStoreAppId.get(storeAppId) ?? null;
@@ -223,9 +172,10 @@ export class RankingsService {
           keywordId: keyword.id,
           date,
           position,
-          depth: RANK_DEPTH,
+          depth,
+          resultCount,
         },
-        update: { position, depth: RANK_DEPTH },
+        update: { position, depth, resultCount },
       });
 
       const changed = existing === null || existing.position !== position;
@@ -235,7 +185,7 @@ export class RankingsService {
           { id: appId, name: primaryNames.get(appId) ?? null },
           keyword,
           date,
-          { position, depth: RANK_DEPTH },
+          { position, depth, resultCount },
         );
       }
     }
@@ -258,7 +208,8 @@ export class RankingsService {
         app: { id: appId, name: input.primaryNames.get(appId) ?? null },
         keyword: input.keyword,
         date: input.date,
-        depth: RANK_DEPTH,
+        depth: input.depth,
+        resultCount: input.resultCount,
         capture,
         competitors,
       });
@@ -268,7 +219,12 @@ export class RankingsService {
   private async trackedApps(
     keywordId: string,
     store: Store,
+    date: Date,
   ): Promise<TrackedApps> {
+    const previousCheck = {
+      where: { keywordId, date: new Date(date.getTime() - DAY_MS) },
+      select: { position: true },
+    } satisfies Prisma.App$rankingsArgs;
     const tracked = await this.prisma.trackedKeyword.findMany({
       where: { keywordId, active: true, app: { store } },
       select: {
@@ -278,12 +234,14 @@ export class RankingsService {
             name: true,
             storeAppId: true,
             workspaceId: true,
+            rankings: previousCheck,
             competitors: {
               select: {
                 id: true,
                 name: true,
                 storeAppId: true,
                 workspaceId: true,
+                rankings: previousCheck,
               },
             },
           },
@@ -295,20 +253,14 @@ export class RankingsService {
     const primaryNames = new Map<string, string | null>();
     const competitorsOf = new Map<string, CompetitorRef[]>();
     for (const { app } of tracked) {
-      apps.set(app.id, {
-        storeAppId: app.storeAppId,
-        workspaceId: app.workspaceId,
-      });
+      apps.set(app.id, rankedApp(app));
       primaryNames.set(app.id, app.name);
       competitorsOf.set(
         app.id,
         app.competitors.map(({ id, name }) => ({ id, name })),
       );
       for (const competitor of app.competitors) {
-        apps.set(competitor.id, {
-          storeAppId: competitor.storeAppId,
-          workspaceId: competitor.workspaceId,
-        });
+        apps.set(competitor.id, rankedApp(competitor));
       }
     }
     return { apps, primaryNames, competitorsOf };
@@ -333,7 +285,8 @@ export class RankingsService {
     const tracked = await this.prisma.trackedKeyword.findMany({
       where: {
         appId,
-        ...(requested ? { keywordId: { in: requested } } : { active: true }),
+        ...trackedScope(requested, query.includePaused),
+        ...(query.country ? { keyword: { country: query.country } } : {}),
       },
       orderBy: { createdAt: 'asc' },
       select: {
@@ -346,7 +299,12 @@ export class RankingsService {
             rankings: {
               where: { appId, date: { gte: from, lte: to } },
               orderBy: { date: 'asc' },
-              select: { date: true, position: true, depth: true },
+              select: {
+                date: true,
+                position: true,
+                depth: true,
+                resultCount: true,
+              },
             },
           },
         },
@@ -363,6 +321,7 @@ export class RankingsService {
           date: toDateKey(ranking.date),
           position: ranking.position,
           depth: ranking.depth,
+          resultCount: ranking.resultCount,
         })),
       })),
     };
@@ -379,6 +338,16 @@ export class RankingsService {
   }
 }
 
+const rankedApp = (app: {
+  storeAppId: string;
+  workspaceId: string;
+  rankings: { position: number | null }[];
+}): RankedApp => ({
+  storeAppId: app.storeAppId,
+  workspaceId: app.workspaceId,
+  previousPosition: app.rankings[0]?.position ?? null,
+});
+
 function groupByWorkspace(
   apps: Map<string, RankedApp>,
 ): Map<string, Map<string, RankedApp>> {
@@ -389,4 +358,12 @@ function groupByWorkspace(
     grouped.set(app.workspaceId, owned);
   }
   return grouped;
+}
+
+function trackedScope(
+  requested: string[] | undefined,
+  includePaused: boolean | undefined,
+): Prisma.TrackedKeywordWhereInput {
+  if (requested) return { keywordId: { in: requested } };
+  return includePaused ? {} : { active: true };
 }

@@ -28,12 +28,21 @@ import {
 } from './subscription-state';
 import { StripeService } from './stripe.service';
 import { effectOf } from './subscription-status';
+import { FirstPayment } from './first-payment';
+import { TrialStarts, isRefusedTrial, notRefusedTrial } from './trial-starts';
 import { belongsToWorkspace } from './workspace-link';
 
 const RECONCILE_JUSTIFICATION =
   'reconciliation compares every workspace against the billing provider';
 
 type Outcome = 'corrected' | 'agreed' | 'unreachable';
+
+const nothingReconciled = (): BillingReconcileReport => ({
+  checked: 0,
+  corrected: 0,
+  orphanSubscriptions: [],
+  unreconciled: [],
+});
 
 @Injectable()
 export class BillingReconciler {
@@ -45,6 +54,8 @@ export class BillingReconciler {
     private readonly prisma: PrismaService,
     private readonly crossTenant: CrossTenantAccess,
     @InjectQueue(QUEUES.BILLING) private readonly queue: Queue,
+    private readonly trialStarts: TrialStarts,
+    private readonly firstPayment: FirstPayment,
   ) {}
 
   reconcile(): Promise<BillingReconcileReport> {
@@ -67,7 +78,9 @@ export class BillingReconciler {
         if (!workspace) throw new NotFoundException('Workspace not found');
         await this.prices.refreshIfStale();
 
-        const outcome = await this.attempt(workspace, sessionId);
+        const outcome = this.stripe.enabled
+          ? await this.attempt(workspace, sessionId)
+          : 'agreed';
         if (outcome === 'unreachable') {
           throw new ServiceUnavailableException(
             'Stripe could not be reached, so this workspace keeps the plan it already has. Try again shortly.',
@@ -84,14 +97,7 @@ export class BillingReconciler {
   }
 
   private async sweep(): Promise<BillingReconcileReport> {
-    if (!this.stripe.enabled) {
-      return {
-        checked: 0,
-        corrected: 0,
-        orphanSubscriptions: [],
-        unreconciled: [],
-      };
-    }
+    if (!this.stripe.enabled) return nothingReconciled();
 
     const known = await this.prisma.workspace.findMany({
       where: {
@@ -144,9 +150,11 @@ export class BillingReconciler {
     sessionId?: string,
   ): Promise<Outcome> {
     try {
-      return (await this.correct(workspace, sessionId))
-        ? 'corrected'
-        : 'agreed';
+      const subscription = await this.desiredSubscription(workspace, sessionId);
+      const corrected = subscription
+        ? await this.correct(workspace, subscription)
+        : await this.revokeUnknownSubscription(workspace);
+      return corrected ? 'corrected' : 'agreed';
     } catch (error) {
       this.logger.error(
         `workspace ${workspace.id} could not be reconciled against Stripe, so it keeps ${workspace.plan}: ${reasonOf(error)}`,
@@ -157,37 +165,56 @@ export class BillingReconciler {
 
   private async correct(
     workspace: Workspace,
-    sessionId?: string,
+    subscription: Stripe.Subscription,
   ): Promise<boolean> {
-    const desired = await this.desiredState(workspace, sessionId);
-    if (!desired) return this.revokeUnknownSubscription(workspace);
-
-    if (matches(workspace, desired)) return false;
-
-    this.logger.error(
-      `workspace ${workspace.id} drifted from Stripe: local ${workspace.plan}/${workspace.subscriptionStatus ?? 'none'}, Stripe ${desired.plan}/${desired.status}`,
+    if (isRefusedTrial(workspace, subscription)) return false;
+    const drifted = await this.align(workspace, subscription, (desired) =>
+      this.logger.error(
+        `workspace ${workspace.id} drifted from Stripe: local ${workspace.plan}/${workspace.subscriptionStatus ?? 'none'}, Stripe ${desired.plan}/${desired.status}`,
+      ),
     );
-    await this.prisma.workspace.update({
-      where: { id: workspace.id },
-      data: projectionOf(desired),
-    });
+    const settlement = await this.trialStarts.settle(workspace, subscription);
+    return drifted || settlement.outcome === 'refused';
+  }
+
+  private async align(
+    workspace: Workspace,
+    subscription: Stripe.Subscription,
+    announce: (desired: SubscriptionState) => void,
+  ): Promise<boolean> {
+    const firstPaidAt = await this.firstPayment.record(workspace, subscription);
+    const desired = stateFrom(subscription, this.prices, firstPaidAt !== null);
+    if (matches(workspace, desired)) return false;
+    announce(desired);
+    await this.project(workspace, desired);
     return true;
   }
 
-  private async desiredState(
+  private async project(
+    workspace: Workspace,
+    desired: SubscriptionState,
+  ): Promise<void> {
+    const { count } = await this.prisma.workspace.updateMany({
+      where: { id: workspace.id, ...notRefusedTrial(desired.subscriptionId) },
+      data: projectionOf(desired, workspace, new Date()),
+    });
+    if (count === 0) {
+      this.logger.warn(
+        `workspace ${workspace.id} was not projected onto subscription ${desired.subscriptionId}, because its trial was refused or the row is gone`,
+      );
+    }
+  }
+
+  private async desiredSubscription(
     workspace: Workspace,
     sessionId?: string,
-  ): Promise<SubscriptionState | null> {
+  ): Promise<Stripe.Subscription | null> {
     const completed = sessionId
       ? await this.completedSubscription(workspace, sessionId)
       : null;
     const stored = completed ?? (await this.storedSubscription(workspace));
-    const subscription = stillHeld(stored)
-      ? stored
-      : ((await this.adoptableSubscription(workspace)) ?? stored);
-    if (!subscription) return null;
-
-    return stateFrom(subscription, this.prices);
+    if (stillHeld(stored)) return stored;
+    return (await this.adoptableSubscription(workspace)) ?? stored;
   }
 
   private async completedSubscription(
@@ -330,7 +357,9 @@ const ACTIVE_ENOUGH = new Set<Stripe.Subscription.Status>([
 ]);
 
 function stillHeld(subscription: Stripe.Subscription | null): boolean {
-  return subscription !== null && effectOf(subscription.status) !== 'gone';
+  return (
+    subscription !== null && effectOf(subscription.status, true) !== 'gone'
+  );
 }
 
 function claimsSubscription(workspace: Workspace): boolean {

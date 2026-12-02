@@ -1,12 +1,19 @@
 import type { Page } from "@playwright/test";
 import type { AppLocalizationsResult } from "@asobeast/shared";
 import { contrastViolations, THEMES } from "./contrast-check.mts";
-import { APP_RIVAL_ID, type LocalizationSeed } from "./fixtures.mts";
+import {
+  APP_DE_ENGLISH_ID,
+  APP_DE_US_ENGLISH_ID,
+  APP_PL_NATIVE_ID,
+  APP_RIVAL_ID,
+  type LocalizationSeed,
+} from "./fixtures.mts";
 import {
   expectContains,
   expectFitsViewport,
   settleAnimations,
 } from "./dialog.mts";
+import { hydrated } from "./hydrated.mts";
 import {
   fieldRequests,
   LOCALES_APP,
@@ -36,16 +43,26 @@ test("replaces the storefront card with the app store localizations section", as
 
   const section = page.getByRole("region", { name: SECTION });
   await expect(page.getByRole("heading", { level: 2 })).toHaveText([
-    "Screenshot captions",
-    SECTION,
+    "Metadata",
+    "Coverage by field",
     "Keyword coverage",
+    SECTION,
+    "Screenshot captions",
   ]);
   await expect(
     page.getByRole("region", { name: "Storefront localizations" }),
   ).toHaveCount(0);
+  await section
+    .getByRole("button", { name: "About App Store localizations" })
+    .click();
   await expect(
-    section.getByText("A keyword field belongs to a language"),
+    page
+      .getByRole("dialog", { name: "A keyword field belongs to a language" })
+      .getByText(
+        "Search in every storefront on its list reads it, and words combine only within one localization.",
+      ),
   ).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(
     section.getByRole("link", { name: /Apple.s localization table/ }),
   ).toHaveAttribute("href", APPLE_URL);
@@ -243,7 +260,7 @@ test.describe("on the locale lab", () => {
     const html = await page.request
       .get(LOCALES_METADATA)
       .then((response) => response.text());
-    expect(html).toContain("A keyword field belongs to a language");
+    expect(html).toContain("Each localization has its own");
     await seedLocalizations(page.request, LOCALES_APP);
 
     const requested: string[] = [];
@@ -306,6 +323,7 @@ test.describe("on the locale lab", () => {
     await expect(
       page.getByRole("heading", { name: "Keyword coverage" }),
     ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeVisible();
     await expect(page.getByRole("region", { name: SECTION })).toHaveCount(0);
     await expect(
       page.getByText("Localizations could not be loaded"),
@@ -1064,7 +1082,11 @@ test.describe("on the locale lab", () => {
       await seedLocalizations(page.request, LOCALES_APP, { markets: ["de"] });
       await page.goto(LOCALES_METADATA);
 
-      await unlisted(page).getByRole("button", { name: "Add German" }).click();
+      await (
+        await hydrated(
+          unlisted(page).getByRole("button", { name: "Add German" }),
+        )
+      ).click();
 
       await expect(page.getByText("Added German")).toBeVisible();
       await expect(page).toHaveURL(/fieldLocale=de(&|$)/);
@@ -1099,7 +1121,7 @@ test.describe("on the locale lab", () => {
       await page.goto(LOCALES_METADATA);
       const add = unlisted(page).getByRole("button", { name: "Add German" });
 
-      await add.focus();
+      await (await hydrated(add)).focus();
       await expect(add).toBeFocused();
       await page.keyboard.press("Enter");
 
@@ -1112,7 +1134,9 @@ test.describe("on the locale lab", () => {
     const dialog = (page: Page) => page.getByRole("dialog");
 
     const openAdd = async (page: Page) => {
-      await page.getByRole("button", { name: "Add localization" }).click();
+      await (
+        await hydrated(page.getByRole("button", { name: "Add localization" }))
+      ).click();
       await expect(
         page.getByRole("dialog", { name: "Add a localization" }),
       ).toBeVisible();
@@ -1312,7 +1336,11 @@ test.describe("on the locale lab", () => {
       });
       await page.goto(`${LOCALES_METADATA}?fieldLocale=es-MX`);
 
-      await page.getByRole("button", { name: "Remove localization" }).click();
+      await (
+        await hydrated(
+          page.getByRole("button", { name: "Remove localization" }),
+        )
+      ).click();
       const confirm = page.getByRole("alertdialog", {
         name: "Remove Spanish (Mexico)?",
       });
@@ -1370,7 +1398,7 @@ test.describe("on the locale lab", () => {
     test("finds localizations the store proves", async ({ page }) => {
       await page.goto(LOCALES_METADATA);
 
-      await find(page).click();
+      await (await hydrated(find(page))).click();
 
       await expect(page.getByText("Queued · localizations")).toBeVisible();
       await expect(
@@ -1391,7 +1419,7 @@ test.describe("on the locale lab", () => {
     }) => {
       await page.goto(LOCALES_METADATA);
 
-      await find(page).click();
+      await (await hydrated(find(page))).click();
 
       const matrix = page.getByRole("table", {
         name: "Which of your markets read each localization",
@@ -1409,11 +1437,11 @@ test.describe("on the locale lab", () => {
       page,
     }) => {
       await page.goto(LOCALES_METADATA);
-      await find(page).click();
+      await (await hydrated(find(page))).click();
       await expect(page.getByText("Queued · localizations")).toBeVisible();
       await page.reload();
 
-      await find(page).click();
+      await (await hydrated(find(page))).click();
 
       await expect(
         page.getByText(
@@ -1429,7 +1457,7 @@ test.describe("on the locale lab", () => {
       await seedCookies(page.context(), { detect_refused: "1" });
       await page.goto(LOCALES_METADATA);
 
-      await find(page).click();
+      await (await hydrated(find(page))).click();
 
       await expect(page.getByText(/Refresh limit reached/)).toBeVisible();
     });
@@ -1448,7 +1476,7 @@ test.describe("on the locale lab", () => {
       );
       await page.goto(LOCALES_METADATA);
 
-      await find(page).click();
+      await (await hydrated(find(page))).click();
 
       await expect(find(page)).toBeDisabled();
       release();
@@ -1456,4 +1484,81 @@ test.describe("on the locale lab", () => {
       await expect(find(page)).toBeEnabled();
     });
   });
+});
+
+test("shows the polish home localization of a native only app", async ({
+  page,
+}) => {
+  await page.goto(`/apps/${APP_PL_NATIVE_ID}/metadata?fieldLocale=pl`);
+
+  const polish = localizationItem(page, "Polish");
+  await expect(polish.trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    polish.panel.getByRole("button", { name: "Remove localization" }),
+  ).toHaveCount(0);
+  await expect(localizationItem(page, "English (U.K.)").trigger).toHaveCount(0);
+});
+
+test("shows the english home localization of an english app from germany", async ({
+  page,
+}) => {
+  await page.goto(`/apps/${APP_DE_ENGLISH_ID}/metadata?fieldLocale=en-GB`);
+
+  const english = localizationItem(page, "English (U.K.)");
+  await expect(english.trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    english.panel.getByRole("button", { name: "Remove localization" }),
+  ).toHaveCount(0);
+  await expect(localizationItem(page, "German").trigger).toHaveCount(0);
+});
+
+const UNLISTED_HOME =
+  /The DE storefront does not list English \(U\.S\.\)\. It shows this listing by default/;
+
+test("explains a home localization the home storefront does not list", async ({
+  page,
+}) => {
+  await page.goto(`/apps/${APP_DE_US_ENGLISH_ID}/metadata?fieldLocale=en-US`);
+
+  const english = localizationItem(page, "English (U.S.)");
+  await expect(english.trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(english.trigger).toContainText("DE · Default");
+  await expect(
+    english.panel.getByRole("button", { name: "Remove localization" }),
+  ).toHaveCount(0);
+  await expect(english.panel.getByText(UNLISTED_HOME)).toBeVisible();
+  await expect(localizationItem(page, "German").trigger).toHaveCount(0);
+
+  const british = localizationItem(page, "English (U.K.)");
+  await expect(british.trigger).toContainText("Detected");
+  await british.trigger.click();
+  await expect(british.panel.getByText(UNLISTED_HOME)).toHaveCount(0);
+});
+
+test("says nothing more for a home localization its storefront lists", async ({
+  page,
+}) => {
+  await page.goto(`/apps/${APP_DE_ENGLISH_ID}/metadata?fieldLocale=en-GB`);
+  await expect(
+    localizationItem(page, "English (U.K.)").trigger,
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText(/storefront does not list/)).toHaveCount(0);
+
+  await page.goto(`/apps/${APP_PL_NATIVE_ID}/metadata?fieldLocale=pl`);
+  await expect(localizationItem(page, "Polish").trigger).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(page.getByText(/storefront does not list/)).toHaveCount(0);
+});
+
+test("loads the keywords page of an app whose home its storefront does not list", async ({
+  page,
+}) => {
+  await page.goto(`/apps/${APP_DE_US_ENGLISH_ID}/keywords`);
+
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Family Lab" }),
+  ).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText("Try again");
 });

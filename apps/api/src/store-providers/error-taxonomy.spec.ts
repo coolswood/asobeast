@@ -1,14 +1,17 @@
-import { Store } from '@prisma/client';
+import { ProxyOutcome, Store } from '@prisma/client';
 import { AppStoreLib } from './app-store.lib';
 import { AppStoreProvider } from './app-store.provider';
+import { classifyFailure } from './egress/proxy-outcome';
 import {
   StoreAppNotFoundError,
   StoreNotSupportedError,
+  StorePoolBusyError,
   StoreRequestError,
 } from './errors';
 import { NotFoundError, ParseError } from '@mradex77/google-play-scraper';
 import { GooglePlayLib } from './google-play.lib';
 import { GooglePlayProvider } from './google-play.provider';
+import { withinStoreDeadline } from './store-deadline';
 import { StoreProviderRegistry } from './store-provider.registry';
 
 const APP_STORE_ATTEMPTS = 3;
@@ -35,7 +38,6 @@ const makeAppStoreLib = (
   page: jest.fn().mockResolvedValue(''),
   search: jest.fn(),
   suggest: jest.fn(),
-  similar: jest.fn(),
   list: jest.fn(),
   reviews: jest.fn(),
   developer: jest.fn(),
@@ -85,6 +87,7 @@ describe('provider error taxonomy', () => {
       expect((error as StoreRequestError).store).toBe(Store.APP_STORE);
       expect((error as StoreRequestError).method).toBe('getApp');
       expect((error as StoreRequestError).causeMessage).toBe(cause.message);
+      expect((error as StoreRequestError).cause).toBe(cause);
     });
 
     it('separates a missing app from an upstream failure', async () => {
@@ -207,6 +210,7 @@ describe('provider error taxonomy', () => {
       expect((error as StoreRequestError).causeMessage).toBe(
         `${cause.name}: ${cause.message}`,
       );
+      expect((error as StoreRequestError).cause).toBe(cause);
     });
 
     it('separates a missing app from an upstream failure', async () => {
@@ -261,5 +265,304 @@ describe('provider error taxonomy', () => {
         StoreNotSupportedError,
       );
     });
+  });
+});
+
+describe('StoreAppNotFoundError', () => {
+  it('names the storefront for the operator when it is known', () => {
+    expect(
+      new StoreAppNotFoundError(Store.GOOGLE_PLAY, 'com.example', 'us').message,
+    ).toBe('GOOGLE_PLAY has no app com.example in us');
+    expect(new StoreAppNotFoundError(Store.APP_STORE, '1').message).toBe(
+      'APP_STORE has no app 1',
+    );
+  });
+
+  it('tells a person the storefront when it is known', () => {
+    expect(
+      new StoreAppNotFoundError(Store.GOOGLE_PLAY, 'com.example', 'de')
+        .userMessage,
+    ).toBe('Google Play has no app com.example in Germany.');
+    expect(
+      new StoreAppNotFoundError(Store.GOOGLE_PLAY, 'com.example').userMessage,
+    ).toBe('Google Play has no app com.example.');
+  });
+
+  it.each(['not a code', 'qz'])(
+    'keeps a storefront code it cannot name as it is (%s)',
+    (country) => {
+      expect(
+        new StoreAppNotFoundError(Store.APP_STORE, '1', country).userMessage,
+      ).toBe(`The App Store has no app 1 in ${country}.`);
+    },
+  );
+
+  it('carries the storefront both providers looked in', async () => {
+    jest.useFakeTimers();
+    const appStore = new AppStoreProvider(
+      makeAppStoreLib({ app: jest.fn().mockRejectedValue(NOT_FOUND_ERROR) }),
+    );
+    const play = new GooglePlayProvider(
+      makeGooglePlayLib({
+        app: jest.fn().mockRejectedValue(PLAY_NOT_FOUND_ERROR),
+      }),
+    );
+
+    const errors = Promise.all([
+      appStore.getApp('1', 'de').catch((error: unknown) => error),
+      play.getApp('com.example', 'jp').catch((error: unknown) => error),
+    ]);
+    await jest.runAllTimersAsync();
+    const [apple, google] = await errors;
+    jest.useRealTimers();
+
+    expect((apple as StoreAppNotFoundError).message).toBe(
+      'APP_STORE has no app 1 in de',
+    );
+    expect((google as StoreAppNotFoundError).message).toBe(
+      'GOOGLE_PLAY has no app com.example in jp',
+    );
+  });
+
+  it('trusts no not found answer the deadline cut short, on either store', async () => {
+    const appStore = new AppStoreProvider(
+      makeAppStoreLib({ app: jest.fn().mockRejectedValue(NOT_FOUND_ERROR) }),
+    );
+    const play = new GooglePlayProvider(
+      makeGooglePlayLib({
+        app: jest.fn().mockRejectedValue(PLAY_NOT_FOUND_ERROR),
+      }),
+    );
+
+    const [apple, google] = await Promise.all([
+      withinStoreDeadline(
+        () => appStore.getApp('1', 'us').catch((error: unknown) => error),
+        50,
+      ),
+      withinStoreDeadline(
+        () => play.getApp('com.example', 'us').catch((error: unknown) => error),
+        50,
+      ),
+    ]);
+
+    expect(apple).toBeInstanceOf(StoreRequestError);
+    expect(google).toBeInstanceOf(StoreRequestError);
+  });
+});
+
+describe('store failure reasons', () => {
+  const TURNED_AWAY =
+    'Google Play turned the request away for now. Try again in a few minutes.';
+
+  const failedPastDeadline = (store: Store, causeMessage: string) =>
+    withinStoreDeadline(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return new StoreRequestError(store, 'getApp', causeMessage);
+    }, 1);
+
+  it.each([
+    [
+      'names a play call the deadline cut short',
+      Store.GOOGLE_PLAY,
+      'TimeoutError: The operation was aborted due to timeout',
+      'Google Play took longer than 20 seconds to answer. Try again in a few minutes.',
+    ],
+    [
+      'names an app store call the deadline cut short',
+      Store.APP_STORE,
+      'The operation was aborted due to timeout',
+      'The App Store took longer than 20 seconds to answer. Try again in a few minutes.',
+    ],
+    [
+      'names a call the deadline aborted',
+      Store.APP_STORE,
+      'This operation was aborted',
+      'The App Store took longer than 20 seconds to answer. Try again in a few minutes.',
+    ],
+  ])('%s', async (_case, store, causeMessage, sentence) => {
+    const error = await failedPastDeadline(store, causeMessage);
+
+    expect(error.reason).toBe('deadline');
+    expect(error.userMessage).toBe(sentence);
+  });
+
+  it.each([
+    [
+      'names an app store attempt that timed out with no request deadline as slow',
+      Store.APP_STORE,
+      'The operation was aborted due to timeout',
+      'The App Store took too long to answer. Try again in a few minutes.',
+    ],
+    [
+      'names a play call that timed out with no request deadline as slow',
+      Store.GOOGLE_PLAY,
+      'TimeoutError: The operation was aborted due to timeout',
+      'Google Play took too long to answer. Try again in a few minutes.',
+    ],
+  ])('%s', (_case, store, causeMessage, sentence) => {
+    const error = new StoreRequestError(store, 'getApp', causeMessage);
+
+    expect(error.reason).toBe('slow');
+    expect(error.userMessage).toBe(sentence);
+  });
+
+  it('keeps the reason of a failure inside a deadline that has not passed', async () => {
+    const error = await withinStoreDeadline(
+      () =>
+        Promise.resolve(
+          new StoreRequestError(
+            Store.GOOGLE_PLAY,
+            'getApp',
+            'Request failed with status 429',
+          ),
+        ),
+      60_000,
+    );
+
+    expect(error.reason).toBe('refused');
+  });
+
+  it.each([
+    [
+      'names a rate limited request as turned away',
+      Store.GOOGLE_PLAY,
+      'Request failed with status 429',
+      'refused',
+      TURNED_AWAY,
+    ],
+    [
+      'names a blocked request as turned away',
+      Store.GOOGLE_PLAY,
+      'BlockedError: Blocked by Google Play (captcha challenge)',
+      'refused',
+      TURNED_AWAY,
+    ],
+    [
+      'names a store that answered 503 as turned away',
+      Store.APP_STORE,
+      'Request failed with status 503',
+      'refused',
+      'The App Store turned the request away for now. Try again in a few minutes.',
+    ],
+    [
+      'names a connection failure as unreachable',
+      Store.GOOGLE_PLAY,
+      'RequestError: fetch failed',
+      'unreachable',
+      'Google Play could not be reached. Try again in a few minutes.',
+    ],
+    [
+      'names a failed name lookup as unreachable',
+      Store.APP_STORE,
+      'getaddrinfo ENOTFOUND itunes.apple.com',
+      'unreachable',
+      'The App Store could not be reached. Try again in a few minutes.',
+    ],
+    [
+      'names a name lookup that failed for now as unreachable',
+      Store.GOOGLE_PLAY,
+      'RequestError: getaddrinfo EAI_AGAIN play.google.com',
+      'unreachable',
+      'Google Play could not be reached. Try again in a few minutes.',
+    ],
+    [
+      'names a broken page as unreadable',
+      Store.GOOGLE_PLAY,
+      'ParseError: title selector not found',
+      'unreadable',
+      'Google Play answered something asobeast could not read. Try again later.',
+    ],
+  ])('%s', (_case, store, causeMessage, reason, sentence) => {
+    const error = new StoreRequestError(store, 'getApp', causeMessage);
+
+    expect(error.reason).toBe(reason);
+    expect(error.userMessage).toBe(sentence);
+  });
+
+  it('reads a timeout before the transport pattern', async () => {
+    const cause = 'TimeoutError: The operation was aborted due to timeout';
+
+    expect(classifyFailure(cause)).toBe(ProxyOutcome.TRANSPORT);
+    expect((await failedPastDeadline(Store.GOOGLE_PLAY, cause)).reason).toBe(
+      'deadline',
+    );
+    expect(
+      new StoreRequestError(Store.GOOGLE_PLAY, 'getApp', cause).reason,
+    ).toBe('slow');
+  });
+
+  it('keeps the failure it wraps as its cause', () => {
+    const cause = new TypeError('fetch failed');
+
+    expect(
+      new StoreRequestError(Store.APP_STORE, 'search', 'fetch failed', {
+        cause,
+      }).cause,
+    ).toBe(cause);
+  });
+
+  it('agrees on unreachable for a play network failure', () => {
+    const error = new StoreRequestError(
+      Store.GOOGLE_PLAY,
+      'getApp',
+      'HttpError: Network request to https://play.google.com/store/apps/details?id=com.example failed',
+    );
+
+    expect(error.reason).toBe('unreachable');
+    expect(error.unreachable).toBe(true);
+  });
+
+  it.each(['plain', 'consent', 'forbidden', 'captcha'])(
+    'names a play network failure for com.asobeast.qa.%s as unreachable',
+    (suffix) => {
+      const error = new StoreRequestError(
+        Store.GOOGLE_PLAY,
+        'getApp',
+        `HttpError: Network request to https://play.google.com/store/apps/details?id=com.asobeast.qa.${suffix}&hl=en&gl=us failed`,
+      );
+
+      expect(error.reason).toBe('unreachable');
+      expect(error.userMessage).toBe(
+        'Google Play could not be reached. Try again in a few minutes.',
+      );
+      expect(error.unreachable).toBe(true);
+    },
+  );
+
+  it('names an answered play failure as unreadable whatever its search says', () => {
+    const error = new StoreRequestError(
+      Store.GOOGLE_PLAY,
+      'search',
+      'HttpError: Request to https://play.google.com/store/search?q=timeout+network&c=apps failed with status 500',
+    );
+
+    expect(error.reason).toBe('unreadable');
+    expect(error.unreachable).toBe(false);
+  });
+
+  it('keeps an answered play throttle refused when its search names a network', () => {
+    const error = new StoreRequestError(
+      Store.GOOGLE_PLAY,
+      'search',
+      'HttpError: Request to https://play.google.com/store/search?q=network&c=apps failed with status 503',
+    );
+
+    expect(error.reason).toBe('refused');
+    expect(error.unreachable).toBe(true);
+  });
+
+  it('keeps the whole address in the message for the operator log', () => {
+    const cause =
+      'HttpError: Network request to https://play.google.com/store/apps/details?id=com.asobeast.qa.consent failed';
+
+    expect(
+      new StoreRequestError(Store.GOOGLE_PLAY, 'getApp', cause).message,
+    ).toBe(`GOOGLE_PLAY getApp failed: ${cause}`);
+  });
+
+  it('keeps the busy pool sentence', () => {
+    expect(new StorePoolBusyError(Store.GOOGLE_PLAY, 3_000).userMessage).toBe(
+      'This server is busy reaching Google Play. Try again in 3 seconds.',
+    );
   });
 });

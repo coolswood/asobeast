@@ -1,11 +1,11 @@
 ---
 title: Track keywords
-description: "Add keywords per storefront on the keyword monitor, import a list from a CSV file, see which keyword fields each market reads, and know what every added market costs in daily store requests."
+description: "Add keywords per storefront on the keyword monitor, import a list from a CSV file, see which keyword fields each market reads, know what every added market costs in daily store requests, and read them on the opportunity map."
 icon: key
-keywords: ["keywords","keyword monitor","market","keyword field","suggestions","bulk","budget","import","CSV","spreadsheet","tags"]
+keywords: ["keywords","keyword monitor","market","keyword field","suggestions","bulk","budget","import","CSV","spreadsheet","tags","Astro","AppFollow","Sonar","switch","opportunity map","scatterplot","zones","quick wins"]
 ---
 
-The keyword monitor is where you decide what asobeast checks every day. Each keyword you add belongs to one storefront, and every keyword in every market adds one store search to the daily run.
+The keyword monitor is where you decide what AsoBeast checks every day. Each keyword you add belongs to one storefront, and every keyword in every market adds one store search to the daily run.
 
 ## Before you start
 
@@ -14,11 +14,11 @@ You need an imported app. See [Import an app](/guides/import-an-app).
 ## Add a keyword
 
 <Steps>
-  <Step title="Select the market">
-    The country filter at the top of the keyword monitor sets the storefront every add applies to, and shows the keyword count per market.
+  <Step title="Open the dialog">
+    Press **Add keywords**. Its **Market** field starts on the market you were looking at in the market menu, which shows the keyword count of every market.
   </Step>
   <Step title="Add one keyword or paste several">
-    A single add takes one phrase. Bulk add accepts a list, one phrase per line, and creates them all in the selected market. To add a list that carries countries, tags or notes, [import it from a CSV file](#import-keywords-from-a-csv-file).
+    Type one phrase, or paste several separated by commas or new lines, and they are all added in the market you chose. To add a list that carries countries, tags or notes, [import it from a CSV file](#import-keywords-from-a-csv-file).
   </Step>
   <Step title="Read the first position">
     A keyword added by hand, by CSV import, by a market seed or by **Save and track** on a keyword field is checked within minutes, ahead of its popularity and difficulty, so its first position does not wait for the daily run. Until it lands the row says **Checking** and the table refreshes itself.
@@ -29,7 +29,7 @@ Every added keyword carries a source, which sets its starting relevance. A keywo
 
 ## Seed a market from its listing
 
-The countries step of the guided setup suggests storefronts that read a language your listing ships. Tick one, leave **Seed with its listing** on and press the add button: asobeast captures that storefront's listing and tracks up to 15 phrases from its title and subtitle, with the sources `TITLE` and `SUBTITLE`, so the market starts with keywords from its own text.
+The countries step of the guided setup suggests storefronts that read a language your listing ships. Tick one, leave **Seed with its listing** on and press the add button: AsoBeast captures that storefront's listing and tracks up to 15 phrases from its title and subtitle, with the sources `TITLE` and `SUBTITLE`, so the market starts with keywords from its own text.
 
 Each storefront reports its outcome on its row. The same seed is one request, `POST /apps/{id}/market-seed` with a `country`, and it answers:
 
@@ -43,9 +43,9 @@ A seed spends one refresh from your on demand allowance. See [How do you add a m
 
 ## Track the same keyword in a second market
 
-Switch the country filter and add the phrase again. That creates a second keyword row, checked by a second search.
+Choose the other market in the market menu, or in the **Market** field of **Add keywords**, and add the phrase again. That creates a second keyword row, checked by a second search.
 
-The two rows are genuinely independent: positions, popularity and difficulty all differ per storefront. They also cost twice as much, because each market multiplies daily search volume against one fixed budget. See [Countries and markets](/concepts/countries) and [The daily pipeline and rate limits](/concepts/pipeline).
+The two rows are independent: positions, popularity and difficulty all differ per storefront. They also cost twice as much, because each market multiplies daily search volume against one fixed budget. See [Countries and markets](/concepts/countries) and [The daily pipeline and rate limits](/concepts/pipeline).
 
 ## Import keywords from a CSV file
 
@@ -53,7 +53,7 @@ The two rows are genuinely independent: positions, popularity and difficulty all
 
 <Steps>
   <Step title="Choose a file">
-    Pick a file of up to 500 rows, one keyword per row. CSV, TSV and plain text files are read, saved as UTF-8 or UTF-16, separated by commas, semicolons, tabs or pipes, so the file Excel writes on any regional setting works. **Download template** gives you a file with the right header. The file is read in your browser; only the rows are sent.
+    Pick a file with one keyword per row. CSV, TSV and plain text files are read, saved as UTF-8 or UTF-16, separated by commas, semicolons, tabs or pipes, so the file Excel writes on any regional setting works. **Download template** gives you a file with the right header. The file is read in your browser; only the rows are sent.
   </Step>
   <Step title="Check the columns">
     The dialog shows which column it read as the keyword, the country, the tags and the note, and whether it treated the first row as a header. Correct any of them in place. Rows without a country use the market selected in the dialog, which starts as the market you were looking at.
@@ -73,13 +73,27 @@ A file needs a keyword column and nothing else. Headers are matched ignoring cas
 | Column | Required | Headers that are recognised |
 | --- | --- | --- |
 | Keyword | Yes | `keyword`, `keywords`, `keyphrase`, `keyword phrase`, `phrase`, `term`, `search term`, `search query`, `query`, `text` |
-| Country | No | `country`, `country code`, `cc`, `storefront`, `market`, `region`, `location` |
+| Country | No | `country`, `country code`, `country name`, `cc`, `storefront`, `store domain`, `market`, `region`, `location` |
 | Tags | No | `tags`, `tag`, `labels`, `label`, `groups`, `group`, `keyword group`, `list`, separated by semicolons, pipes or commas |
 | Note | No | `note`, `notes`, `comment`, `comments`, `remark`, `remarks` |
 
-The separator is read from the header row, so a file typed by hand whose later rows leave trailing cells empty, or carry an extra one, still splits into the same columns. Without a recognised header, the separator is used only when every row has the same number of cells. A file with no header row is read with its first column as the keyword. If a header is not recognised, switch **First row is a header** on and choose the column yourself. A country is the two letter storefront code, such as `us`, `gb` or `pl`; it must be a storefront of the app's store. Upper case is fine.
+The separator is read from the header row, so a file typed by hand whose later rows leave trailing cells empty, or carry an extra one, still splits into the same columns. Without a recognised header, the separator is used only when every row has the same number of cells. A file with no header row is read with its first column as the keyword. If a header is not recognised, switch **First row is a header** on and choose the column yourself. A country is the two letter storefront code, such as `us`, `gb` or `pl`; it must be a storefront of the app's store. Upper case is fine. A country written as a name, such as `Poland`, or as a flag, such as 🇵🇱, is read as that storefront too.
 
 The keyword export is a valid import file. It ends with a `country` column, so a file exported from the `pl` market tracks in `pl` whatever market the dialog starts on. Export from one app and import into another app of the same store to copy a keyword set, tags and notes included.
+
+### Files from other tools
+
+The keyword export of another tool is read by its column headers, so you can usually choose it as it is. The dialog shows which columns it recognised. If a header is not recognised, switch **First row is a header** on and pick the column yourself.
+
+| Tool | Kept | Ignored | Good to know |
+| --- | --- | --- | --- |
+| Astro | Keyword, the store domain as the country, tags and note | App name, store name, last update, ranking, change, popularity, difficulty, apps in ranking | Astro writes a row for each platform, so a keyword on iPhone and on iPad appears once as new and once as Duplicate. An export of all your apps names the app of every row: the dialog imports the app you are on and says how many rows it left out. |
+| AppFollow | Keyword | Position, changes, best rank, popularity, search downloads, the daily positions and every other metric | The lines above the header row are skipped. They name the device and the country the report covers, but the dialog does not read them, so rows take the market chosen in the dialog: choose that country before you import. |
+| Sonar | Keyword, country and tags | Starred, source, popularity, estimated downloads, difficulty, gap, rank, last seen and added | Rows for the other store, in a `Store` column holding `ios` or `android`, are left out. An export of more than 500 keywords is imported in parts. The history file of `sonar export rankings` has a row for every keyword and day, so import a list of current keywords instead. |
+
+When a file names the app or the store of each row, in columns such as `App Id`, `App Name`, `Platform` or `Store`, the dialog imports only the rows of the app and store you are on and lists what it left out. If the file holds several apps and none is yours, choose one under **App to import**, or **All apps**, before you import. A file for a single app is imported whole whatever that app is called, so you can copy the keywords of one app to another this way.
+
+Imported keywords start tracking today. Positions, popularity and difficulty in the file are never imported, because AsoBeast measures them for each market itself, so no rank history comes across.
 
 ### What each status means
 
@@ -102,7 +116,7 @@ A phrase that another app of your workspace already tracks in the same market co
 
 Every keyword market an import opens adds the same daily store requests as adding it by hand, one a day on the App Store and eight a day on Google Play, and each new keyword is scored once. A market the app tracks no keywords in yet also adds the daily refresh of its listing, one request a day for the app and one for each competitor. See [What is a market listing?](/concepts/countries#what-is-a-market-listing) The dialog states the requests a day the import adds, listing refreshes included. The [platform operator](/security/admin-surfaces#who-the-platform-operator-is) also sees what share of the store's daily capacity that brings it to, and a warning from 85 percent. See [Watch your request budget](#watch-your-request-budget).
 
-An import takes up to 500 rows. For a longer list, split the file and import the parts one after the other, previewing each. On a hosted plan, rows beyond your keyword limit are listed as over limit and skipped, so you can see what fits before you confirm.
+One import takes up to 500 rows, and fewer when long notes make the request large. A longer file is imported in parts: the dialog says which lines the part holds, you review and import it, and the next part is reviewed once the one before it is tracked, so its statuses and your keyword limit already count what you imported. A change to the columns, the app or the market starts again from the first part, where what you imported already shows as already tracked. When a part has nothing left to import, **Skip to part 2** (and so on) moves on to the next one, so choosing the same file again, or a longer export of it, continues where you left off. Closing the dialog keeps the parts you imported. On a hosted plan, rows beyond your keyword limit are listed as over limit and skipped, so you can see what fits before you confirm. Rows the dialog leaves out because the file names another app or store are never sent. A single line too large to send, such as one with an enormous note, is refused with its line number.
 
 ### Import through the API
 
@@ -112,17 +126,17 @@ Both answers carry the same fields. `summary` and `results` describe the plan, r
 
 ## See Play installs per search term
 
-The keywords page of a Google Play app shows a **Play installs** column: the acquisitions and the store listing visitors that the keyword brought as a Google Play search term, from the newest complete month Google reported it, or the month in progress when it is the only one. The tooltip names the month. A dash means Google reported no visitors for that term, or that the workspace has not connected the Google Play Console. The column sorts like the others, hides on a phone and can be hidden from the **Columns** menu. See [Installs per search term](/guides/store-funnel#installs-per-search-term).
+The keywords page of a Google Play app shows a **Play installs** column: the acquisitions and the store listing visitors that the keyword brought as a Google Play search or explore term, from the newest complete month Google reported it, or the month in progress when it is the only one. The tooltip names the month. A dash means Google reported no visitors for that term, or that the workspace has not connected the Google Play Console. When the newest month Google has delivered names no search term on any source, the dash explains that fact and names the month instead. The column sorts like the others, hides on a phone and can be hidden from the **Columns** menu. See [Installs per search term](/guides/store-funnel#installs-per-search-term).
 
 ## See what each market reads
 
-The 100 character iOS keyword field never appears on the public listing, so asobeast cannot read it. You type it on the metadata page, once for each localization your app ships. See [Edit the iOS keyword field](/guides/metadata-workbench#edit-the-ios-keyword-field).
+The 100 character iOS keyword field never appears on the public listing, so AsoBeast cannot read it. You type it on the metadata page, once for each localization your app ships. See [Edit the iOS keyword field](/guides/metadata-workbench#edit-the-ios-keyword-field).
 
 The keywords page only reports. Its last card shows what the market you selected reads.
 
 <Steps>
   <Step title="Choose the market">
-    Pick a market in the country filter. The card is named after it, for example **What US search reads**, and its header counts the unique words in the fields that market reads.
+    Pick a market in the market menu. The card is named after it, for example **What US search reads**, and its header counts the unique words in the fields that market reads.
   </Step>
   <Step title="Read the rows">
     Each row is a localization your app ships and that storefront reads, default first, with its role, **Default** or **Additional**, and the characters its field uses of 100. An empty field says **Empty**.
@@ -136,22 +150,35 @@ Below the rows, the card warns about words read twice and phrases split across l
 
 A link to the keywords page that still carries `?fieldLocale=` opens the page as usual and the parameter does nothing there. The metadata page uses it to open an editor.
 
-The keyword field is App Store only. Google Play has no keyword field, so the card does not appear for a Play app. See [How does asobeast keep a keyword field per localization?](/concepts/countries#how-does-asobeast-keep-a-keyword-field-per-localization)
+The keyword field is App Store only. Google Play has no keyword field, so the card does not appear for a Play app. See [How does AsoBeast keep a keyword field per localization?](/concepts/countries#how-does-asobeast-keep-a-keyword-field-per-localization)
+
+## Open one keyword
+
+Press a keyword in the tracked table and a sheet opens beside it with everything stored about that keyword in one place: its position and the change since yesterday, its scores, the reasons behind each insight, the position history with the days your listing changed, the top 10 search results with you and your competitors marked, where each score comes from, where the phrase sits in your listing, and its tags and note with a button to edit them. The menu at the top of the sheet is the row menu, so scoring, pausing and stopping are there too, and the two arrows beside it step to the previous and the next keyword in the order and with the filters the table shows. **All results and earlier days** opens the full search results, and closing them returns to the sheet. The address carries `keyword`, so a copied link opens the same sheet, Escape returns you to the keyword in the table, and Back then leaves the page as it would have before the sheet opened.
 
 ## Get keyword suggestions
 
-Suggestions come from four places.
+**Suggestions** sits on the **Discovered** tab of the keywords page, under the discovered list; for a competitor, which has no Discovered tab, it sits under the tracked table. It opens by itself while the market tracks no keyword yet. Suggestions come from seven tabs.
 
-| Source | Where it comes from |
+| Tab | Where it comes from |
 | --- | --- |
-| Store suggest | A live lookup against the store suggestion endpoint |
-| Competitor listings | Phrases that competitors index and you do not |
-| Competitor searches | A live lookup of what people type around phrases taken from your competitors' listings in the market |
-| Review mining | Language that appears repeatedly in your own reviews |
+| Metadata | Phrases from your app's own metadata |
+| Search | Autocomplete terms from the store search, a live lookup |
+| Similar apps | Terms from apps the store calls similar to yours, a live lookup |
+| More by developer | Terms from the rest of your developer's catalogue, a live lookup |
+| Competitors | Terms your competitors rank for |
+| Competitor searches | What people type around phrases taken from your competitors' listings in the market, a live lookup |
+| Reviews | Phrases that appear repeatedly in your own reviews |
 
 When one of several store lookups fails, the suggestions that answered are kept.
 
-**Competitor searches** read the title and subtitle of each competitor's listing in the market shown (the title and short description on Google Play) and keep the phrases of two words or more, up to five, as seeds. Phrases that several competitors use come first. A phrase that only one competitor uses seeds too, unless it is only that competitor's brand name, the first part of its title. The store's search suggestions then say what people type around each seed. A search must contain the words of its seed, and asobeast leaves out phrases you already track in that market, competitor titles and app names. Each row names its seed and how many competitors use it, so a row from one competitor is a weaker signal than a row from several. When a competitor has no listing in that market yet, its home listing is read. One lookup spends one keyword suggestion. An app with no competitors, whose competitors have no listing yet, or whose listings hold no phrase of two words or more spends none.
+Each suggestion has its own **Track** button. To track several at once, tick them and choose **Track N selected**: one request adds every ticked phrase in the market shown, and a phrase you already track has no tick. Switching the source or the market clears the ticks. When your plan's keyword limit refuses the request, nothing is added and the ticks stay, so you can untick some and try again. Each phrase counts against the limit and adds one store search a day, as any tracked keyword does. See [Watch your request budget](#watch-your-request-budget).
+
+The row menu of a tracked keyword has an **Ideas** item. It opens **Suggestions** on that keyword in the keyword's market, and **Find ideas** runs a deep search on it, so it spends a daily deep search as any deep search does. Nothing runs until you press it, so a reload or a shared link spends nothing. Tick the results to track several at once, or choose **Select top 5** to tick the first five you do not track yet. **Close ideas** returns focus to the row menu. The address carries `ideas`, so Back closes the panel, and closing it leaves no extra entry in the browser history. Keywords of 2 to 40 characters have the item, since the deep search takes no other length.
+
+To see phrases your app already ranks for without tracking them first, read [Discover keywords your app already ranks for](/guides/keyword-discovery).
+
+**Competitor searches** read the title and subtitle of each competitor's listing in the market shown (the title and short description on Google Play) and keep the phrases of two words or more, up to five, as seeds. Phrases that several competitors use come first. A phrase that only one competitor uses seeds too, unless it is only that competitor's brand name, the first part of its title. The store's search suggestions then say what people type around each seed. A search must contain the words of its seed, and AsoBeast leaves out phrases you already track in that market, competitor titles and app names. Each row names its seed and how many competitors use it, so a row from one competitor is a weaker signal than a row from several. When a competitor has no listing in that market yet, its home listing is read. One lookup spends one keyword suggestion. An app with no competitors, whose competitors have no listing yet, or whose listings hold no phrase of two words or more spends none.
 
 A suggestion lookup is the one user initiated exception to the rule that store requests only happen in the queue. It is bounded by a person clicking, so it stays small, but a lookup that reaches the store spends one request of the hourly suggestions allowance. The Search tab with no active tracked keyword and the More by developer tab with no developer id in the newest listing have nothing to ask the store, so they answer an empty list and cost nothing. See [Rate limits and quotas](/api-reference/rate-limits).
 
@@ -180,7 +207,7 @@ Mother's Day is the second Sunday of May where it is offered. The United Kingdom
 
 ## Track combinations from your listing
 
-The **Keyword combinations** card, below the suggestions, lists every phrase of one to three words that the words of your listing can form: the title, subtitle and keyword field on the App Store, and the title and short description on Google Play. Open it to see the list; the card stays closed until you do, and the address remembers that it is open.
+The **Keyword combinations** card, below the suggestions, says how many phrases you do not track yet and lists every phrase of one to three words that the words of your listing can form: the title, subtitle and keyword field on the App Store, and the title and short description on Google Play. Open it to see the list; the card stays closed until you do, and the address remembers that it is open.
 
 Words are lowercased, stopwords such as app, free and best are left out, and so are words of one character. A phrase is a set of words, shown in the order its words first appear in the listing, because word order does not change what the App Store matches. See [What does each store index?](/concepts/stores#what-does-each-store-index)
 
@@ -198,9 +225,17 @@ The list comes from your home listing. Coverage and relevance of a keyword read 
 
 ## Bulk manage keywords
 
-Select rows to untrack them, deactivate them or queue a rescore. Deactivating keeps the history and stops the daily check, which is the right move for a keyword you may want back. Untracking removes the link between the app and the keyword.
+Select rows with the checkboxes and the bar at the bottom of the table shows what you can do with them: **Pause** when a selected keyword is active, **Activate** when one is paused, **Tag** and **Stop tracking**, and **Export CSV** for the selected rows only. Pausing keeps the history and stops the daily check, which is the right move for a keyword you may want back. **Stop tracking** asks first: the ranking history stops accruing and a keyword you add again starts a new gap.
 
-Buckets classify scored keywords automatically so a large list stays readable.
+**Pause**, **Activate** and **Stop tracking** send one request for up to 500 keywords, so a large selection costs one write against your plan's request budget rather than one per keyword. A selection over 500 is sent in several requests, one after another. Activating keywords that your plan has no room for is refused as a whole, with the limit in the message, and nothing changes. A keyword the request cannot find any more, for example because it was removed in another tab, is skipped and counted in the message. When a request fails the selection stays, so you can try again. **Tag** still changes one keyword at a time.
+
+**Show dynamics** opens a panel above the table that charts the selected keywords with the same rank chart the [Rankings](/guides/read-rankings) page draws. The market menu scopes the chart together with the table, and the panel carries its own range tabs. The charted selection is a copy that lives in the address as `keywords` and `range`: filtering, sorting and bulk edits leave an open chart alone, and a copied link reopens the panel with the keywords it names. The panel opens only when you choose **Show dynamics**, or when the address names keywords, so an ordinary visit keeps the table where it is. Removing every chip or choosing **Clear** removes the keywords from the address and closes the panel, and a reload of that address keeps it closed. The chart draws at most eight lines: **Show dynamics** refuses a wider selection and asks for eight or fewer, while a copied link that carries more than eight ids charts the first eight in the order shown and says so, and its chips name only the charted keywords. A link whose ids the market no longer tracks charts the market's best keywords by opportunity instead. The rows the panel charts carry the same highlight as the selected rows and a small chart icon beside the keyword, so the table shows what the panel is drawing even though the checkboxes stay untouched.
+
+On an App Store app, **Add to keyword field** takes the selected keywords to the keyword field of the market shown. It opens the metadata page on the first localization the market reads that your app ships, with the selected phrases added after the ones the field already holds, and saves nothing: you review the field and save it there. Phrases the field already holds are not added twice, and only the phrases that fit in its 100 characters are carried, in the order the table shows them; the metadata page says how many were left out. See [Edit the iOS keyword field](/guides/metadata-workbench#edit-the-ios-keyword-field).
+
+### Buckets
+
+Buckets classify scored keywords automatically, so a large list stays readable and you can see whether your targeting is balanced. A listing whose indexed fields cover only aspirational keywords will rank for none of them, and one that covers only longtail keywords will rank for many phrases nobody searches.
 
 | Bucket | Meaning |
 | --- | --- |
@@ -213,7 +248,7 @@ An unscored keyword has no bucket until the weekly scoring run reaches it.
 
 ## Tag keywords and keep notes
 
-Tags and notes record what asobeast cannot work out for itself: which keywords are your brand, which carry the business, which are an experiment, and why each one is tracked.
+Tags and notes record what AsoBeast cannot work out for itself: which keywords are your brand, which carry the business, which are an experiment, and why each one is tracked.
 
 Open the row menu of a keyword and choose **Edit tags and note**. Type a tag and press Enter or a comma, or pick one of the suggestions: `brand`, `core`, `testing`, then the tags already used in this market. Backspace in the empty field removes the last tag. Save writes both at once.
 
@@ -228,33 +263,136 @@ To tag many keywords at once, select them and choose **Tag** in the bar that app
 
 The **Tags** filter keeps the keywords that carry any of the tags you tick. Tags and notes belong to the keyword in its storefront, so the same phrase tracked in two markets has its own tags and note in each.
 
+Whether a keyword is your brand is also worked out for you. A **B** tag after the keyword marks your own brand and a **CB** tag a competitor's, and **Keyword type** in the row menu sets the type yourself when it reads wrong. See [How is the type decided?](/concepts/keyword-types#how-is-the-type-decided)
+
 ## Read the table
 
 Click a column header to sort by it, and click it again to reverse the order. The arrow in the header shows the direction, and the page address carries both as `sort` and `dir`, so a copied link opens the same view. Scores and weekly change sort best first, position and names sort from the top, and a keyword with no value sorts last either way.
 
 A visit that names no sort of its own opens with the last sort you chose on this table, which the browser remembers. A link that names a sort or a direction always opens in that order.
 
-The controls above the table narrow the rows without reloading them.
+The search box and the **Filters** button above the table narrow the rows without reloading them. **Filters** opens one panel that holds every filter in the table below except the search and the zone, and the button counts the filters of the panel in use.
 
 | Control | What it keeps | Address key |
 | --- | --- | --- |
-| Search keywords | Phrases that contain the text you type | `q` |
+| Search keywords | Phrases that contain the text you type, ignoring accents and case. A phrase in quotes, such as `"habit tracker"`, keeps only the keyword that is exactly that phrase | `q` |
 | Source | Keywords added from the chosen sources | `source` |
 | Bucket | Keywords in the chosen buckets | `bucket` |
 | Status | Active or paused keywords | `status` |
+| Type | Own brand, competitor brand or generic keywords, as [keyword types](/concepts/keyword-types) define them | `type` |
 | Popularity, Difficulty, Opportunity | Keywords whose score has the chosen grade | `pop`, `diff`, `opp` |
 | Position | Top 3, 4 to 10, 11 to 30, beyond 30, or not ranking | `pos` |
 | Tags | Keywords carrying any of the chosen tags | `tag` |
+| Zone | Keywords in one opportunity map zone, chosen on the map | `zone` |
+| All, Moved, Fell, Lost | Keywords whose position changed since the day before: every move, only the falls, or only the keywords that dropped out of the results. Each choice shows how many keywords it holds | `change` |
 
-Every active filter shows as a chip under the controls. Remove one chip to drop that filter, or use **Clear all**. The count next to the controls reads how many keywords are shown out of how many are tracked in the market, and **Export CSV** exports exactly the rows shown, in the order shown. The grade words are defined in [How are scores graded?](/concepts/scoring#how-are-scores-graded).
+Every active filter shows as a chip under the controls. Remove one chip to drop that filter, or use **Clear all**. The count next to the controls reads how many keywords are shown out of how many are tracked in the market, and **Export CSV** exports exactly the rows shown, in the order shown. The grade words are defined in [How are scores graded?](/concepts/scoring#how-are-scores-graded). The **Zone** filter is set by pressing a zone on the [opportunity map](#read-the-opportunity-map) and shows as a chip like the others.
 
-The **Tags** column shows up to three tags and how many more a keyword carries. A note icon next to the keyword shows its note when you point at it or focus it.
+Plain searches ignore accents and case, so `cafe` finds `café`. A quoted search also ignores punctuation and extra spaces, so `"Habit  Tracker"` finds `habit tracker` and not `habit tracker app`. A quote with no closing quote is dropped and the rest is searched as plain text, and the chip reads **Exact phrase** only when both quotes are there.
 
-The **Position** column carries an info button when the keyword has rank history. It opens the best recorded position, how far the keyword sits below it and how many days the keyword has held its current tier, which is one of first place, top 3 or top 10. Best means the best position kept within ranking retention (`RETENTION_RANKINGS_DAYS`, 365 days by default), not the all time best. The streak counts checked days only: a day without a check, a drop out of the tier or a paused keyword restarts it, and it shows only while the keyword is active and its newest check is from today or yesterday UTC.
+The **Tags** column, once you turn it on under **Columns**, shows up to three tags and how many more a keyword carries. A note icon next to the keyword shows its note when you point at it or focus it.
 
-When an active keyword's newest check is older than yesterday UTC, the info button beside its position turns into a clock, which opens the day of that check, and the change since yesterday is hidden. The position is the one from that day. See [How do I know a position is current?](/concepts/positions#how-do-i-know-a-position-is-current) for what stops a check.
+The line and the change in the **Last 7 days** column are one button on every keyword checked at least once, including one that is not ranking. It opens the position history with a click, a tap, Enter or Space, and Escape closes it. On a phone, where that column is hidden, the keyword sheet shows the same history. The popover shows the keyword with its store and market, the current position and its change since yesterday, and up to three facts: the best recorded position, how far the keyword sits below it and how many days the keyword has held its current tier, which is one of first place, top 3 or top 10. Best means the best position kept within ranking retention (`RETENTION_RANKINGS_DAYS`, 365 days by default), not the all time best. The streak counts checked days only: a day without a check, a drop out of the tier or a paused keyword restarts it, and it shows only while the keyword is active and its newest check is from today or yesterday UTC. A keyword that lost its rank reads the bound, or **No apps** when the store lists no apps for this search, and its last position, as in [How is null displayed?](/concepts/positions#how-is-null-displayed).
 
-**Columns** hides and shows columns. The choice is remembered in this browser and is not part of the link. On a phone the table starts with the keyword, position and opportunity columns, and the filters move into a **Filters** panel.
+Under the facts, a chart draws the keyword's position over the last 7, 30 or 90 days, 30 by default. Position 1 is at the top and the Top 3, Top 10 and Top 25 bands are shaded. A day the keyword was checked and not found is a gap in the line with a hollow dot at the bottom, at that day's depth. A dashed line marks the best position, the newest check carries a ringed dot, and a dashed orange marker stands on each day the app's listing changed in the keyword's own market, so a change in another storefront never marks a keyword it cannot move. The changed fields are written under the chart and in the tooltip, which also reads the position of the day and how far it moved since the previous check. With fewer than four checks in the range the chart shows the checks as dots without a line, a range with no check offers the 90 day range, and a paused keyword shows its history up to its last check. **Open in Rankings** opens the [Rankings](/guides/read-rankings) page with that keyword and the chosen range selected.
+
+<Frame>
+  ![The position history popover of a keyword in the light theme: the keyword, its store and market, the position 3, three facts, the 7d, 30d and 90d tabs, a chart of the position with rank bands, a dashed best line and three listing change markers, and the Open in Rankings link](/images/keywords/position-history-light.png)
+</Frame>
+
+When an active keyword's newest check is older than yesterday UTC, a clock appears beside its position, the position history and the keyword sheet open with the day of that check, and the change since yesterday is hidden. The position is the one from that day. See [How do I know a position is current?](/concepts/positions#how-do-i-know-a-position-is-current) for what stops a check.
+
+### See which words your listing holds
+
+Each keyword in the table marks the words that the listing of the keyword's own market already holds. On the App Store a word is marked when it appears in the title, the subtitle or the keyword field you saved, in the localization the storefront reads that holds the most words of the keyword, because App Store search never combines the words of two localizations. On Google Play it is marked when it appears in the title or the short description. A word that none of those places holds stays plain, so a keyword with no mark is not in your listing at all.
+
+| Mark | The word is in |
+| --- | --- |
+| Green | the title |
+| Blue | the subtitle on the App Store, the short description on Google Play |
+| Amber | the keyword field you saved, App Store only |
+
+A word found in more than one place takes the first of those, in that order, except that an exact match always beats a match that ignores accents: with `cafe` saved in the keyword field and `Café` in the subtitle, the word `cafe` takes the solid amber mark of the keyword field, not a dotted blue one. Every mark also has a hidden label such as "in title" for screen readers, so colour is never the only signal, and the **Columns** menu shows the colours next to the **Listing marks** choice. A dotted mark is a word that matches only when accents are ignored, the same dotted mark as in the [keyword breakdown](/guides/competitors#why-does-a-competitor-rank-above-you).
+
+The marks use the word rules of the [coverage table](/guides/metadata-workbench#check-keyword-coverage): a keyword that the coverage table calls covered has every word marked, and on the App Store a keyword with every word marked exactly is covered, even when no single field holds the whole phrase. A dotted mark never counts toward coverage, so a keyword with one dotted word still reads **Not in listing**. The description is never marked, and a market where you saved no keyword field that it reads shows no amber marks. Markets are judged on their own listing, or on your home listing when the market has none captured.
+
+The **Listing marks** choice in the **Columns** menu hides the marks. It is remembered in this browser, is not part of the link and is on by default. The CSV export does not change. The same data is in the `matchedIn` field of `list_keywords` and of `GET /apps/{id}/keywords`: the keyword text in consecutive runs, each with the place that holds it (`title`, `subtitle`, `shortDescription` or `keywordField`, or `null`) and whether it matched `exact` or only with accents ignored (`folded`).
+
+### Position, trend and top apps
+
+The **Position** column shows the latest position as a chip: green for the top 3, outlined for positions 4 to 10 and plain below that. **Change** shows the move since the check before: places up in green, places down in red, **Lost** when the keyword ranked on the check before and was not found on the latest one, and **New** when it was not found before and ranks now. Sort by it to see the lost keywords and the biggest falls first. A keyword the latest check did not find shows its bound, or **No apps** when the store lists no apps for this search. A paused keyword shows its last change without colour, and a keyword whose latest check is older than yesterday shows a dash. The sentence above the table and the totals row count the same moves. **Last 7 days** draws the positions of the seven days that end at the latest check as a line, a better position higher, with the change over those days beside it. A day the app was not found breaks the line, and a keyword with fewer than two ranked checks in those days shows only the change.
+
+**Top apps** shows the icons of the first three apps in the newest stored search results of the keyword. Your own app has a line under its icon and, on a wide table, its position beside the icons, for example `you #3`. Pointing at an icon names the app, its position and whether it is one of your competitors. Press the icons to open the [search results](/guides/read-rankings#search-results) of the keyword. A dash means no results were stored today or yesterday; **View search results** in the row menu still opens the newest stored day.
+
+The row menu at the right edge of the table stays in view while the table scrolls sideways. It holds **View search results**, **Edit tags and note**, **Keyword type**, **Score now**, **Pause tracking** or **Resume tracking**, and **Stop tracking**.
+
+The table adapts to the room it has. Below about 1,320 px of table width the **Insights** column keeps its first badge and counts the rest, for example `+1`. Below about 1,140 px **Last 7 days** keeps the change and drops the line, and below about 1,040 px a header shows its sort arrow only while the table is sorted by it. Everything comes back on a wider window or with the sidebar collapsed, and a long keyword is cut with its full text on hover.
+
+Press a score to read where it comes from: its source, formula version, capture time and confidence. A score still on an older formula is grey with a small clock until it is rescored.
+
+### Insights and totals
+
+The **Insights** column gives each keyword up to two verdicts worked out from the numbers on its row. Each badge is a word, never only a colour. Press the badges of a row, with a click, a tap or the keyboard, to read the reason behind each one.
+
+| Badge | When it shows |
+| --- | --- |
+| **Dropping** | The position got worse on each of the last three checks. See [When does a keyword count as dropping?](/concepts/positions#when-does-a-keyword-count-as-dropping) |
+| **Page 1 close** | The position is 11 to 13 on a check from today or yesterday UTC. That is narrower than the 11 to 20 band the push to top 10 action watches, so it marks the keywords one small step away from the first results screen |
+| **Beatable** | Difficulty is below popularity and popularity is at least 20. A popularity that is an Apple floor answer gets no verdict, see [What is a floor answer?](/concepts/scoring#what-is-a-floor-answer) |
+| **Not in listing** | Relevance is at least 60 and the listing of the keyword's market does not cover it, the same verdict as the coverage table on the metadata page. On the App Store a keyword whose words are all in the listing, though not as one phrase, is covered. See [Check keyword coverage](/guides/metadata-workbench#check-keyword-coverage) |
+
+When more than two apply, the table shows the first two in the order of the table above, and the CSV export lists every one in its `insights` column. A paused keyword shows no badge. On a phone the column starts hidden, and **Columns** brings it back.
+
+The last row of the table totals the keywords it shows: how many there are, how many rank, how many were checked and not found and how many were never checked, the average position of the ranked ones and how many sit in the top 10, how many moved up and how many moved down over 7 days, and the average popularity and difficulty of the scored ones. It counts the rows left after every filter and the search, so a narrowed table reads its own totals, and a paused keyword on screen counts like any other. Each figure sits under its column, so hiding a column hides its figure. The row stays at the bottom of the table while the rows above it scroll.
+
+**Columns** hides and shows columns. Six columns start hidden: **Tags**, **Source**, where the keyword was added from, **Volatility**, how much the top 10 of the keyword changed over the last week, **Added**, the UTC day the app started tracking the keyword in that market, **Competitors in top 10**, how many of your competitors are in the newest stored top 10 of the keyword, and **Reveal**, how early the store suggests the keyword while a shopper types it. All but **Tags** sort like the others, **Added** newest first, **Competitors in top 10** with the most first and **Reveal** earliest first, and **Added** and **Competitors in top 10** are both in the CSV. A dash in **Competitors in top 10** means you track no competitors or the keyword has no top 10 snapshot from today or yesterday. See [How many competitors are in the top 10?](/concepts/positions#how-many-competitors-are-in-the-top-10) **Reveal** reads how many letters a shopper types before the store suggests the keyword, and at which place among the suggestions, and a dash means the store could not answer or the keyword has no stored score yet. It also holds **Listing marks**, which is not a column but hides the marks inside the keyword column. The choice is remembered in this browser and is not part of the link. On a phone the table starts with the keyword, position and opportunity columns, and **Filters** opens as a panel from the bottom of the screen.
+
+## Read the opportunity map
+
+The **Map** button above the keywords shows the map above the table, and pressing it again hides it. The address carries `view=map`, so a copied link opens the map. Everything above the table, the market, the search and every filter, narrows the map and the table the same way, and the table keeps its count and its **Export CSV** for the rows it shows.
+
+The map draws one dot for every keyword of the selected market that has both a popularity and a difficulty. Difficulty runs along the bottom from 0 to 100 and popularity up the side from 0 to 100, both as the whole numbers the table shows. A keyword with only one of the two scores is not on the map, and a line under the chart says how many. With fewer than four plotted keywords the map says it needs more, and with none it says there is nothing to map yet. When a search or a filter of the table is what leaves too few scored keywords, the map says so instead and offers **Clear filters**.
+
+### What a dot says
+
+| Dot | Meaning |
+| --- | --- |
+| Filled circle | Your app ranks for the keyword |
+| Ring | The keyword was checked and your app does not rank for it, or it has not been checked yet |
+| Diamond | The popularity is a [floor answer](/concepts/scoring#what-is-a-floor-answer), a number that marks the edge of Apple's list and not a measurement of this term. A diamond is filled when your app ranks and empty when it does not |
+
+Dots have one size, so the map is not a bubble chart. A dot sits at the popularity the table shows, so a floor answer is drawn at the floor value Apple answered, or at the number held under it for a term Apple left out of its list. Google Play keywords use AsoBeast's own popularity on the same axes and never show a diamond. Dots in the same place overlap, and the table lists every keyword.
+
+Point at a dot or focus it to read the keyword, its position, popularity, difficulty and opportunity. Click or tap it, or press Enter or Space on it, to open the position history of that keyword. A keyword that has not been checked yet has no history to open. The five keywords with the highest opportunity carry a label, and no more than five ever do. Keywords that share the same spot share one label, so the next keyword by opportunity takes the freed one.
+
+### The four zones
+
+Two thresholds cut the map into four zones. They start at popularity 20 and difficulty 25.
+
+| Zone | Rule at the defaults | What it means |
+| --- | --- | --- |
+| Quick wins | Popularity 20 or more and difficulty 25 or less | Searched enough to matter and easy enough to rank for |
+| Worth fighting for | Popularity 20 or more and difficulty above 25 | Searched a lot and hard to rank for |
+| Easy pickings | Popularity below 20 and difficulty 25 or less | Easy to rank for, but few people search for it |
+| Low priority | Popularity below 20 and difficulty above 25 | Hard to rank for and little searched |
+
+A keyword exactly on a threshold takes the better side: a popularity equal to the threshold counts as popular, and a difficulty equal to the threshold counts as easy. The zones read the whole numbers the table shows, so a difficulty of 25.4 that the table shows as 25 is easy. A floor answer is placed by its number like any other keyword, and the diamond tells you the number is an edge.
+
+The four zones are listed above the chart with the number of keywords in each. Press a zone, or press an empty part of that zone on the chart, to filter the table to it. The address then carries `zone`, for example `zone=quickWins`, and the **Zone** chip appears with the other filters. Press the zone again, or remove its chip, to clear it. Keywords outside the chosen zone stay on the map, dimmed, so you can press another zone.
+
+### Change the thresholds
+
+**Thresholds** opens two number fields, **Popularity at least** and **Difficulty at most**. A whole number from 0 to 100 applies as you type and the map redraws. Anything else is not applied, and the field says so. **Reset** returns both to 20 and 25.
+
+The thresholds are a preference of your browser, like the columns you choose. They are not part of the address, so a link you share keeps the zone you pressed and not your thresholds, and the person who opens it sees the zone cut at their own numbers.
+
+### Use the map without a mouse
+
+Tab enters the plot at the keyword with the highest opportunity. The arrow keys move to the nearest dot in that direction, Home and End jump to the highest and the lowest opportunity, and Tab leaves the plot. The zone buttons above the chart and the table below the map reach every keyword as well, and each zone has its own **About** button that explains the zone.
+
+### Copy the map as an image
+
+**Copy image** and **Download PNG** above the map save a picture of the chart with the app, store, market and day in its caption. The picture holds the zone names, the two threshold lines and the dots as they are on screen, including dimmed dots, and no hover label.
 
 ## Watch your request budget
 
@@ -267,8 +405,9 @@ A customer of a hosted instance watches their keyword markets on the plan card i
 ## Troubleshooting
 
 - **A new keyword says Checking for long.** Its check waits in the store queue behind the other work of the day, at the store rate limit. The row updates on its own for ten minutes and after a reload. If it stays, look for a failed `check-keyword` job on `/admin/queues`.
-- **A keyword shows `>200` every day.** It was checked and the app was not in the top 200. See [Positions and rank depth](/concepts/positions).
+- **A keyword shows `>200` or `>30` every day.** It was checked and the app was not in the apps the store listed, usually about 30 on Google Play. A keyword whose search listed no apps reads **No apps** instead. See [Positions and rank depth](/concepts/positions).
 - **Popularity and difficulty are empty.** Scoring runs weekly on `CRON_SCORING`, which defaults to Sunday 04:00 UTC.
+- **A popularity has an arrow before it.** Apple listed the term at the lowest value it publishes for its genre, or left it out of its list, so the number says little more than that the term sits at or below the edge of Apple's list. See [What is a floor answer?](/concepts/scoring#what-is-a-floor-answer).
 - **The budget card warns the operator the instance is over capacity.** Remove keywords or markets, or raise the per store rate limit and accept the risk of the store throttling your IP address.
 - **The whole file shows as one column.** The separator is read from a header row that names a keyword column, else only when every row has the same number of cells. Add a header such as `keyword,country`, or save the file again from the spreadsheet so each row has the same columns.
 - **The dialog says the file could not be read.** The browser could not open it, often because it moved or is still syncing. Choose it again, or save a copy and choose that.
@@ -285,5 +424,9 @@ A customer of a hosted instance watches their keyword markets on the plan card i
 
   <Card title="Export data" icon="file-down" href="/guides/export-data">
     Take the keyword table out as CSV.
+  </Card>
+
+  <Card title="Keyword discovery" icon="telescope" href="/guides/keyword-discovery">
+    Find the phrases your app ranks for before you track them.
   </Card>
 </CardGroup>

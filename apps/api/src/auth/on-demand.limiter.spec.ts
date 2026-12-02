@@ -1,4 +1,5 @@
-import type { Redis } from 'ioredis';
+import { Store } from '@prisma/client';
+import { ReplyError, type Redis } from 'ioredis';
 import {
   ON_DEMAND_ACTIONS,
   PLAN_LIMITS,
@@ -13,8 +14,15 @@ import { RedisUnavailableError } from '../redis/redis.errors';
 import { FailFastRedis } from '../redis/fail-fast-redis';
 import { secondsUntilReset, windowKey } from './rate-limit/window';
 import { QuotaService } from './quota.service';
+import {
+  StorePoolBusyError,
+  StoreRequestError,
+} from '../store-providers/errors';
+
+const AnsweredError = ReplyError as unknown as new (message: string) => Error;
 
 const INDIE_RUN_DAILY = PLAN_LIMITS.indie.onDemand?.runDaily.limit ?? 0;
+const INDIE_IMPORTS = PLAN_LIMITS.indie.onDemand?.importApp.limit ?? 0;
 
 const WORKSPACE = 'ws_limits';
 const NOW = new Date('2026-08-08T10:30:00Z');
@@ -22,9 +30,14 @@ const NOW = new Date('2026-08-08T10:30:00Z');
 describe('OnDemandLimiter', () => {
   const incr = jest.fn<Promise<number>, [string]>();
   const expire = jest.fn<Promise<number>, [string, number]>();
+  const evaluate = jest.fn<Promise<number>, [string, number, string]>();
   const workspace = new WorkspaceContext();
 
-  const redis = new FailFastRedis({ incr, expire } as unknown as Redis);
+  const redis = new FailFastRedis({
+    incr,
+    expire,
+    eval: evaluate,
+  } as unknown as Redis);
 
   const limiterWith = (metered: boolean, plan: PlanName = 'indie') =>
     new OnDemandLimiter(redis, workspace, {
@@ -41,6 +54,59 @@ describe('OnDemandLimiter', () => {
   beforeEach(() => {
     incr.mockReset().mockResolvedValue(1);
     expire.mockReset().mockResolvedValue(1);
+    evaluate.mockReset().mockResolvedValue(0);
+  });
+
+  it('gives one request back to the window it was spent in', async () => {
+    const limiter = limiterWith(true);
+    const charge = await scoped(() => limiter.charge('score', NOW));
+
+    await expect(limiter.refund(charge)).resolves.toBe(true);
+
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(evaluate.mock.calls[0].slice(1)).toEqual([
+      1,
+      windowKey('on-demand', WORKSPACE, 'score', 86_400, NOW),
+    ]);
+  });
+
+  it('charges and gives back nothing on a self hosted instance', async () => {
+    const limiter = limiterWith(false);
+    const charge = await scoped(() => limiter.charge('score', NOW));
+
+    expect(charge).toBeNull();
+    await limiter.spend(charge);
+    await expect(limiter.refund(charge)).resolves.toBe(true);
+    expect(incr).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('spends a resolved charge without reading the plan again', async () => {
+    const planScope = jest.fn(() =>
+      Promise.resolve({ plan: 'indie', limits: PLAN_LIMITS.indie }),
+    );
+    const limiter = new OnDemandLimiter(redis, workspace, {
+      planScope,
+    } as unknown as QuotaService);
+    const charge = await scoped(() => limiter.charge('score', NOW));
+
+    await limiter.spend(charge);
+
+    expect(planScope).toHaveBeenCalledTimes(1);
+    expect(incr).toHaveBeenCalledWith(
+      windowKey('on-demand', WORKSPACE, 'score', 86_400, NOW),
+    );
+  });
+
+  it.each([
+    ['a reply error', new AnsweredError('NOSCRIPT')],
+    ['an outage', new Error('Command timed out')],
+  ])('answers false instead of throwing on %s', async (_, error) => {
+    const limiter = limiterWith(true);
+    const charge = await scoped(() => limiter.charge('score', NOW));
+    evaluate.mockRejectedValue(error);
+
+    await expect(limiter.refund(charge)).resolves.toBe(false);
   });
 
   it('never limits a self hosted instance', async () => {
@@ -232,5 +298,107 @@ describe('OnDemandLimiter while redis is unreachable', () => {
     await expect(
       workspace.run(WORKSPACE, () => limiter.consume('refresh')),
     ).rejects.toBeInstanceOf(RedisUnavailableError);
+  });
+});
+
+describe('OnDemandLimiter.spendUnlessUnreached', () => {
+  const incr = jest.fn<Promise<number>, [string]>();
+  const expire = jest.fn<Promise<number>, [string, number]>();
+  const evaluate = jest.fn<Promise<number>, [string, number, string]>();
+  const workspace = new WorkspaceContext();
+  const limiter = new OnDemandLimiter(
+    new FailFastRedis({ incr, expire, eval: evaluate } as unknown as Redis),
+    workspace,
+    {
+      planScope: () =>
+        Promise.resolve({ plan: 'indie', limits: PLAN_LIMITS.indie }),
+    } as unknown as QuotaService,
+  );
+  const busy = new StorePoolBusyError(Store.GOOGLE_PLAY, 3_000);
+
+  const run = <T>(work: (spend: () => Promise<void>) => Promise<T>) =>
+    workspace.run(WORKSPACE, () =>
+      limiter.spendUnlessUnreached('importApp', work),
+    );
+
+  beforeEach(() => {
+    incr.mockReset().mockResolvedValue(1);
+    expire.mockReset().mockResolvedValue(1);
+    evaluate.mockReset().mockResolvedValue(0);
+  });
+
+  it('refunds a spend the busy pool turned away', async () => {
+    await expect(
+      run(async (spend) => {
+        await spend();
+        throw busy;
+      }),
+    ).rejects.toBe(busy);
+
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(evaluate.mock.calls[0][2]).toBe(incr.mock.calls[0][0]);
+  });
+
+  it('keeps a spend a store failure used', async () => {
+    const failure = new StoreRequestError(
+      Store.GOOGLE_PLAY,
+      'getApp',
+      'fetch failed',
+    );
+
+    await expect(
+      run(async (spend) => {
+        await spend();
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+
+    expect(incr).toHaveBeenCalledTimes(1);
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('refunds nothing that was never spent', async () => {
+    await expect(run(() => Promise.reject(busy))).rejects.toBe(busy);
+
+    expect(incr).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a spend the work completed', async () => {
+    await expect(
+      run(async (spend) => {
+        await spend();
+        return 'imported';
+      }),
+    ).resolves.toBe('imported');
+
+    expect(incr).toHaveBeenCalledTimes(1);
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('refunds nothing over the limit', async () => {
+    incr.mockResolvedValue(INDIE_IMPORTS + 1);
+
+    await expect(
+      run(async (spend) => {
+        await spend();
+        throw busy;
+      }),
+    ).rejects.toBeInstanceOf(RateLimitExceededError);
+
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('answers the busy pool even when the refund cannot reach redis', async () => {
+    evaluate.mockRejectedValue(new Error('Command timed out'));
+
+    await expect(
+      run(async (spend) => {
+        await spend();
+        throw busy;
+      }),
+    ).rejects.toBe(busy);
+
+    expect(evaluate).toHaveBeenCalledTimes(1);
   });
 });

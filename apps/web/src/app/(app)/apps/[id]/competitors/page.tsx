@@ -1,16 +1,19 @@
 import { cookies } from "next/headers";
 import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
-import {
-  COMPETITOR_SECTION,
-  COMPETITOR_SECTIONS,
-} from "@/components/competitors/competitor-sections";
+import { COMPETITOR_SECTION } from "@/components/competitors/competitor-sections";
 import { CompetitorsView } from "@/components/competitors/CompetitorsView";
+import { KNOWN_SECTIONS } from "@/components/layout/known-sections";
 import {
   COLLAPSED_COOKIE_NAME,
   parseCollapsed,
 } from "@/lib/collapsed-sections";
 import { getQueryClient } from "@/lib/get-query-client";
-import { comparisonOptions, competitorsOptions } from "@/lib/queries";
+import { LEDE_CHANGE_DAYS } from "@/components/competitors/competitor-lede";
+import {
+  changesOptions,
+  comparisonOptions,
+  competitorsOptions,
+} from "@/lib/queries";
 import { onlyGapsParser } from "@/lib/search-params";
 
 export default async function CompetitorsPage({
@@ -27,12 +30,13 @@ export default async function CompetitorsPage({
 
   const collapsed = parseCollapsed(
     (await cookies()).get(COLLAPSED_COOKIE_NAME)?.value,
-    COMPETITOR_SECTIONS,
+    KNOWN_SECTIONS,
   );
 
   const queryClient = getQueryClient();
   await Promise.all([
     queryClient.prefetchQuery(competitorsOptions(id)),
+    queryClient.prefetchQuery(changesOptions(id, LEDE_CHANGE_DAYS)),
     collapsed.has(COMPETITOR_SECTION.matrix)
       ? null
       : queryClient.prefetchQuery(comparisonOptions(id, onlyGaps)),

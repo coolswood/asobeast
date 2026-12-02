@@ -6,7 +6,7 @@ import type {
   StoreFunnelWindow,
   StoreFunnelWindowDays,
 } from "@asobeast/shared";
-import { formatNumber } from "./format";
+import { formatMonth, formatNumber } from "./format";
 
 export const FUNNEL_SERIES_DAYS = 90;
 export const FUNNEL_HEADLINE_DAYS: StoreFunnelWindowDays = 28;
@@ -36,14 +36,19 @@ export const FUNNEL_GETS_LABEL: Record<Store, string> = {
   GOOGLE_PLAY: "Acquisitions",
 };
 
-const APP_STORE_TILES: FunnelTile[] = [
+const APP_STORE_TILES: readonly [
+  FunnelTile,
+  FunnelTile,
+  FunnelTile,
+  FunnelTile,
+] = [
   { label: "Impressions", metric: "impressions" },
   { label: "Product page views", metric: "pageViews" },
   { label: FUNNEL_GETS_LABEL.APP_STORE, metric: "gets" },
   { label: "Conversion", metric: "conversion" },
 ];
 
-const PLAY_TILES: FunnelTile[] = [
+const PLAY_TILES: readonly [FunnelTile, FunnelTile, FunnelTile] = [
   { label: "Store listing visitors", metric: "pageViews" },
   { label: FUNNEL_GETS_LABEL.GOOGLE_PLAY, metric: "gets" },
   { label: "Conversion", metric: "conversion" },
@@ -88,6 +93,16 @@ export const FUNNEL_COPY: Record<Store, FunnelCopy> = {
   },
 };
 
+export function refusalBody(
+  store: Store,
+  reason: string | null,
+  isOwner: boolean,
+): string {
+  const copy = FUNNEL_COPY[store];
+  if (isOwner) return reason ?? copy.refusedBody;
+  return reason ? `${reason} ${copy.refusedAskOwner}` : copy.refusedAskOwner;
+}
+
 export const funnelTiles = (report: Pick<StoreFunnelReport, "store">) =>
   report.store === "GOOGLE_PLAY" ? PLAY_TILES : APP_STORE_TILES;
 
@@ -98,6 +113,18 @@ export function windowOf(
   days: StoreFunnelWindowDays,
 ): StoreFunnelWindow | null {
   return report.windows.find((window) => window.days === days) ?? null;
+}
+
+export function funnelTrend(
+  report: StoreFunnelReport,
+  metric: keyof StoreFunnelChange,
+  days: number,
+): number[] {
+  const values = report.points
+    .filter((point) => point.complete)
+    .slice(-days)
+    .map((point) => point.total[metric]);
+  return values.every((value) => value !== null) ? values : [];
 }
 
 export function formatCount(value: number | null): string {
@@ -141,4 +168,11 @@ export function funnelState(report: StoreFunnelReport): FunnelState {
   return report.windows.some((window) => window.current !== null)
     ? "ready"
     : "waiting";
+}
+
+export function noSearchTermsFact(
+  month: string | null | undefined,
+): string | null {
+  if (!month) return null;
+  return `${FUNNEL_COPY.GOOGLE_PLAY.console}'s ${formatMonth(month)} report named no search terms for this app.`;
 }

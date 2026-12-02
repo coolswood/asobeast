@@ -1,5 +1,6 @@
 import {
   heldFacts,
+  recentPositions,
   toTrackedKeywordItem,
   TrackedKeywordRow,
 } from './keywords.mapper';
@@ -14,6 +15,8 @@ const row = (
   relevance: null,
   tags: [],
   note: null,
+  keywordClass: null,
+  createdAt: new Date('2026-10-20T08:30:00.000Z'),
   keyword: {
     text: 'habit tracker',
     country: 'us',
@@ -44,6 +47,12 @@ describe('toTrackedKeywordItem', () => {
     );
     expect(item.tags).toEqual(['core', 'brand']);
     expect(item.note).toBe('Push in May');
+  });
+
+  it('carries the instant the app started tracking the keyword', () => {
+    expect(toTrackedKeywordItem(row()).trackedAt).toBe(
+      '2026-10-20T08:30:00.000Z',
+    );
   });
 
   it('derives volume, difficulty and a default relevance', () => {
@@ -113,7 +122,14 @@ describe('toTrackedKeywordItem', () => {
         keyword: {
           ...row().keyword,
           text: 'geo quiz',
-          rankings: [{ position, date: new Date('2026-07-01'), depth: 200 }],
+          rankings: [
+            {
+              position,
+              date: new Date('2026-07-01'),
+              depth: 200,
+              resultCount: null,
+            },
+          ],
         },
       });
 
@@ -166,6 +182,39 @@ describe('toTrackedKeywordItem', () => {
       );
       expect(item.scoreSignals).toEqual(signals);
       expect(item.scoreOutdated).toBe(false);
+    });
+
+    it('passes a floor answer through', () => {
+      const floor = {
+        ...signals,
+        officialPopularity: 41,
+        officialPopularityState: 'floor',
+        officialPopularityFloor: 41,
+        officialPopularityWeek: '2026-10-18',
+        officialPopularityLastAboveFloor: { value: 63, week: '2026-09-06' },
+      };
+      const item = toTrackedKeywordItem(
+        rowWith({ formulaVersion: 'app-store-v5', stats: { signals: floor } }),
+      );
+      expect(item.scoreSignals).toEqual(floor);
+    });
+
+    it('adds no floor answer to a row scored before it existed', () => {
+      const item = toTrackedKeywordItem(
+        rowWith({ formulaVersion: 'app-store-v5', stats: { signals } }),
+      );
+      expect(item.scoreSignals).not.toHaveProperty('officialPopularityState');
+      expect(item.scoreSignals).toEqual(signals);
+    });
+
+    it('keeps the signals of a row with a malformed floor field', () => {
+      const item = toTrackedKeywordItem(
+        rowWith({
+          formulaVersion: 'app-store-v5',
+          stats: { signals: { ...signals, officialPopularityFloor: '41' } },
+        }),
+      );
+      expect(item.scoreSignals).toEqual(signals);
     });
 
     it('marks a row scored by an older formula', () => {
@@ -253,7 +302,12 @@ describe('toTrackedKeywordItem', () => {
   });
 
   const withRankings = (
-    rankings: { position: number | null; date: string; depth?: number }[],
+    rankings: {
+      position: number | null;
+      date: string;
+      depth?: number;
+      resultCount?: number | null;
+    }[],
   ): TrackedKeywordRow =>
     row({
       keyword: {
@@ -264,6 +318,7 @@ describe('toTrackedKeywordItem', () => {
           position: ranking.position,
           date: new Date(ranking.date),
           depth: ranking.depth ?? 100,
+          resultCount: ranking.resultCount ?? null,
         })),
         metrics: [],
       },
@@ -289,6 +344,28 @@ describe('toTrackedKeywordItem', () => {
     );
     expect(item.latestPosition).toBeNull();
     expect(item.latestDepth).toBe(200);
+  });
+
+  it('carries the result count of the latest check through the response', () => {
+    const item = toTrackedKeywordItem(
+      withRankings([
+        { position: 4, date: '2026-07-02', resultCount: 30 },
+        { position: 3, date: '2026-07-01', resultCount: 45 },
+      ]),
+    );
+    expect(item.latestPosition).toBe(4);
+    expect(item.latestResultCount).toBe(30);
+  });
+
+  it('reports a null result count when no check is stored', () => {
+    expect(toTrackedKeywordItem(withRankings([])).latestResultCount).toBeNull();
+  });
+
+  it('reports a null result count for a check stored without one', () => {
+    const item = toTrackedKeywordItem(
+      withRankings([{ position: null, date: '2026-07-02' }]),
+    );
+    expect(item.latestResultCount).toBeNull();
   });
 
   it('reports an improvement as a negative daily delta', () => {
@@ -354,6 +431,109 @@ describe('toTrackedKeywordItem', () => {
     );
     expect(item.previousPosition).toBe(4);
     expect(item.positionDelta1d).toBeNull();
+  });
+
+  describe('last ranked position', () => {
+    const lastRanked = (row: TrackedKeywordRow) => {
+      const item = toTrackedKeywordItem(row);
+      return {
+        lastRankedPosition: item.lastRankedPosition,
+        lastRankedOn: item.lastRankedOn,
+      };
+    };
+
+    it.each([
+      {
+        situation: 'lost yesterday',
+        rankings: [
+          { position: null, date: '2026-07-02' },
+          { position: 14, date: '2026-07-01' },
+        ],
+        expected: { lastRankedPosition: 14, lastRankedOn: '2026-07-01' },
+        previous: { previousPosition: 14, positionDelta1d: null },
+      },
+      {
+        situation: 'lost for three checks',
+        rankings: [
+          { position: null, date: '2026-07-04' },
+          { position: null, date: '2026-07-03' },
+          { position: null, date: '2026-07-02' },
+          { position: 9, date: '2026-06-29' },
+        ],
+        expected: { lastRankedPosition: 9, lastRankedOn: '2026-06-29' },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'skips the unranked checks between',
+        rankings: [
+          { position: null, date: '2026-07-04' },
+          { position: null, date: '2026-07-03' },
+          { position: 9, date: '2026-07-02' },
+        ],
+        expected: { lastRankedPosition: 9, lastRankedOn: '2026-07-02' },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'picks the newest ranked check, not the best or the oldest',
+        rankings: [
+          { position: null, date: '2026-07-04' },
+          { position: 9, date: '2026-07-02' },
+          { position: 3, date: '2026-07-01' },
+          { position: 20, date: '2026-06-30' },
+        ],
+        expected: { lastRankedPosition: 9, lastRankedOn: '2026-07-02' },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'ranked today',
+        rankings: [
+          { position: 4, date: '2026-07-02' },
+          { position: 6, date: '2026-07-01' },
+        ],
+        expected: { lastRankedPosition: null, lastRankedOn: null },
+        previous: { previousPosition: 6, positionDelta1d: -2 },
+      },
+      {
+        situation: 'never ranked in the window',
+        rankings: [
+          { position: null, date: '2026-07-02' },
+          { position: null, date: '2026-07-01' },
+        ],
+        expected: { lastRankedPosition: null, lastRankedOn: null },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'never checked',
+        rankings: [],
+        expected: { lastRankedPosition: null, lastRankedOn: null },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'a gap in the checks',
+        rankings: [
+          { position: null, date: '2026-07-10' },
+          { position: 11, date: '2026-07-01' },
+        ],
+        expected: { lastRankedPosition: 11, lastRankedOn: '2026-07-01' },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+      {
+        situation: 'the first check found nothing',
+        rankings: [{ position: null, date: '2026-07-02' }],
+        expected: { lastRankedPosition: null, lastRankedOn: null },
+        previous: { previousPosition: null, positionDelta1d: null },
+      },
+    ])('$situation', ({ rankings, expected, previous }) => {
+      const active = withRankings(rankings);
+      const item = toTrackedKeywordItem(active);
+
+      expect(lastRanked(active)).toEqual(expected);
+      expect({
+        previousPosition: item.previousPosition,
+        positionDelta1d: item.positionDelta1d,
+      }).toEqual(previous);
+      expect(lastRanked({ ...active, active: false })).toEqual(expected);
+    });
   });
 
   const holdDay = (offset: number): string => {
@@ -507,6 +687,133 @@ describe('toTrackedKeywordItem', () => {
   });
 });
 
+describe('uncovered', () => {
+  const judged = (verdict: boolean) => ({
+    snapshotText: '',
+    uncovered: jest.fn().mockReturnValue(verdict),
+  });
+
+  it('answers the coverage verdict of an active keyword', () => {
+    const app = judged(true);
+
+    const item = toTrackedKeywordItem(row(), app);
+
+    expect(item.uncovered).toBe(true);
+    expect(app.uncovered).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'habit tracker', country: 'us' }),
+    );
+  });
+
+  it('leaves the verdict off a paused keyword', () => {
+    const item = toTrackedKeywordItem(row({ active: false }), judged(true));
+
+    expect(item).not.toHaveProperty('uncovered');
+  });
+
+  it('leaves the verdict off when the list did not ask for coverage', () => {
+    const item = toTrackedKeywordItem(row(), facts(''));
+
+    expect(item).not.toHaveProperty('uncovered');
+  });
+});
+
+describe('recentPositions', () => {
+  const on = (day: string, position: number | null) => ({
+    date: new Date(`${day}T00:00:00.000Z`),
+    position,
+  });
+
+  it('lists the checks of the 7 days ending at the latest check, oldest first', () => {
+    expect(
+      recentPositions([
+        on('2026-10-28', 3),
+        on('2026-10-27', null),
+        on('2026-10-22', 9),
+        on('2026-10-21', 12),
+      ]),
+    ).toEqual([
+      { date: '2026-10-22', position: 9 },
+      { date: '2026-10-27', position: null },
+      { date: '2026-10-28', position: 3 },
+    ]);
+  });
+
+  it('answers nothing for a keyword never checked', () => {
+    expect(recentPositions([])).toEqual([]);
+  });
+});
+
+describe('dropStreak', () => {
+  const day = (offset: number): string => {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - offset);
+    return date.toISOString();
+  };
+
+  const listed = (
+    positions: (number | null)[],
+    newestOffset = 0,
+    active = true,
+  ): TrackedKeywordRow => {
+    const base = row();
+    return {
+      ...base,
+      active,
+      keyword: {
+        ...base.keyword,
+        rankings: positions.map((position, index) => ({
+          position,
+          date: new Date(day(newestOffset + index)),
+          depth: 200,
+          resultCount: null,
+        })),
+      },
+    };
+  };
+
+  const noHold = null;
+
+  it('counts the checks in a row at which the position got worse', () => {
+    const item = toTrackedKeywordItem(
+      listed([9, 7, 5, 3]),
+      undefined,
+      null,
+      noHold,
+    );
+    expect(item.dropStreak).toBe(3);
+  });
+
+  it('answers zero when the newest check did not fall', () => {
+    const item = toTrackedKeywordItem(listed([5, 5]), undefined, null, noHold);
+    expect(item.dropStreak).toBe(0);
+  });
+
+  it('still answers the streak when the newest check is from yesterday', () => {
+    const item = toTrackedKeywordItem(
+      listed([9, 7, 5], 1),
+      undefined,
+      null,
+      noHold,
+    );
+    expect(item.dropStreak).toBe(2);
+  });
+
+  it.each<[string, TrackedKeywordRow]>([
+    ['a paused keyword', listed([9, 7, 5, 3], 0, false)],
+    ['a keyword never checked', listed([])],
+    ['a keyword whose newest check is two days old', listed([9, 7, 5, 3], 2)],
+  ])('answers null for %s', (_case, tracked) => {
+    const item = toTrackedKeywordItem(tracked, undefined, null, noHold);
+    expect(item.dropStreak).toBeNull();
+  });
+
+  it('leaves the streak out when the list did not ask for the position facts', () => {
+    const item = toTrackedKeywordItem(listed([9, 7, 5, 3]));
+    expect(item).not.toHaveProperty('dropStreak');
+  });
+});
+
 describe('heldFacts', () => {
   const today = new Date('2026-10-18T12:00:00.000Z');
   const facts = (latestDate: string): RetainedPositionFacts => ({
@@ -540,5 +847,81 @@ describe('heldFacts', () => {
     const held = heldFacts(facts('2026-10-18'), 2, false, today);
     expect(held.daysInTier).toBeNull();
     expect(held.heldTier).toBeNull();
+  });
+});
+
+describe('keyword class', () => {
+  const signals = {
+    suggestReach: 'hit',
+    suggestPrefixLength: 2,
+    suggestPosition: 8,
+    serpRelevance: 0.3,
+    medianRatingCount: 45_000,
+    flags: ['brand'],
+    officialPopularity: null,
+    estimatedTraffic: 6.2,
+    entryDifficulty: null,
+  };
+  const scored = (keywordClass: string | null = null) =>
+    row({
+      keywordClass,
+      keyword: {
+        ...row().keyword,
+        metrics: [{ ...row().keyword.metrics[0], stats: { signals } }],
+      },
+    });
+
+  it('answers neither field when the list did not ask for the class', () => {
+    const item = toTrackedKeywordItem(scored(), facts(''));
+    expect(item).not.toHaveProperty('keywordClass');
+    expect(item).not.toHaveProperty('keywordClassSource');
+  });
+
+  it('answers the detected class from the text, the market and the stored signals', () => {
+    const classOf = jest.fn().mockReturnValue('competitorBrand');
+    const item = toTrackedKeywordItem(scored(), { ...facts(''), classOf });
+    expect(item.keywordClass).toBe('competitorBrand');
+    expect(item.keywordClassSource).toBe('detected');
+    expect(classOf).toHaveBeenCalledWith({
+      text: 'habit tracker',
+      country: 'us',
+      flags: ['brand'],
+      serpRelevance: 0.3,
+    });
+  });
+
+  it('hands an unscored keyword no flags and no relevance', () => {
+    const classOf = jest.fn().mockReturnValue('generic');
+    toTrackedKeywordItem(row({ keyword: { ...row().keyword, metrics: [] } }), {
+      ...facts(''),
+      classOf,
+    });
+    expect(classOf).toHaveBeenCalledWith({
+      text: 'habit tracker',
+      country: 'us',
+      flags: [],
+      serpRelevance: null,
+    });
+  });
+
+  it("answers the owner's stored class without detecting one", () => {
+    const classOf = jest.fn().mockReturnValue('generic');
+    const item = toTrackedKeywordItem(scored('ownBrand'), {
+      ...facts(''),
+      classOf,
+    });
+    expect(item.keywordClass).toBe('ownBrand');
+    expect(item.keywordClassSource).toBe('owner');
+    expect(classOf).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stored value it does not know', () => {
+    const classOf = jest.fn().mockReturnValue('generic');
+    const item = toTrackedKeywordItem(scored('brand'), {
+      ...facts(''),
+      classOf,
+    });
+    expect(item.keywordClass).toBe('generic');
+    expect(item.keywordClassSource).toBe('detected');
   });
 });

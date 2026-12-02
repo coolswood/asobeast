@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { renderEmail, type EmailContent } from '../mail/render-email';
 import { AlertEmail } from './emails/alert-email';
 import { alertFooterText, type AlertEmailContext } from './emails/alert-footer';
+import { alertIntroText } from './emails/alert-intro';
 import { ReportEmail } from './emails/report-email';
 import type { Stat } from './emails/stat-grid';
 import type { AlertReport } from './report/report';
@@ -14,6 +15,7 @@ import {
   type ReportCaps,
 } from './report/build-report';
 import { plural, type GranularPayload } from './report/report-sentences';
+import { leadOf } from './report/report-lead';
 import { reportText } from './report/report-text';
 
 const WITHOUT_LINKS: AlertEmailContext = { origin: null, unsubscribe: null };
@@ -31,8 +33,15 @@ const HTML_TIERS: readonly ReportCaps[] = [
   { apps: 0, competitors: 0, rows: 0 },
 ];
 
+function withIntro(text: string, context: AlertEmailContext): string {
+  const intro = alertIntroText(context);
+  if (!intro) return text;
+  const [headline, ...rest] = text.split('\n');
+  return [headline, intro, ...rest].join('\n');
+}
+
 const withFooter = (text: string, context: AlertEmailContext): string =>
-  `${text}\n\n${alertFooterText(context)}`;
+  `${withIntro(text, context)}\n\n${alertFooterText(context)}`;
 
 export function alertEmailElement(
   payload: GranularPayload,
@@ -64,14 +73,19 @@ export async function formatEmail(
 function ownedStats(payload: AlertBatchPayload): Stat[] {
   const counts = reportCounts(payload);
   const stats: Stat[] = [
+    { label: 'Store availability', value: counts.availability, tone: 'down' },
     { label: 'Rank drops', value: counts.rankDrops, tone: 'down' },
     { label: 'Rank improvements', value: counts.rankImprovements, tone: 'up' },
     { label: 'Overtaken', value: counts.overtakes, tone: 'down' },
     { label: 'Milestones', value: counts.milestones, tone: 'neutral' },
+    { label: 'Chart moves', value: counts.chartMoves, tone: 'neutral' },
     { label: 'First rankings', value: counts.firstRankings, tone: 'up' },
     { label: 'New in the top 10', value: counts.serpEntrants, tone: 'neutral' },
     { label: 'Listing changes', value: counts.changes, tone: 'neutral' },
     { label: 'Negative reviews', value: counts.negativeReviews, tone: 'down' },
+    { label: 'New reviews', value: counts.newReviews, tone: 'neutral' },
+    { label: 'Rating drops', value: counts.ratingDrops, tone: 'down' },
+    { label: 'Review spikes', value: counts.reviewSpikes, tone: 'neutral' },
     { label: 'New actions', value: counts.actions, tone: 'neutral' },
   ];
   return stats.filter((stat) => stat.value > 0);
@@ -79,23 +93,31 @@ function ownedStats(payload: AlertBatchPayload): Stat[] {
 
 function ownedSummary(payload: AlertBatchPayload): string {
   const counts = reportCounts(payload);
-  return [
-    plural(counts.rankDrops, 'rank drop'),
-    plural(counts.rankImprovements, 'rank improvement'),
-    plural(counts.serpEntrants, 'top 10 entrant'),
-    plural(counts.changes, 'listing change'),
-    plural(counts.negativeReviews, 'negative review'),
-    plural(counts.actions, 'new action'),
-    plural(counts.milestones, 'milestone'),
-    plural(counts.firstRankings, 'first ranking'),
-    plural(counts.overtakes, 'overtake'),
-  ].join(' · ');
+  const entries: Array<[number, string]> = [
+    [counts.rankDrops, 'rank drop'],
+    [counts.rankImprovements, 'rank improvement'],
+    [counts.serpEntrants, 'top 10 entrant'],
+    [counts.changes, 'listing change'],
+    [counts.negativeReviews, 'negative review'],
+    [counts.newReviews, 'new review'],
+    [counts.actions, 'new action'],
+    [counts.milestones, 'milestone'],
+    [counts.firstRankings, 'first ranking'],
+    [counts.overtakes, 'overtake'],
+    [counts.chartMoves, 'chart move'],
+    [counts.ratingDrops, 'rating drop'],
+    [counts.reviewSpikes, 'review spike'],
+    [counts.availability, 'availability change'],
+  ];
+  return entries
+    .filter(([count]) => count > 0)
+    .map(([count, word]) => plural(count, word))
+    .join(' · ');
 }
 
 function batchPreview(payload: AlertBatchPayload, report: AlertReport): string {
-  return payload.scope === 'owned_apps'
-    ? `Summary: ${ownedSummary(payload)}`
-    : report.dateLabel;
+  const summary = payload.scope === 'owned_apps' ? ownedSummary(payload) : '';
+  return summary === '' ? report.dateLabel : `Summary: ${summary}`;
 }
 
 function reportElement(
@@ -124,31 +146,38 @@ export function batchEmailElement(
   return reportElement(payload, buildReport(payload, context.origin), context);
 }
 
+interface BatchParts {
+  subject: string;
+  text: string;
+}
+
 async function fittingReport(
   payload: AlertBatchPayload,
   context: AlertEmailContext,
-  text: string,
+  parts: BatchParts,
   tier = 0,
 ): Promise<EmailContent> {
   const report = buildReport(payload, context.origin, HTML_TIERS[tier]);
   const email = await renderEmail(
-    `[asobeast] ${report.headline}`,
+    parts.subject,
     reportElement(payload, report, context),
-    text,
+    parts.text,
   );
   const smallerTier = tier + 1 < HTML_TIERS.length;
   return smallerTier && Buffer.byteLength(email.html) > HTML_BUDGET_BYTES
-    ? fittingReport(payload, context, text, tier + 1)
+    ? fittingReport(payload, context, parts, tier + 1)
     : email;
 }
+
+const subjectOf = (line: string): string =>
+  `[asobeast] ${line.replace(/\s+/g, ' ').trim()}`;
 
 export function formatBatchEmail(
   payload: AlertBatchPayload,
   context: AlertEmailContext = WITHOUT_LINKS,
 ): Promise<EmailContent> {
-  const text = withFooter(
-    reportText(buildReport(payload, context.origin)),
-    context,
-  );
-  return fittingReport(payload, context, text);
+  const report = buildReport(payload, context.origin);
+  const text = withFooter(reportText(report), context);
+  const subject = subjectOf(leadOf(payload) ?? report.headline);
+  return fittingReport(payload, context, { subject, text });
 }

@@ -1,9 +1,13 @@
 import type {
   AppSummary,
+  PortfolioHistory,
+  PortfolioHistoryDays,
+  PortfolioHistoryScope,
   PortfolioInsights,
   PortfolioSummary,
   RankDistributionHistory,
   StoreFunnelReport,
+  VisibilityComparison,
   VisibilityHistory,
 } from "@asobeast/shared";
 import { apiFetch, withQuery } from "./client";
@@ -26,15 +30,27 @@ export function getPortfolioInsights(): Promise<PortfolioInsights> {
   return apiFetch<PortfolioInsights>("/portfolio/insights");
 }
 
+export function getPortfolioHistory(
+  days: PortfolioHistoryDays,
+  scope: PortfolioHistoryScope = {},
+): Promise<PortfolioHistory> {
+  const params = new URLSearchParams({ days: String(days) });
+  if (scope.appId) params.set("appId", scope.appId);
+  if (scope.store) params.set("store", scope.store);
+  return apiFetch<PortfolioHistory>(withQuery("/portfolio/history", params));
+}
+
 export function getVisibilityHistory(
   appId: string,
   { from, to }: RangeParams = {},
   country?: string,
+  compare?: VisibilityComparison,
 ): Promise<VisibilityHistory> {
   const params = new URLSearchParams();
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   if (country) params.set("country", country);
+  if (compare) params.set("compare", compare);
   return apiFetch<VisibilityHistory>(
     withQuery(`/apps/${appId}/visibility-history`, params),
   );

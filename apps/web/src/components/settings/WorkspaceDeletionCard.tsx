@@ -8,67 +8,84 @@ import {
   type WorkspaceDeletionStatus,
 } from "@asobeast/shared";
 import {
+  closeUnlessPending,
+  ConfirmActionFooter,
+} from "@/components/ConfirmActionFooter";
+import {
   AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useAuth } from "@/components/auth/use-auth";
 import {
-  ApiError,
   cancelWorkspaceDeletion,
   scheduleWorkspaceDeletion,
+  apiErrorMessage,
 } from "@/lib/api";
+import { armFocusHandoff, useFocusClaim } from "@/lib/focus-handoff";
 import { formatDateTime, pluralize } from "@/lib/format";
 import {
   invalidateWorkspaceDeletion,
   workspaceDeletionOptions,
 } from "@/lib/queries";
+import {
+  DELETION_REASON_CHOICES,
+  UNANSWERED_REASON,
+  deletionReasonOf,
+} from "@/lib/deletion-reasons";
+import { useSingleFlight } from "@/lib/single-flight";
+import { PanelBody, SettingsPanel } from "./SettingsPanel";
+import { PanelSkeleton } from "./skeletons";
 
-function messageOf(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.envelope.message : fallback;
-}
+const DELETION_FOCUS_KEY = "workspace-deletion";
 
 function ScheduleDeletionDialog({ graceDays }: { graceDays: number }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
+  const [reason, setReason] = useState<string>(UNANSWERED_REASON);
+  const claimFocus = useFocusClaim(DELETION_FOCUS_KEY);
 
   const schedule = useMutation({
-    mutationFn: scheduleWorkspaceDeletion,
+    mutationFn: () => scheduleWorkspaceDeletion(deletionReasonOf(reason)),
     onSuccess: () => {
       toast.success("Workspace scheduled for deletion");
       invalidateWorkspaceDeletion(queryClient);
       setOpen(false);
     },
     onError: (err) =>
-      toast.error(messageOf(err, "Could not schedule the deletion.")),
+      toast.error(apiErrorMessage(err, "Could not schedule the deletion.")),
   });
+  const scheduleOnce = useSingleFlight(schedule);
+  const pending = schedule.isPending;
 
-  function onOpenChange(next: boolean) {
+  const onOpenChange = closeUnlessPending(pending, (next) => {
     setOpen(next);
-    if (!next) setTyped("");
-  }
+    if (next) return;
+    setTyped("");
+    setReason(UNANSWERED_REASON);
+  });
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <Button variant="destructive" onClick={() => setOpen(true)}>
-        Delete workspace
-      </Button>
+      <AlertDialogTrigger asChild>
+        <Button ref={claimFocus} variant="destructive" size="sm">
+          Delete workspace
+        </Button>
+      </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this workspace?</AlertDialogTitle>
@@ -77,6 +94,23 @@ function ScheduleDeletionDialog({ graceDays }: { graceDays: number }) {
             {pluralize(graceDays, "day")}. You can cancel until then.
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="workspace-deletion-reason">
+            Why are you leaving? Optional
+          </Label>
+          <Select value={reason} onValueChange={setReason}>
+            <SelectTrigger id="workspace-deletion-reason" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {DELETION_REASON_CHOICES.map((choice) => (
+                <SelectItem key={choice.value} value={choice.value}>
+                  {choice.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor="workspace-deletion-confirm">
             Type {DELETION_CONFIRMATION} to confirm
@@ -89,21 +123,17 @@ function ScheduleDeletionDialog({ graceDays }: { graceDays: number }) {
             onChange={(event) => setTyped(event.target.value)}
           />
         </div>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={schedule.isPending}>
-            Keep workspace
-          </AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={typed !== DELETION_CONFIRMATION || schedule.isPending}
-            onClick={(event) => {
-              event.preventDefault();
-              schedule.mutate();
-            }}
-          >
-            {schedule.isPending ? "Scheduling…" : "Delete workspace"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
+        <ConfirmActionFooter
+          pending={pending}
+          label="Delete workspace"
+          pendingLabel="Scheduling…"
+          cancelLabel="Keep workspace"
+          blocked={typed !== DELETION_CONFIRMATION}
+          onConfirm={() => {
+            armFocusHandoff(DELETION_FOCUS_KEY);
+            scheduleOnce();
+          }}
+        />
       </AlertDialogContent>
     </AlertDialog>
   );
@@ -111,6 +141,7 @@ function ScheduleDeletionDialog({ graceDays }: { graceDays: number }) {
 
 function CancelDeletionButton() {
   const queryClient = useQueryClient();
+  const claimFocus = useFocusClaim(DELETION_FOCUS_KEY);
   const cancel = useMutation({
     mutationFn: cancelWorkspaceDeletion,
     onSuccess: () => {
@@ -118,14 +149,21 @@ function CancelDeletionButton() {
       invalidateWorkspaceDeletion(queryClient);
     },
     onError: (err) =>
-      toast.error(messageOf(err, "Could not cancel the deletion.")),
+      toast.error(apiErrorMessage(err, "Could not cancel the deletion.")),
   });
+  const cancelOnce = useSingleFlight(cancel);
 
   return (
     <Button
+      ref={claimFocus}
       variant="outline"
-      disabled={cancel.isPending}
-      onClick={() => cancel.mutate()}
+      size="sm"
+      aria-disabled={cancel.isPending || undefined}
+      onClick={() => {
+        if (cancel.isPending) return;
+        armFocusHandoff(DELETION_FOCUS_KEY);
+        cancelOnce();
+      }}
     >
       {cancel.isPending ? "Cancelling…" : "Cancel deletion"}
     </Button>
@@ -148,7 +186,7 @@ function ScheduledStatus({ deletion }: { deletion: WorkspaceDeletionStatus }) {
 
 function OperatorNote() {
   return (
-    <p className="text-body text-muted-foreground">
+    <p className="max-w-[70ch] text-body text-muted-foreground">
       This workspace holds the platform operator. It cannot be deleted while
       other accounts exist, because the admin area, the queue dashboard and the
       support tools would go with it and no account could take them over.
@@ -159,21 +197,7 @@ function OperatorNote() {
   );
 }
 
-function DeletionControl({
-  deletion,
-  isOwner,
-}: {
-  deletion: WorkspaceDeletionStatus;
-  isOwner: boolean;
-}) {
-  if (!isOwner) {
-    return (
-      <p className="text-body text-muted-foreground">
-        Only the workspace owner can{" "}
-        {deletion.scheduled ? "cancel this" : "delete this workspace"}.
-      </p>
-    );
-  }
+function DeletionControl({ deletion }: { deletion: WorkspaceDeletionStatus }) {
   return deletion.scheduled ? (
     <CancelDeletionButton />
   ) : (
@@ -182,28 +206,37 @@ function DeletionControl({
 }
 
 export function WorkspaceDeletionCard() {
-  const { user, isOperator } = useAuth();
-  const { data: deletion } = useQuery(workspaceDeletionOptions);
+  const { user, isOperator, isLoading } = useAuth();
+  const { data: deletion, isPending } = useQuery(workspaceDeletionOptions);
 
+  if (isPending || isLoading) {
+    return <PanelSkeleton title="w-36" rows={2} />;
+  }
   if (!deletion || !user) return null;
 
   const isOwner = user.role === "owner";
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Delete workspace</CardTitle>
-        <CardDescription>
+    <SettingsPanel
+      as="h2"
+      title="Delete workspace"
+      action={isOwner ? <DeletionControl deletion={deletion} /> : null}
+    >
+      <PanelBody>
+        <p className="max-w-[70ch] text-body text-muted-foreground">
           Deleting erases every app, keyword and history in this workspace after
           a grace period of {pluralize(deletion.graceDays, "day")}, during which
           the owner can cancel it.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col items-start gap-4">
+        </p>
         {isOperator ? <OperatorNote /> : null}
         {deletion.scheduled ? <ScheduledStatus deletion={deletion} /> : null}
-        <DeletionControl deletion={deletion} isOwner={isOwner} />
-      </CardContent>
-    </Card>
+        {isOwner ? null : (
+          <p className="text-body text-muted-foreground">
+            Only the workspace owner can{" "}
+            {deletion.scheduled ? "cancel this" : "delete this workspace"}.
+          </p>
+        )}
+      </PanelBody>
+    </SettingsPanel>
   );
 }

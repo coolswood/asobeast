@@ -3,11 +3,13 @@ import {
   ACTION_PRIORITIES,
   ACTION_RULES,
   ACTION_STATUSES,
+  DISCOVERY_STATES,
   KEYWORD_BUCKETS,
   KEYWORD_SORTS,
   KEYWORD_SOURCES,
   KEYWORD_SUGGESTION_STRATEGIES,
   APP_STORE_LOCALIZATION_IDS,
+  PORTFOLIO_HISTORY_DAYS,
 } from "@asobeast/shared";
 import { createSerializer } from "nuqs/server";
 import { describe, expect, it } from "vitest";
@@ -25,8 +27,21 @@ import {
 } from "./ranges";
 import { DEFAULT_MCP_CLIENT, MCP_CLIENTS } from "./mcp-snippets";
 import { GRADES } from "./grade";
+import { KEYWORD_MOVE_FILTERS } from "./keyword-day-change";
+import { KEYWORD_ZONES } from "./keyword-zones";
 import { POSITION_BANDS } from "./table/facets";
+import { TREND_WINDOWS } from "./trend-window";
+import { GAP_TABS } from "./gap-lists";
 import {
+  GAP_SORTS,
+  GAP_URL_KEYS,
+  gapSortParser,
+  gapTableParsers,
+  gapTabParser,
+  VISIBILITY_VIEWS,
+  visibilityViewParser,
+  alertFeedParsers,
+  planParam,
   chartParsers,
   chartTableParsers,
   COMBINATION_URL_KEYS,
@@ -35,6 +50,10 @@ import {
   combinationStatusParser,
   combinationWordsParser,
   keywordFilterParsers,
+  keywordMoveParser,
+  keywordZoneParser,
+  keywordViewParser,
+  KEYWORD_VIEWS,
   draftLocaleParser,
   ACTION_GROUPS,
   ACTION_SORTS,
@@ -47,14 +66,21 @@ import {
   CHART_VIEWS,
   appSortParser,
   appViewParser,
+  DASHBOARD_METRICS,
+  dashboardMetricParser,
+  dashboardRangeParser,
   chartViewParser,
   CHANGE_OWNERS,
   changeDaysParser,
   changeOwnerParser,
   countryParser,
+  inspectParsers,
   matrixFilterParsers,
   discoveryDaysParser,
+  discoveryStateParser,
   KEYWORD_STATUSES,
+  KEYWORDS_TABS,
+  keywordsTabParser,
   COVERAGE_SORTS,
   coverageSortParser,
   DISCOVERY_SORTS,
@@ -65,9 +91,11 @@ import {
   VERSUS_FILTERS,
   versusParser,
   keywordBucketParser,
+  keywordChartSelectionParser,
   keywordIdsParser,
   keywordSourceParser,
   keywordStatusParser,
+  trendWindowParser,
   keywordSortParser,
   keywordTagsParser,
   marketParser,
@@ -78,13 +106,18 @@ import {
   ratingsRangeParser,
   reviewScoreParser,
   searchParser,
+  serpDateParser,
   serpParser,
   breakdownParser,
   SORT_DIRECTIONS,
   sortDirectionParser,
   spiderTermParser,
+  ideasSeedParser,
   suggestionStrategyParser,
   visibilityRangeParser,
+  fieldAddParser,
+  fieldLeftOutParser,
+  fieldLocaleParser,
 } from "./search-params";
 
 interface LiteralParser {
@@ -117,14 +150,20 @@ const LITERAL_PARSERS: readonly LiteralParserCase[] = [
   ["discoverySort", discoverySortParser, DISCOVERY_SORTS, "appearances"],
   ["changeOwner", changeOwnerParser, CHANGE_OWNERS, "all"],
   ["appSort", appSortParser, APP_SORTS, "visibility"],
-  ["appView", appViewParser, APP_VIEWS, "cards"],
+  ["appView", appViewParser, APP_VIEWS, "table"],
+  ["dashboardMetric", dashboardMetricParser, DASHBOARD_METRICS, "visibility"],
   ["chartView", chartViewParser, CHART_VIEWS, "columns"],
+  ["keywordView", keywordViewParser, KEYWORD_VIEWS, "table"],
+  ["keywordsTab", keywordsTabParser, KEYWORDS_TABS, "tracked"],
+  ["discoveryState", discoveryStateParser, DISCOVERY_STATES, "all"],
+  ["trendWindow", trendWindowParser, TREND_WINDOWS, "7d"],
 ] as const;
 
 const NUMERIC_PARSERS = [
   ["discoveryDays", discoveryDaysParser, DISCOVERY_WINDOWS, 30],
   ["changeDays", changeDaysParser, CHANGE_WINDOWS, 90],
   ["moverDays", moverDaysParser, MOVER_WINDOWS, 7],
+  ["dashboardRange", dashboardRangeParser, PORTFOLIO_HISTORY_DAYS, 30],
 ] as const;
 
 const LIST_PARSERS = [
@@ -144,6 +183,7 @@ const STRING_PARSERS = [
   ["serp", serpParser],
   ["breakdown", breakdownParser],
   ["spiderTerm", spiderTermParser],
+  ["ideasSeed", ideasSeedParser],
   ["search", searchParser],
 ] as const;
 
@@ -207,6 +247,12 @@ describe.each(LIST_PARSERS)(
       expect(parser.parseServerSide(members.join(","))).toEqual([...members]);
     });
 
+    it("reads a repeated member once", () => {
+      expect(
+        parser.parseServerSide(`${members[0]},${members[0]},${members[0]}`),
+      ).toEqual([members[0]]);
+    });
+
     it("drops an unknown member rather than the whole selection", () => {
       expect(parser.parseServerSide(`${members[0]},not-a-member`)).toEqual([
         members[0],
@@ -266,6 +312,13 @@ describe("matrix filter parsers", () => {
 describe("keywordIds parser", () => {
   it("defaults to an empty list", () => {
     expect(keywordIdsParser.defaultValue).toEqual([]);
+  });
+
+  it("reads a repeated id once", () => {
+    expect(keywordIdsParser.parseServerSide("kw-2,kw-1,kw-2")).toEqual([
+      "kw-2",
+      "kw-1",
+    ]);
   });
 
   it("keeps the order of the selected ids", () => {
@@ -354,6 +407,19 @@ describe("action queue parsers", () => {
     ]);
     expect(actionQueueParsers.app.parseServerSide("app-1")).toEqual(["app-1"]);
   });
+
+  it("reads a repeated market, app or category once", () => {
+    expect(actionQueueParsers.market.parseServerSide("us,de,us")).toEqual([
+      "us",
+      "de",
+    ]);
+    expect(actionQueueParsers.app.parseServerSide("app-1,app-1")).toEqual([
+      "app-1",
+    ]);
+    expect(
+      actionQueueParsers.category.parseServerSide("metadata,metadata"),
+    ).toEqual(["metadata"]);
+  });
 });
 
 describe("chart parsers", () => {
@@ -408,12 +474,16 @@ describe("sortDirection parser", () => {
 });
 
 describe("keywordSort parser", () => {
-  it.each(["keyword", "source", "delta7d", "acquisitions", ...KEYWORD_SORTS])(
-    "accepts the table sort %s",
-    (sort) => {
-      expect(keywordSortParser.parseServerSide(sort)).toBe(sort);
-    },
-  );
+  it.each([
+    "keyword",
+    "source",
+    "delta7d",
+    "acquisitions",
+    "reveal",
+    ...KEYWORD_SORTS,
+  ])("accepts the table sort %s", (sort) => {
+    expect(keywordSortParser.parseServerSide(sort)).toBe(sort);
+  });
 
   it("answers null when the url names no sort", () => {
     expect(keywordSortParser.parseServerSide(undefined)).toBeNull();
@@ -462,6 +532,7 @@ describe("combination parsers", () => {
   it("use address keys no other keyword monitor control uses", () => {
     const taken = new Set([
       ...Object.keys(keywordFilterParsers),
+      "view",
       "country",
       "sort",
       "dir",
@@ -482,6 +553,13 @@ describe("keyword tags parser", () => {
       "brand",
     ]);
     expect(keywordTagsParser.parseServerSide(undefined)).toEqual([]);
+  });
+
+  it("reads a repeated tag once", () => {
+    expect(keywordTagsParser.parseServerSide("core,brand,core")).toEqual([
+      "core",
+      "brand",
+    ]);
   });
 });
 
@@ -506,5 +584,278 @@ describe("changeOwner parser", () => {
 
   it("writes a narrowed owner into the url", () => {
     expect(serialize({ changes: "competitors" })).toBe("?changes=competitors");
+  });
+});
+
+describe("planParam", () => {
+  it("reads either paid plan and nothing else", () => {
+    expect(planParam.parse("indie")).toBe("indie");
+    expect(planParam.parse("ultimate")).toBe("ultimate");
+    expect(planParam.parse("trial")).toBeNull();
+    expect(planParam.parse("free")).toBeNull();
+  });
+});
+
+describe("serpDate parser", () => {
+  it("accepts a calendar day", () => {
+    expect(serpDateParser.parse("2026-10-30")).toBe("2026-10-30");
+  });
+
+  it.each(["2026-02-30", "yesterday"])("refuses %s", (value) => {
+    expect(serpDateParser.parse(value)).toBeNull();
+  });
+});
+
+describe("keywordMoveParser", () => {
+  it.each(KEYWORD_MOVE_FILTERS)("round trips %s", (filter) => {
+    expect(keywordMoveParser.parse(keywordMoveParser.serialize(filter))).toBe(
+      filter,
+    );
+  });
+
+  it("reads an unknown choice as every keyword", () => {
+    expect(keywordMoveParser.parse("rose")).toBeNull();
+  });
+});
+
+describe("keywordZone parser", () => {
+  it.each(KEYWORD_ZONES)("round trips %s", (zone) => {
+    expect(keywordZoneParser.parse(keywordZoneParser.serialize(zone))).toBe(
+      zone,
+    );
+  });
+
+  it.each(["sideways", "", "quickwins"])("ignores %j", (value) => {
+    expect(keywordZoneParser.parseServerSide(value)).toBeNull();
+  });
+
+  it("has no default and is a keyword filter", () => {
+    expect(Reflect.get(keywordZoneParser, "defaultValue")).toBeUndefined();
+    expect(Object.keys(keywordFilterParsers)).toContain("zone");
+  });
+});
+
+describe("keyword type parser", () => {
+  const serialize = createSerializer({ type: keywordFilterParsers.type });
+
+  it("reads a comma list of classes and defaults to none", () => {
+    expect(
+      keywordFilterParsers.type.parseServerSide("ownBrand,generic"),
+    ).toEqual(["ownBrand", "generic"]);
+    expect(keywordFilterParsers.type.parseServerSide(undefined)).toEqual([]);
+  });
+
+  it("round trips the selected classes and keeps none out of the url", () => {
+    expect(serialize({ type: ["ownBrand", "competitorBrand"] })).toBe(
+      "?type=ownBrand,competitorBrand",
+    );
+    expect(serialize({ type: [] })).toBe("");
+  });
+
+  it("reads a repeated class once", () => {
+    expect(
+      keywordFilterParsers.type.parseServerSide("generic,ownBrand,generic"),
+    ).toEqual(["generic", "ownBrand"]);
+  });
+
+  it("drops a class it does not know", () => {
+    expect(keywordFilterParsers.type.parseServerSide("brand,generic")).toEqual([
+      "generic",
+    ]);
+  });
+});
+
+describe("alert feed parsers", () => {
+  it("keeps only the feed events of a type list", () => {
+    expect(
+      alertFeedParsers.type.parse("rank.dropped,nope,chart.entered"),
+    ).toEqual(["rank.dropped", "chart.entered"]);
+  });
+
+  it("reads a repeated type once", () => {
+    expect(
+      alertFeedParsers.type.parse("rank.dropped,chart.entered,rank.dropped"),
+    ).toEqual(["rank.dropped", "chart.entered"]);
+  });
+
+  it("defaults to every type, no app and no search", () => {
+    expect(alertFeedParsers.type.parseServerSide(undefined)).toEqual([]);
+    expect(alertFeedParsers.app.parseServerSide(undefined)).toBeNull();
+    expect(alertFeedParsers.q.parseServerSide(undefined)).toBe("");
+  });
+});
+
+describe("keywordChartSelectionParser", () => {
+  const serialize = createSerializer({ keywords: keywordChartSelectionParser });
+
+  it("defaults to the hidden mode when the param is missing", () => {
+    expect(keywordChartSelectionParser.parseServerSide(undefined)).toEqual({
+      mode: "hidden",
+    });
+    expect(serialize({ keywords: { mode: "hidden" } })).toBe("");
+  });
+
+  it("reads an empty value as hidden and leaves the default out of the address", () => {
+    expect(keywordChartSelectionParser.parseServerSide("")).toEqual({
+      mode: "hidden",
+    });
+    expect(serialize({ keywords: { mode: "hidden" } })).toBe("");
+  });
+
+  it("reads a comma list as the charted ids and writes them back", () => {
+    expect(keywordChartSelectionParser.parseServerSide("kw-1,kw-2")).toEqual({
+      mode: "chart",
+      ids: ["kw-1", "kw-2"],
+    });
+    expect(
+      serialize({ keywords: { mode: "chart", ids: ["kw-1", "kw-2"] } }),
+    ).toBe("?keywords=kw-1,kw-2");
+  });
+
+  it("reads a bare comma list and empty segments as hidden", () => {
+    expect(keywordChartSelectionParser.parseServerSide(",")).toEqual({
+      mode: "hidden",
+    });
+  });
+
+  it("compares selections by mode and ids", () => {
+    const parser = keywordChartSelectionParser;
+    expect(
+      parser.eq(
+        { mode: "chart", ids: ["kw-1", "kw-2"] },
+        { mode: "chart", ids: ["kw-1", "kw-2"] },
+      ),
+    ).toBe(true);
+    expect(
+      parser.eq(
+        { mode: "chart", ids: ["kw-1"] },
+        { mode: "chart", ids: ["kw-2"] },
+      ),
+    ).toBe(false);
+    expect(parser.eq({ mode: "chart", ids: [] }, { mode: "hidden" })).toBe(
+      false,
+    );
+    expect(parser.eq({ mode: "hidden" }, { mode: "hidden" })).toBe(true);
+  });
+});
+
+describe("the gap analysis url state", () => {
+  it("defaults the tab to the keyword gaps and reads the four tabs", () => {
+    expect(gapTabParser.defaultValue).toBe("gaps");
+    expect(GAP_TABS.map((tab) => gapTabParser.parse(tab))).toEqual([
+      "gaps",
+      "winnable",
+      "threats",
+      "lead",
+    ]);
+    expect(gapTabParser.parse("other")).toBeNull();
+  });
+
+  it("defaults the sort to opportunity and reads its own columns", () => {
+    expect(gapSortParser.defaultValue).toBe("opportunity");
+    expect(GAP_SORTS.every((sort) => gapSortParser.parse(sort) === sort)).toBe(
+      true,
+    );
+    expect(gapSortParser.parse("volume")).toBeNull();
+  });
+
+  it("keeps its own keys apart from the matrix", () => {
+    expect(Object.values(GAP_URL_KEYS)).toEqual([
+      "gapSort",
+      "gapDir",
+      "gapQ",
+      "gapCountry",
+    ]);
+    expect(Object.values(GAP_URL_KEYS)).not.toEqual(
+      expect.arrayContaining(["sort", "dir", "q", "country"]),
+    );
+  });
+
+  it("writes a tab other than the first and nothing for the first", () => {
+    const serialize = createSerializer({ gaps: gapTabParser });
+
+    expect(serialize({ gaps: "winnable" })).toBe("?gaps=winnable");
+    expect(serialize({ gaps: "gaps" })).toBe("");
+  });
+
+  it("writes the share of voice view and nothing for visibility", () => {
+    const serialize = createSerializer({ visView: visibilityViewParser });
+
+    expect(visibilityViewParser.defaultValue).toBe("visibility");
+    expect(VISIBILITY_VIEWS).toEqual([
+      "visibility",
+      "share",
+      "top10",
+      "rating",
+    ]);
+    expect(serialize({ visView: "share" })).toBe("?visView=share");
+    expect(serialize({ visView: "visibility" })).toBe("");
+  });
+
+  it("renames the table keys when serialized", () => {
+    const serialize = createSerializer(gapTableParsers, {
+      urlKeys: GAP_URL_KEYS,
+    });
+
+    expect(
+      serialize({ sort: "popularity", dir: "asc", q: "focus", country: "de" }),
+    ).toBe("?gapSort=popularity&gapDir=asc&gapQ=focus&gapCountry=de");
+  });
+});
+
+describe("inspection id parser", () => {
+  it("reads an inspection id", () => {
+    expect(inspectParsers.id.parseServerSide("insp_1")).toBe("insp_1");
+  });
+
+  it.each(["", "  "])("treats %j as no selection", (value) => {
+    expect(inspectParsers.id.parseServerSide(value)).toBeNull();
+  });
+});
+
+describe("fieldAddParser", () => {
+  const serialize = createSerializer({
+    fieldLocale: fieldLocaleParser,
+    fieldAdd: fieldAddParser,
+  });
+
+  it("round trips the phrases in order", () => {
+    const query = serialize({
+      fieldLocale: "en-US",
+      fieldAdd: ["focus timer", "deep work"],
+    });
+    const params = new URLSearchParams(query);
+    expect(fieldAddParser.parse(params.get("fieldAdd") ?? "")).toEqual([
+      "focus timer",
+      "deep work",
+    ]);
+  });
+
+  it("keeps a phrase holding the separator whole", () => {
+    const query = serialize({ fieldAdd: ["focus timer", "a,b"] });
+    const params = new URLSearchParams(query);
+    expect(fieldAddParser.parse(params.get("fieldAdd") ?? "")).toEqual([
+      "focus timer",
+      "a,b",
+    ]);
+  });
+
+  it("leaves the parameter out when nothing is added", () => {
+    expect(serialize({ fieldLocale: "en-US", fieldAdd: null })).toBe(
+      "?fieldLocale=en-US",
+    );
+  });
+});
+
+describe("fieldLeftOutParser", () => {
+  it("reads a positive whole count", () => {
+    expect(fieldLeftOutParser.parse("2")).toBe(2);
+    expect(fieldLeftOutParser.serialize(2)).toBe("2");
+  });
+
+  it("ignores a count that is not a positive whole number", () => {
+    for (const value of ["0", "-1", "1.5", "two", ""]) {
+      expect(fieldLeftOutParser.parse(value)).toBeNull();
+    }
   });
 });

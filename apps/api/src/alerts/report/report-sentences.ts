@@ -4,28 +4,39 @@ import {
   SERP_DEPTH,
   formatUtcDateRange,
   isRanked,
+  listsNoApps,
   type ActionOpenedPayload,
   type AlertBatchPayload,
   type AlertPayload,
+  type ChartMovePayload,
   type MetadataChangedPayload,
   type RankDroppedPayload,
   type RankMilestonePayload,
   type RankOvertakenPayload,
-  type ReviewNegativePayload,
   type SerpEntrantPayload,
 } from '@asobeast/shared';
-import { PRIORITY_WORDS, milestonePhrase, reviewQuote } from './report-rows';
+import {
+  PRIORITY_WORDS,
+  milestonePhrase,
+  plural,
+  reviewAuthor,
+  reviewQuote,
+  reviewTone,
+  type ReviewAlert,
+} from './report-rows';
+import { chartName } from './report-chart-moves';
+import { availabilitySentence } from './report-availability';
+import { ratingDropSentence } from './report-rating-drop';
+import { reviewSpikeSentence } from './report-review-spike';
 import { storefrontLabel } from './storefront';
+
+export { plural };
 
 export type GranularPayload = Exclude<AlertPayload, AlertBatchPayload>;
 
 export interface Sentence {
   emoji: string;
   text: string;
-}
-
-export function plural(count: number, singular: string): string {
-  return `${count} ${singular}${count === 1 ? '' : 's'}`;
 }
 
 export function listPhrase(items: readonly string[]): string {
@@ -36,8 +47,14 @@ export function listPhrase(items: readonly string[]): string {
 export const appName = (name: string | null | undefined): string =>
   name ?? 'An app';
 
-function rankWord(position: number | null, depth: number): string {
-  return isRanked(position) ? `#${position}` : `outside the top ${depth}`;
+function rankWord(
+  position: number | null,
+  depth: number,
+  resultCount?: number | null,
+): string {
+  if (isRanked(position)) return `#${position}`;
+  if (listsNoApps(resultCount)) return 'nothing listed';
+  return `outside the top ${depth}`;
 }
 
 function keywordIn(
@@ -51,12 +68,18 @@ function keywordIn(
 function dropSentence(alert: RankDroppedPayload, withFlag: boolean): string {
   const keyword = keywordIn(alert.keyword, withFlag);
   const app = appName(alert.app.name);
-  return isRanked(alert.to)
-    ? `${app} dropped from ${rankWord(alert.from, alert.fromDepth)} to #${alert.to} for ${keyword}`
-    : `${app} fell out of the top ${alert.toDepth} for ${keyword}, from ${rankWord(alert.from, alert.fromDepth)}`;
+  if (isRanked(alert.to)) {
+    return `${app} dropped from ${rankWord(alert.from, alert.fromDepth)} to #${alert.to} for ${keyword}`;
+  }
+  if (listsNoApps(alert.toResultCount)) {
+    return `${app} dropped from ${rankWord(alert.from, alert.fromDepth)} for ${keyword}: the store lists no apps for this search`;
+  }
+  return `${app} fell out of the top ${alert.toDepth} for ${keyword}, from ${rankWord(alert.from, alert.fromDepth)}`;
 }
 
-function milestoneEmoji(alert: RankMilestonePayload): string {
+function milestoneEmoji(
+  alert: Pick<RankMilestonePayload, 'tier' | 'direction'>,
+): string {
   if (alert.direction === 'left') return '🔻';
   return alert.tier === 1 ? '🏆' : '🏅';
 }
@@ -68,6 +91,29 @@ function overtakeSentence(
   const app = appName(alert.app.name);
   const rival = appName(alert.competitor.name);
   return `${rival} overtook ${app} for ${keywordIn(alert.keyword, withFlag)}: ${rival} ${rankWord(alert.competitor.from, alert.fromDepth)} → ${rankWord(alert.competitor.to, alert.toDepth)}, ${app} ${rankWord(alert.from, alert.fromDepth)} → ${rankWord(alert.to, alert.toDepth)}`;
+}
+
+function chartMoveSentence(
+  alert: ChartMovePayload,
+  withFlag: boolean,
+): Sentence {
+  const app = appName(alert.app.name);
+  const where = `${chartName(alert.chart)} (${storefrontLabel(alert.chart.country, withFlag)})`;
+  switch (alert.event) {
+    case 'chart.entered':
+      return { emoji: '📈', text: `${app} entered ${where}, at #${alert.to}` };
+    case 'chart.left':
+      return { emoji: '📉', text: `${app} left ${where}, from #${alert.from}` };
+    case 'chart.milestone':
+      return {
+        emoji: alert.direction === 'left' ? '📉' : milestoneEmoji(alert),
+        text: `${app} ${milestonePhrase(alert.tier, alert.direction)} in ${where}: ${rankWord(alert.from, alert.depth)} → ${rankWord(alert.to, alert.depth)}`,
+      };
+    default: {
+      const never: never = alert;
+      return never;
+    }
+  }
 }
 
 const lowerFirst = (text: string): string =>
@@ -87,10 +133,15 @@ function changeSentence(alert: MetadataChangedPayload): string {
   return `${who} changed its ${listPhrase(fields)}`;
 }
 
-function reviewSentence(alert: ReviewNegativePayload): string {
+function reviewSentence(alert: ReviewAlert): string {
+  const author = reviewAuthor(alert);
+  const from = author ? ` from ${author}` : '';
   const version = alert.review.version ? `, v${alert.review.version}` : '';
-  return `A ${alert.review.score} star review of ${appName(alert.app.name)}${version}: ${reviewQuote(alert.review.text)}`;
+  return `A ${alert.review.score} star review of ${appName(alert.app.name)}${from}${version}: ${reviewQuote(alert.review.text)}`;
 }
+
+const reviewEmoji = (score: number): string =>
+  reviewTone(score) === 'down' ? '⚠️' : '⭐';
 
 function entrantSentence(alert: SerpEntrantPayload, withFlag: boolean): string {
   const names = alert.entrants
@@ -105,6 +156,18 @@ function actionSentence(alert: ActionOpenedPayload): string {
   return `${PRIORITY_WORDS[priority]} priority ${kind} for ${appName(alert.app.name)}: ${ACTION_RULE_TITLES[rule]} (impact ${impact})`;
 }
 
+export function foldedMilestoneSentence(
+  app: string,
+  tier: RankMilestonePayload['tier'],
+  count: number,
+  market: string,
+): string {
+  const where = market ? ` in ${market}` : '';
+  return tier === 1
+    ? `${app} lost first place for ${plural(count, 'keyword')}${where}`
+    : `${app} lost ${count} top ${tier} spot${count === 1 ? '' : 's'}${where}`;
+}
+
 export function sentenceOf(
   payload: GranularPayload,
   withFlag: boolean,
@@ -115,12 +178,12 @@ export function sentenceOf(
     case 'rank.improved':
       return {
         emoji: '📈',
-        text: `${appName(payload.app.name)} climbed from ${rankWord(payload.from, payload.fromDepth)} to ${rankWord(payload.to, payload.toDepth)} for ${keywordIn(payload.keyword, withFlag)}`,
+        text: `${appName(payload.app.name)} climbed from ${rankWord(payload.from, payload.fromDepth, payload.fromResultCount)} to ${rankWord(payload.to, payload.toDepth)} for ${keywordIn(payload.keyword, withFlag)}`,
       };
     case 'rank.milestone':
       return {
         emoji: milestoneEmoji(payload),
-        text: `${appName(payload.app.name)} ${milestonePhrase(payload.tier, payload.direction)} for ${keywordIn(payload.keyword, withFlag)}: ${rankWord(payload.from, payload.fromDepth)} → ${rankWord(payload.to, payload.toDepth)}`,
+        text: `${appName(payload.app.name)} ${milestonePhrase(payload.tier, payload.direction)} for ${keywordIn(payload.keyword, withFlag)}: ${rankWord(payload.from, payload.fromDepth, payload.fromResultCount)} → ${rankWord(payload.to, payload.toDepth, payload.toResultCount)}`,
       };
     case 'rank.first':
       return {
@@ -133,10 +196,46 @@ export function sentenceOf(
       return { emoji: '📝', text: changeSentence(payload) };
     case 'review.negative':
       return { emoji: '⚠️', text: reviewSentence(payload) };
+    case 'review.new':
+      return {
+        emoji: reviewEmoji(payload.review.score),
+        text: reviewSentence(payload),
+      };
+    case 'rating.dropped':
+      return {
+        emoji: '📉',
+        text: ratingDropSentence(
+          payload,
+          appName(payload.app.name),
+          storefrontLabel(payload.country, withFlag),
+        ),
+      };
+    case 'review.spike':
+      return {
+        emoji: '💬',
+        text: reviewSpikeSentence(payload, appName(payload.app.name)),
+      };
+    case 'app.delisted':
+    case 'app.unlisted_market':
+      return {
+        emoji: payload.event === 'app.delisted' ? '🚫' : '🌍',
+        text: availabilitySentence(
+          payload,
+          appName(payload.app.name),
+          storefrontLabel(payload.country, withFlag),
+          payload.event === 'app.unlisted_market'
+            ? storefrontLabel(payload.market, withFlag)
+            : '',
+        ),
+      };
     case 'serp.entrant':
       return { emoji: '🆕', text: entrantSentence(payload, withFlag) };
     case 'action.opened':
       return { emoji: '🎯', text: actionSentence(payload) };
+    case 'chart.entered':
+    case 'chart.left':
+    case 'chart.milestone':
+      return chartMoveSentence(payload, withFlag);
     case 'digest.weekly':
       return {
         emoji: '🗓️',

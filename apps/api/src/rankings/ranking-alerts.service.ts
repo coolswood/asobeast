@@ -4,6 +4,14 @@ import { KeywordScope } from '@asobeast/shared';
 import { AlertsDispatcher } from '../alerts/alerts.dispatcher';
 import { Env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
+import { EarlierRankings } from './earlier-rankings';
+import {
+  ConfirmationWindow,
+  confirmedDrop,
+  confirmedExit,
+  undoesDrop,
+  undoesExit,
+} from './rank-confirmation';
 import {
   CompetitorCapture,
   overtaken,
@@ -12,11 +20,13 @@ import {
 } from './rank-milestones';
 import { appsByStoreAppId, toDateKey } from './rankings.support';
 import { detectEntrants, SerpSnapshotDay } from './serp-movers';
+import { TOP_TEN_ROWS } from './top-ten';
 
 interface PreviousRanking {
   date: Date;
   position: number | null;
   depth: number;
+  resultCount: number | null;
 }
 
 export interface MilestoneCheck {
@@ -24,9 +34,25 @@ export interface MilestoneCheck {
   keyword: KeywordScope;
   date: Date;
   depth: number;
+  resultCount: number | null;
   capture: RankCapture;
   competitors: CompetitorCapture[];
 }
+
+interface ConfirmedContext {
+  occurredAt: string;
+  app: { id: string; name: string | null };
+  keyword: KeywordScope;
+  depth: number;
+  resultCount: number | null;
+  window: ConfirmationWindow;
+}
+
+const undoingMark = (undoing: boolean): { undoesDrop?: true } =>
+  undoing ? { undoesDrop: true } : {};
+
+const fromCountOf = (count: number | null | undefined) =>
+  typeof count === 'number' ? { fromResultCount: count } : {};
 
 @Injectable()
 export class RankingAlertsService {
@@ -34,6 +60,7 @@ export class RankingAlertsService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<Env, true>,
     private readonly alerts: AlertsDispatcher,
+    private readonly earlier: EarlierRankings,
   ) {}
 
   async entrantBaseline(
@@ -90,17 +117,20 @@ export class RankingAlertsService {
     app: { id: string; name: string | null },
     keyword: KeywordScope,
     date: Date,
-    capture: { position: number | null; depth: number },
+    capture: {
+      position: number | null;
+      depth: number;
+      resultCount: number | null;
+    },
   ): Promise<void> {
-    const { position, depth } = capture;
+    const { position, depth, resultCount } = capture;
     const previous = await this.previousRanking(app.id, keyword.id, date);
     if (!previous) {
       return;
     }
 
-    const threshold = this.config.get('ALERT_RANK_DROP_THRESHOLD', {
-      infer: true,
-    });
+    const threshold = this.dropThreshold();
+    const window = await this.windowFor(app.id, keyword.id, previous, position);
     const from = previous.position;
     const occurredAt = new Date().toISOString();
 
@@ -114,12 +144,13 @@ export class RankingAlertsService {
         to: position,
         fromDepth: previous.depth,
         toDepth: depth,
+        toResultCount: resultCount,
         threshold,
       });
-      return;
-    }
-
-    if (position !== null && (from === null || from - position >= threshold)) {
+    } else if (
+      position !== null &&
+      (from === null || from - position >= threshold)
+    ) {
       await this.alerts.dispatch({
         event: 'rank.improved',
         occurredAt,
@@ -129,9 +160,19 @@ export class RankingAlertsService {
         to: position,
         fromDepth: previous.depth,
         toDepth: depth,
+        ...fromCountOf(previous.resultCount),
         threshold,
+        ...undoingMark(undoesDrop(window)),
       });
     }
+    await this.dispatchConfirmedDrop({
+      occurredAt,
+      app,
+      keyword,
+      depth,
+      resultCount,
+      window,
+    });
   }
 
   async dispatchMilestoneAlerts(check: MilestoneCheck): Promise<void> {
@@ -167,6 +208,7 @@ export class RankingAlertsService {
       previous.position === null &&
       to !== null &&
       (await this.rankedEarlier(app.id, keyword.id, date));
+    const window = await this.windowFor(app.id, keyword.id, previous, to);
     const alert = positionAlert(previous.position, to, rankedEarlier);
     if (alert?.event === 'rank.first') {
       await this.alerts.dispatch({
@@ -189,8 +231,81 @@ export class RankingAlertsService {
         to,
         fromDepth: previous.depth,
         toDepth: depth,
+        ...fromCountOf(previous.resultCount),
+        toResultCount: check.resultCount,
+        ...undoingMark(
+          alert.milestone.direction === 'entered' &&
+            undoesExit(window, alert.milestone.tier),
+        ),
       });
     }
+    await this.dispatchConfirmedExit({
+      occurredAt,
+      app,
+      keyword,
+      depth,
+      resultCount: check.resultCount,
+      window,
+    });
+  }
+
+  private dropThreshold(): number {
+    return this.config.get('ALERT_RANK_DROP_THRESHOLD', { infer: true });
+  }
+
+  private async windowFor(
+    appId: string,
+    keywordId: string,
+    previous: PreviousRanking,
+    today: number | null,
+  ): Promise<ConfirmationWindow> {
+    const older = await this.earlier.before(appId, keywordId, previous.date);
+    return {
+      checks: [previous, ...older],
+      today,
+      threshold: this.dropThreshold(),
+    };
+  }
+
+  private async dispatchConfirmedDrop(
+    context: ConfirmedContext,
+  ): Promise<void> {
+    const confirmed = confirmedDrop(context.window);
+    if (!confirmed) return;
+    await this.alerts.dispatch({
+      event: 'rank.dropped',
+      occurredAt: context.occurredAt,
+      app: context.app,
+      keyword: context.keyword,
+      from: confirmed.from,
+      to: context.window.today,
+      fromDepth: confirmed.fromDepth,
+      toDepth: context.depth,
+      toResultCount: context.resultCount,
+      threshold: context.window.threshold,
+      confirmed: true,
+    });
+  }
+
+  private async dispatchConfirmedExit(
+    context: ConfirmedContext,
+  ): Promise<void> {
+    const confirmed = confirmedExit(context.window);
+    if (!confirmed) return;
+    await this.alerts.dispatch({
+      event: 'rank.milestone',
+      occurredAt: context.occurredAt,
+      app: context.app,
+      keyword: context.keyword,
+      tier: confirmed.tier,
+      direction: 'left',
+      from: confirmed.from,
+      to: context.window.today,
+      fromDepth: confirmed.fromDepth,
+      toDepth: context.depth,
+      toResultCount: context.resultCount,
+      confirmed: true,
+    });
   }
 
   private async dispatchOvertakes(
@@ -252,7 +367,7 @@ export class RankingAlertsService {
     return this.prisma.keywordRanking.findFirst({
       where: { appId, keywordId, date: { lt: date } },
       orderBy: { date: 'desc' },
-      select: { date: true, position: true, depth: true },
+      select: { date: true, position: true, depth: true, resultCount: true },
     });
   }
 
@@ -273,7 +388,7 @@ export class RankingAlertsService {
     date: Date,
   ): Promise<SerpSnapshotDay | null> {
     const rows = await this.prisma.serpEntry.findMany({
-      where: { keywordId, date },
+      where: { keywordId, date, ...TOP_TEN_ROWS },
       orderBy: { position: 'asc' },
       select: { position: true, storeAppId: true, title: true },
     });

@@ -9,6 +9,10 @@ import { AccountDeletionService } from '../src/account/account-deletion.service'
 import { STRIPE_CLIENT } from '../src/billing/stripe.client';
 import { WorkspaceContext } from '../src/common/tenancy/workspace-context';
 import { PrismaService } from '../src/prisma/prisma.service';
+import {
+  keywordMarketsByWorkspace,
+  sumKeywordMarkets,
+} from '../src/auth/keyword-markets';
 import { TENANT_TABLES } from '../src/common/tenancy/tenant-tables';
 import { restoreAuthEnv } from './helpers/auth-env';
 import { obliterateQueues, settleBootRegistration } from './obliterate-queues';
@@ -46,6 +50,7 @@ describe('Workspace deletion (e2e)', () => {
   let prisma: PrismaClient;
   let deletion: AccountDeletionService;
   let seeded: Seeded;
+  let sizesBeforeErasure = { members: 0, apps: 0, keywordMarkets: 0 };
   const deletedCustomers: string[] = [];
   let whileDeleting: () => Promise<unknown> = () => Promise.resolve();
   const stripe = {
@@ -162,6 +167,27 @@ describe('Workspace deletion (e2e)', () => {
         origin: 'manual',
       },
     });
+    await prisma.listingTarget.create({
+      data: {
+        appId: owned.id,
+        workspaceId,
+        localization: 'en-US',
+        slots: ['habit'],
+      },
+    });
+    await prisma.keywordFieldSync.create({
+      data: { appId: owned.id, workspaceId, version: '2.0', syncedAt: DAY },
+    });
+    await prisma.featuringSync.create({
+      data: {
+        appId: owned.id,
+        workspaceId,
+        submittedNominations: 1,
+        promoFilled: 2,
+        promoTotal: 3,
+        readAt: DAY,
+      },
+    });
     await prisma.appSetup.create({
       data: { appId: owned.id, workspaceId, status: 'in_progress' },
     });
@@ -216,6 +242,18 @@ describe('Workspace deletion (e2e)', () => {
         totalWeight: 100,
         factors: {},
       },
+    });
+    await prisma.keywordDiscovery.create({
+      data: {
+        appId: owned.id,
+        workspaceId,
+        keywordId: keyword.id,
+        source: 'title',
+        relevance: 90,
+      },
+    });
+    await prisma.keywordInspection.create({
+      data: { workspaceId, keywordId: keyword.id },
     });
     await prisma.suggestProbe.create({
       data: {
@@ -365,6 +403,9 @@ describe('Workspace deletion (e2e)', () => {
         payload: {},
       },
     });
+    await prisma.alertRelay.create({
+      data: { alertEventId: alertEvent.id, workspaceId },
+    });
     await prisma.chartFollow.create({
       data: {
         workspaceId,
@@ -427,7 +468,10 @@ describe('Workspace deletion (e2e)', () => {
       snapshotScreenshot,
       trackedKeyword,
       keywordField,
+      keywordFieldSync,
+      featuringSync,
       appLocalization,
+      listingTarget,
       appSetup,
       keywordRanking,
       categoryRank,
@@ -438,6 +482,8 @@ describe('Workspace deletion (e2e)', () => {
       appAnnotation,
       auditInsight,
       auditScore,
+      keywordDiscovery,
+      keywordInspection,
       suggestProbe,
       actionItem,
       actionEvent,
@@ -452,6 +498,7 @@ describe('Workspace deletion (e2e)', () => {
       emailAlert,
       alertDelivery,
       alertEvent,
+      alertRelay,
     ] = await Promise.all([
       prisma.workspace.count({ where: { id: WORKSPACE } }),
       prisma.user.count({ where: { id: target.userId } }),
@@ -467,7 +514,10 @@ describe('Workspace deletion (e2e)', () => {
       }),
       prisma.trackedKeyword.count({ where: { appId: target.appId } }),
       prisma.keywordField.count({ where: { appId: target.appId } }),
+      prisma.keywordFieldSync.count({ where: { appId: target.appId } }),
+      prisma.featuringSync.count({ where: { appId: target.appId } }),
       prisma.appLocalization.count({ where: { appId: target.appId } }),
+      prisma.listingTarget.count({ where: { appId: target.appId } }),
       prisma.appSetup.count({ where: { appId: target.appId } }),
       prisma.keywordRanking.count({ where: { workspaceId: WORKSPACE } }),
       prisma.categoryRank.count({ where: { appId: target.appId } }),
@@ -478,6 +528,8 @@ describe('Workspace deletion (e2e)', () => {
       prisma.appAnnotation.count({ where: { appId: target.appId } }),
       prisma.auditInsight.count({ where: { appId: target.appId } }),
       prisma.auditScore.count({ where: { appId: target.appId } }),
+      prisma.keywordDiscovery.count({ where: { appId: target.appId } }),
+      prisma.keywordInspection.count({ where: { workspaceId: WORKSPACE } }),
       prisma.suggestProbe.count({ where: { appId: target.appId } }),
       prisma.actionItem.count({ where: { id: target.actionId } }),
       prisma.actionEvent.count({ where: { actionId: target.actionId } }),
@@ -492,6 +544,9 @@ describe('Workspace deletion (e2e)', () => {
       prisma.emailAlert.count({ where: { id: target.emailAlertId } }),
       prisma.alertDelivery.count({ where: { id: target.deliveryId } }),
       prisma.alertEvent.count({ where: { id: target.alertEventId } }),
+      prisma.alertRelay.count({
+        where: { alertEventId: target.alertEventId },
+      }),
     ]);
 
     return {
@@ -505,7 +560,10 @@ describe('Workspace deletion (e2e)', () => {
       SnapshotScreenshot: snapshotScreenshot,
       TrackedKeyword: trackedKeyword,
       KeywordField: keywordField,
+      KeywordFieldSync: keywordFieldSync,
+      FeaturingSync: featuringSync,
       AppLocalization: appLocalization,
+      ListingTarget: listingTarget,
       AppSetup: appSetup,
       KeywordRanking: keywordRanking,
       CategoryRank: categoryRank,
@@ -516,6 +574,8 @@ describe('Workspace deletion (e2e)', () => {
       AppAnnotation: appAnnotation,
       AuditInsight: auditInsight,
       AuditScore: auditScore,
+      KeywordDiscovery: keywordDiscovery,
+      KeywordInspection: keywordInspection,
       SuggestProbe: suggestProbe,
       ActionItem: actionItem,
       ActionEvent: actionEvent,
@@ -530,6 +590,7 @@ describe('Workspace deletion (e2e)', () => {
       EmailAlert: emailAlert,
       AlertDelivery: alertDelivery,
       AlertEvent: alertEvent,
+      AlertRelay: alertRelay,
     };
   }
 
@@ -554,6 +615,7 @@ describe('Workspace deletion (e2e)', () => {
       });
       await prisma.supportAccess.deleteMany({ where: { workspaceId } });
     }
+    await prisma.workspaceDeparture.deleteMany({});
     seeded = await seed(WORKSPACE);
     await seed(NEIGHBOUR);
   });
@@ -600,6 +662,17 @@ describe('Workspace deletion (e2e)', () => {
         billingCustomerId: CUSTOMER,
       },
     });
+    sizesBeforeErasure = {
+      members: await prisma.user.count({ where: { workspaceId: WORKSPACE } }),
+      apps: await prisma.app.count({
+        where: { workspaceId: WORKSPACE, isCompetitor: false },
+      }),
+      keywordMarkets: sumKeywordMarkets(
+        (await keywordMarketsByWorkspace(prisma)).filter(
+          (row) => row.workspaceId === WORKSPACE,
+        ),
+      ),
+    };
 
     await expect(deletion.eraseDue()).resolves.toEqual([WORKSPACE]);
     expect(deletedCustomers).toEqual([CUSTOMER]);
@@ -647,6 +720,32 @@ describe('Workspace deletion (e2e)', () => {
 
     expect(event).not.toBeNull();
     expect(event?.workspaceId).toBeNull();
+  });
+
+  it('records the departure with nothing that names the workspace or a person', async () => {
+    const departures = await prisma.workspaceDeparture.findMany();
+    const today = new Date(new Date().toISOString().slice(0, 10));
+
+    expect(departures).toHaveLength(1);
+    expect(departures[0]).toEqual({
+      id: expect.any(String) as string,
+      erasedOn: today,
+      createdOn: today,
+      requestedOn: today,
+      stage: 'no-plan',
+      plan: 'free',
+      everPaid: false,
+      apps: sizesBeforeErasure.apps,
+      keywordMarkets: sizesBeforeErasure.keywordMarkets,
+      members: sizesBeforeErasure.members,
+      reason: null,
+    });
+    expect(JSON.stringify(departures)).not.toContain(WORKSPACE);
+    expect(departures[0]?.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(sizesBeforeErasure.apps).toBeGreaterThan(0);
+    expect(sizesBeforeErasure.keywordMarkets).toBeGreaterThan(0);
   });
 
   it('keeps the support audit trail, which outlives the workspace', async () => {

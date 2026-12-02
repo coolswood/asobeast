@@ -1,11 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SERP_DEPTH } from '@asobeast/shared';
 import { aiCallCutoff } from '../ai/ai-period';
 import { CrossTenantAccess } from '../common/tenancy/cross-tenant-access';
 import { Env } from '../config/env';
+import { weekStartOf } from '../keyword-discovery/discovery-schedule';
 import { PrismaService } from '../prisma/prisma.service';
 
 const SUGGEST_PROBE_DAYS = 7;
+const KEYWORD_DISCOVERY_DAYS = 60;
 const SCREENSHOT_TEXT_DAYS = 90;
 const ABANDONED_RESERVATION_MS = 60 * 60 * 1000;
 
@@ -38,9 +41,11 @@ export class RetentionService {
       ['alertDelivery', () => this.pruneDeliveries(now)],
       ['alertEvent', () => this.pruneAlertEvents(now)],
       ['suggestProbe', () => this.pruneSuggestProbes(now)],
+      ['keywordDiscovery', () => this.pruneKeywordDiscoveries(now)],
       ['auditScore', () => this.pruneAuditScores(now)],
       ['actionItem', () => this.pruneActions(now)],
       ['billingEvent', () => this.pruneBillingEvents(now)],
+      ['keywordInspection', () => this.pruneKeywordInspections(now)],
       ['aiCall', () => this.pruneAiCalls(now)],
       ['aiCallReservation', () => this.releaseAbandonedAiCalls(now)],
       ['storeReportInstance', () => this.pruneStoreReportInstances(now)],
@@ -91,12 +96,32 @@ export class RetentionService {
   }
 
   private async pruneSerp(now: Date): Promise<number> {
+    const all = await this.pruneSerpDays(now);
+    const deep = await this.pruneSerpBelowTopTen(now);
+    return all + deep;
+  }
+
+  private async pruneSerpDays(now: Date): Promise<number> {
     const days = this.config.get('RETENTION_SERP_DAYS', { infer: true });
     if (days === 0) {
       return 0;
     }
     const { count } = await this.prisma.serpEntry.deleteMany({
       where: { date: { lt: this.cutoff(days, now) } },
+    });
+    return count;
+  }
+
+  private async pruneSerpBelowTopTen(now: Date): Promise<number> {
+    const days = this.config.get('RETENTION_SERP_DEEP_DAYS', { infer: true });
+    if (days === 0) {
+      return 0;
+    }
+    const { count } = await this.prisma.serpEntry.deleteMany({
+      where: {
+        position: { gt: SERP_DEPTH },
+        date: { lt: this.cutoff(days, now) },
+      },
     });
     return count;
   }
@@ -151,6 +176,19 @@ export class RetentionService {
     return count;
   }
 
+  private async pruneKeywordInspections(now: Date): Promise<number> {
+    const days = this.config.get('RETENTION_KEYWORD_INSPECTIONS_DAYS', {
+      infer: true,
+    });
+    if (days === 0) {
+      return 0;
+    }
+    const { count } = await this.prisma.keywordInspection.deleteMany({
+      where: { requestedAt: { lt: this.cutoff(days, now) } },
+    });
+    return count;
+  }
+
   private async pruneDeliveries(now: Date): Promise<number> {
     const days = this.config.get('RETENTION_DELIVERIES_DAYS', { infer: true });
     if (days === 0) {
@@ -180,6 +218,17 @@ export class RetentionService {
   private async pruneSuggestProbes(now: Date): Promise<number> {
     const { count } = await this.prisma.suggestProbe.deleteMany({
       where: { day: { lt: this.cutoff(SUGGEST_PROBE_DAYS, now) } },
+    });
+    return count;
+  }
+
+  private async pruneKeywordDiscoveries(now: Date): Promise<number> {
+    const { count } = await this.prisma.keywordDiscovery.deleteMany({
+      where: {
+        seenAt: { lt: this.cutoff(KEYWORD_DISCOVERY_DAYS, now) },
+        dismissedAt: null,
+        OR: [{ queuedAt: null }, { queuedAt: { lt: weekStartOf(now) } }],
+      },
     });
     return count;
   }

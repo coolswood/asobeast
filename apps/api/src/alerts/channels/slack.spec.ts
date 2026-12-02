@@ -11,6 +11,11 @@ import {
 import { buildAlert } from '../report/build-alert';
 import { buildReport } from '../report/build-report';
 import { slackBody, type SlackBlock } from './slack';
+import {
+  chartEntered,
+  chartMilestone,
+  chartMoveBatch,
+} from '../chart-events.fixture';
 
 const ORIGIN = 'https://aso.example.com';
 const ICON = 'https://is1-ssl.mzstatic.com/image/thumb/alpha/512x512bb.jpg';
@@ -87,9 +92,9 @@ describe('slackBody for a batch', () => {
     const bare = batchMessage(worstCaseBatch('owned_apps'), null);
 
     expect(textOf(linked.blocks[3])).toMatch(
-      /\n<https:\/\/aso\.example\.com\/apps\/app_0\/keywords\|See all 25>$/,
+      /\nand 20 smaller moves · <https:\/\/aso\.example\.com\/apps\/app_0\/keywords\|See all 25>$/,
     );
-    expect(textOf(bare.blocks[3])).toMatch(/\n\+5 more$/);
+    expect(textOf(bare.blocks[3])).toMatch(/\nand 20 smaller moves$/);
     expect(bare.blocks.some((block) => block.type === 'actions')).toBe(false);
   });
 
@@ -207,5 +212,26 @@ describe('slackBody for a single alert', () => {
       '*Review*: &lt;!channel&gt; now',
     );
     expect(message.blocks[0].type).toBe('header');
+  });
+});
+
+describe('slack chart moves', () => {
+  it('draws the chart moves group of an app', () => {
+    const body = JSON.stringify(
+      slackBody(
+        buildReport(
+          chartMoveBatch(chartEntered(), chartMilestone({ from: null, to: 7 })),
+          ORIGIN,
+        ),
+      ),
+    );
+
+    for (const text of [
+      'Chart moves',
+      'Top free · Productivity',
+      'entered the chart',
+    ]) {
+      expect(body).toContain(text);
+    }
   });
 });

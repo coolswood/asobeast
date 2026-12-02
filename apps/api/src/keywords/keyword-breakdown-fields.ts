@@ -1,4 +1,5 @@
 import {
+  containsTerm,
   type KeywordBreakdownField,
   type KeywordBreakdownListing,
   type KeywordBreakdownSegment,
@@ -8,13 +9,10 @@ import {
   lowerCase,
   normalizeText,
   searchKey,
-  tokenize,
-} from '@asobeast/shared';
-import {
-  containsTerm,
   SPACELESS_CHARACTER,
   SPACELESS_OR_NOT,
-} from '../common/text/scripts';
+  tokenize,
+} from '@asobeast/shared';
 import type { Surface } from '../metadata/localized-coverage';
 import { coversKeyword } from './keyword-coverage';
 
@@ -52,10 +50,18 @@ export const keywordWords = (keyword: string): string[] => [
   ...new Set(tokenize(keyword)),
 ];
 
-export function wordMatch(value: string, word: string): KeywordWordMatch {
-  if (containsTerm(normalizeText(value), word)) return 'exact';
-  return containsTerm(searchKey(value), searchKey(word)) ? 'folded' : 'none';
+export function wordMatcher(value: string): (word: string) => KeywordWordMatch {
+  const exact = normalizeText(value);
+  let folded: string | undefined;
+  return (word) => {
+    if (containsTerm(exact, word)) return 'exact';
+    folded ??= searchKey(value);
+    return containsTerm(folded, searchKey(word)) ? 'folded' : 'none';
+  };
 }
+
+export const wordMatch = (value: string, word: string): KeywordWordMatch =>
+  wordMatcher(value)(word);
 
 interface Mark {
   start: number;

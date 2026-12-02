@@ -3,6 +3,7 @@ import { DefaultJobOptions, FlowJob } from 'bullmq';
 import { JOB_OPTIONS } from '../jobs/job-options';
 import { JOBS, QUEUES } from '../jobs/jobs.types';
 import { filterBatch } from './alert-batch-filter';
+import { subscriptionThreshold } from './rank-threshold';
 
 const ALERT_DELIVERY_DEDUPE_SECONDS = 7 * 24 * 60 * 60;
 
@@ -24,7 +25,15 @@ interface CreateDeliveryFlowsInput {
   workspaceId: string;
   flushId: string;
   kind: 'webhook' | 'email';
-  subscription: { id: string; events: string[] };
+  subscription: {
+    id: string;
+    events: string[];
+    reviewScores: number[];
+    confirmDrops?: boolean;
+    ratingDropTenths?: number | null;
+    rankDropThreshold?: number | null;
+  };
+  instanceThreshold: number;
   jobName: typeof JOBS.DELIVER_ALERT | typeof JOBS.DELIVER_EMAIL;
 }
 
@@ -32,8 +41,17 @@ export function createDeliveryFlows(
   input: CreateDeliveryFlowsInput,
 ): DeliveryFlow[] {
   const allowed = new Set(input.subscription.events);
-  const owned = filterBatch(input.batches.owned, allowed);
-  const competitors = filterBatch(input.batches.competitors, allowed);
+  const options = {
+    reviewScores: input.subscription.reviewScores,
+    confirmDrops: input.subscription.confirmDrops === true,
+    ratingDropTenths: input.subscription.ratingDropTenths,
+    rankThreshold: subscriptionThreshold(
+      input.subscription,
+      input.instanceThreshold,
+    ),
+  };
+  const owned = filterBatch(input.batches.owned, allowed, options);
+  const competitors = filterBatch(input.batches.competitors, allowed, options);
   if (!owned && !competitors) return [];
   const node = (payload: AlertBatchPayload, child: boolean): FlowJob => ({
     name: input.jobName,

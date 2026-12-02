@@ -1,44 +1,78 @@
 "use client";
 
-import { createColumnHelper, type FilterFn } from "@tanstack/react-table";
-import { ListOrdered } from "lucide-react";
+import type { FilterFn } from "@tanstack/react-table";
+import { isSpiderTerm } from "@asobeast/shared";
 import type {
   KeywordBucket,
-  KeywordSource,
+  KeywordClass,
   Store,
   TrackedKeywordItem,
 } from "@asobeast/shared";
 import type { KeywordTableFeatures } from "./keyword-table-features";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { InfoTip } from "@/components/ui/info-tip";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { DeltaChip } from "@/components/ui/delta-chip";
 import { SortableHeader } from "@/components/data-table/SortableHeader";
-import { tagsIn } from "@/lib/keyword-tags";
-import { KeywordRowActions } from "./KeywordRowActions";
 import {
-  DerivedScoreCell,
-  NoteButton,
+  dayChange,
+  dayChangeRank,
+  matchesMoveFilter,
+  type KeywordMoveFilter,
+} from "@/lib/keyword-day-change";
+import { tagsIn } from "@/lib/keyword-tags";
+import { DayChangeCell } from "./DayChangeCell";
+import { attributeColumns } from "./keyword-attribute-columns";
+import { SCORE_COMPARABILITY } from "./keyword-csv";
+import { keywordZoneFilter } from "./keyword-filters";
+import { KeywordRowActions } from "./KeywordRowActions";
+import { PlayInstallsTip } from "./PlayInstallsTip";
+import type { PositionHistoryContext } from "./PositionHistoryPopover";
+import {
+  KeywordCell,
   PlayAcquisitionsCell,
   PositionCell,
-  ScoreCell,
-  TagBadges,
-  VolatilityCell,
+  TrendCell,
+  TrendHeading,
 } from "./keyword-cells";
-import { isScoreOutdated, scoreValue, shownScore } from "./keyword-scores";
-import { difficultySignalLines, popularitySignalLines } from "./score-signals";
-import { SOURCE_LABELS, SourceBadge } from "./SourceBadge";
+import {
+  keywordColumnHelper as columnHelper,
+  SORTABLE,
+} from "./keyword-column-helper";
+import {
+  addedColumn,
+  competitorsColumn,
+  revealColumn,
+  topAppsColumn,
+  insightsColumn,
+  volatilityColumn,
+} from "./keyword-fact-columns";
+import {
+  dayChangeFooter,
+  difficultyFooter,
+  keywordCountFooter,
+  movedFooter,
+  opportunityFooter,
+  popularityFooter,
+  positionFooter,
+} from "./KeywordTotalsFooters";
+import {
+  DEFAULT_TREND_WINDOW,
+  trendDelta,
+  trendLabel,
+  type TrendSeries,
+  type TrendState,
+  type TrendWindow,
+} from "@/lib/trend-window";
+import { DerivedScoreCell, ScoreCell } from "./score-cells";
+import { scoreValue, shownScore } from "@/lib/keyword-scores";
+import {
+  difficultyEvidence,
+  opportunityEvidence,
+  popularityEvidence,
+} from "./score-evidence";
 import type { Grade, GradeMetric } from "@/lib/grade";
 import {
   gradeIn,
   oneOf,
-  someOf,
   positionBandIn,
   statusFilter,
   type ActivityStatus,
@@ -46,16 +80,20 @@ import {
 } from "@/lib/table/facets";
 import { nullsLast } from "@/lib/table/sorting";
 
-const columnHelper = createColumnHelper<
-  KeywordTableFeatures,
-  TrackedKeywordItem
->();
-
-const SORTABLE = { sortUndefined: "last", sortFn: "basic" } as const;
+export interface TrendView {
+  window: TrendWindow;
+  series: TrendSeries | undefined;
+  state?: TrendState;
+}
 
 export const SELECT_ALL_KEYWORDS = "Select all keywords";
 
-export const HIDDEN_KEYWORD_COLUMNS = { bucket: false, status: false };
+export const HIDDEN_KEYWORD_COLUMNS = {
+  bucket: false,
+  status: false,
+  type: false,
+  zone: false,
+};
 
 function gradeFilter(
   metric: GradeMetric,
@@ -71,22 +109,37 @@ function gradeFilter(
 export function keywordColumns({
   appId,
   store,
+  homeCountry,
+  multiMarket,
   today,
+  trend,
   onOpenSerp,
+  onOpenIdeas,
 }: {
   appId: string;
   store: Store;
+  homeCountry: string;
+  multiMarket: boolean;
   today: string;
+  trend: TrendView;
   onOpenSerp: (keywordId: string) => void;
+  onOpenIdeas: (seed: string) => void;
 }) {
   return columnHelper.columns([
     ...identityColumns(),
     positionColumn(today),
+    changeColumn(today),
+    deltaColumn(today, trend, { appId, store, homeCountry, multiMarket }),
     ...scoreColumns(),
+    insightsColumn(today, multiMarket),
     ...(store === "GOOGLE_PLAY" ? [acquisitionsColumn()] : []),
-    deltaColumn(),
+    topAppsColumn(onOpenSerp),
+    ...attributeColumns(),
     volatilityColumn(),
-    actionsColumn({ appId, onOpenSerp }),
+    addedColumn(),
+    competitorsColumn(),
+    revealColumn(),
+    actionsColumn({ appId, onOpenSerp, onOpenIdeas }),
     ...filterColumns(),
   ]);
 }
@@ -125,42 +178,8 @@ function identityColumns() {
       header: ({ column }) => (
         <SortableHeader column={column} label="Keyword" />
       ),
-      cell: ({ row }) => (
-        <span className="flex max-w-40 items-center gap-2 font-medium md:max-w-64">
-          <span title={row.original.text} className="truncate">
-            {row.original.text}
-          </span>
-          {row.original.note ? <NoteButton note={row.original.note} /> : null}
-          {!row.original.active ? (
-            <Badge variant="secondary" className="shrink-0">
-              Paused
-            </Badge>
-          ) : null}
-        </span>
-      ),
-    }),
-    columnHelper.accessor((row) => row.tags ?? [], {
-      id: "tags",
-      header: "Tags",
-      enableSorting: false,
-      getUniqueValues: (row) => row.tags ?? [],
-      filterFn: (row, _id, selected: readonly string[]) =>
-        someOf(row.original.tags, selected),
-      meta: { label: "Tags" },
-      cell: ({ row }) => <TagBadges tags={row.original.tags ?? []} />,
-    }),
-    columnHelper.accessor("source", {
-      id: "source",
-      meta: { label: "Source" },
-      sortFn: (a, b, id) =>
-        SOURCE_LABELS[a.getValue<KeywordSource>(id)].localeCompare(
-          SOURCE_LABELS[b.getValue<KeywordSource>(id)],
-        ),
-      sortDescFirst: false,
-      filterFn: (row, id, selected: KeywordSource[]) =>
-        oneOf(row.getValue<KeywordSource>(id), selected),
-      header: ({ column }) => <SortableHeader column={column} label="Source" />,
-      cell: ({ row }) => <SourceBadge source={row.original.source} />,
+      footer: keywordCountFooter,
+      cell: ({ row }) => <KeywordCell keyword={row.original} />,
     }),
   ];
 }
@@ -181,6 +200,19 @@ function filterColumns() {
       filterFn: (row, _id, status: ActivityStatus) =>
         statusFilter(row.original, status),
     }),
+    columnHelper.accessor((row) => row.keywordClass, {
+      id: "type",
+      enableHiding: false,
+      enableSorting: false,
+      filterFn: (row, id, selected: KeywordClass[]) =>
+        oneOf(row.getValue<KeywordClass | undefined>(id), selected),
+    }),
+    columnHelper.accessor("keywordId", {
+      id: "zone",
+      enableHiding: false,
+      enableSorting: false,
+      filterFn: keywordZoneFilter,
+    }),
   ];
 }
 
@@ -197,21 +229,72 @@ function positionColumn(today: string) {
         selected,
       ),
     header: ({ column }) => <SortableHeader column={column} label="Position" />,
+    footer: positionFooter,
     cell: ({ row }) => <PositionCell keyword={row.original} today={today} />,
   });
 }
 
-function deltaColumn() {
+function changeColumn(today: string) {
   return columnHelper.accessor(
-    (row) => (row.positionDelta7d === null ? undefined : -row.positionDelta7d),
+    (row) => nullsLast(dayChangeRank(dayChange(row, today))),
     {
-      id: "delta7d",
-      meta: { label: "Δ7d" },
+      id: "change",
+      meta: { label: "Change", phone: true },
       ...SORTABLE,
       sortDescFirst: true,
-      header: ({ column }) => <SortableHeader column={column} label="Δ7d" />,
+      filterFn: (row, _id, filter: KeywordMoveFilter) =>
+        matchesMoveFilter(row.original, today, filter),
+      header: ({ column }) => <SortableHeader column={column} label="Change" />,
+      footer: ({ table }) => dayChangeFooter({ table }, today),
       cell: ({ row }) => (
-        <DeltaChip value={row.original.positionDelta7d} period="over 7 days" />
+        <DayChangeCell
+          change={dayChange(row.original, today)}
+          muted={!row.original.active}
+        />
+      ),
+    },
+  );
+}
+
+function deltaColumn(
+  today: string,
+  { window: trendWindow, series, state = "ready" }: TrendView,
+  history: PositionHistoryContext,
+) {
+  const label = trendLabel(trendWindow);
+  const deltaOf = (row: TrackedKeywordItem) =>
+    trendDelta(row, trendWindow, series);
+  return columnHelper.accessor(
+    (row) => {
+      const delta = deltaOf(row);
+      return delta === null ? undefined : -delta;
+    },
+    {
+      id: "delta7d",
+      meta: { label },
+      ...SORTABLE,
+      sortDescFirst: true,
+      header: ({ column }) => (
+        <SortableHeader
+          column={column}
+          aria-label={label}
+          label={<TrendHeading trendWindow={trendWindow} />}
+        />
+      ),
+      footer: ({ table }) =>
+        movedFooter(
+          { table },
+          trendWindow === DEFAULT_TREND_WINDOW ? undefined : { deltaOf, state },
+        ),
+      cell: ({ row }) => (
+        <TrendCell
+          keyword={row.original}
+          today={today}
+          history={history}
+          trendWindow={trendWindow}
+          series={series}
+          state={state}
+        />
       ),
     },
   );
@@ -219,67 +302,50 @@ function deltaColumn() {
 
 function scoreColumns() {
   return [
-    columnHelper.accessor((row) => nullsLast(scoreValue(row, "traffic")), {
-      id: "traffic",
-      meta: { label: "Popularity" },
-      ...SORTABLE,
-      sortDescFirst: true,
-      filterFn: gradeFilter("popularity"),
-      header: ({ column }) => (
-        <SortableHeader column={column} label="Popularity" />
-      ),
-      cell: ({ row }) => (
-        <ScoreCell
-          value={scoreValue(row.original, "traffic")}
-          label="Popularity"
-          metric="popularity"
-          provenance={row.original.scoreProvenance}
-          details={popularitySignalLines(
-            row.original.scoreSignals ?? null,
-            row.original.scoreProvenance?.source,
-            scoreValue(row.original, "traffic"),
-          )}
-          outdated={isScoreOutdated(row.original)}
-        />
-      ),
-    }),
-    columnHelper.accessor((row) => nullsLast(scoreValue(row, "difficulty")), {
-      id: "difficulty",
-      meta: { label: "Difficulty" },
-      ...SORTABLE,
-      sortDescFirst: true,
-      filterFn: gradeFilter("difficulty"),
-      header: ({ column }) => (
-        <SortableHeader column={column} label="Difficulty" />
-      ),
-      cell: ({ row }) => (
-        <ScoreCell
-          value={scoreValue(row.original, "difficulty")}
-          label="Difficulty"
-          metric="difficulty"
-          provenance={row.original.scoreProvenance}
-          details={difficultySignalLines(row.original.scoreSignals ?? null)}
-          outdated={isScoreOutdated(row.original)}
-        />
-      ),
-    }),
     columnHelper.accessor((row) => nullsLast(row.opportunity), {
       id: "opportunity",
-      meta: { label: "Opportunity", phone: true },
+      meta: { label: "Opportunity", numeric: true },
       ...SORTABLE,
       sortDescFirst: true,
       filterFn: gradeFilter("opportunity"),
       header: ({ column }) => (
         <SortableHeader column={column} label="Opportunity" />
       ),
+      footer: opportunityFooter,
       cell: ({ row }) => (
-        <DerivedScoreCell
-          value={scoreValue(row.original, "opportunity")}
-          label="Opportunity"
-          metric="opportunity"
-          emphasize
-        />
+        <DerivedScoreCell {...opportunityEvidence(row.original)} />
       ),
+    }),
+    columnHelper.accessor((row) => nullsLast(scoreValue(row, "traffic")), {
+      id: "traffic",
+      meta: { label: "Popularity", numeric: true },
+      ...SORTABLE,
+      sortDescFirst: true,
+      filterFn: gradeFilter("popularity"),
+      header: ({ column }) => (
+        <span className="inline-flex items-center gap-1">
+          <SortableHeader column={column} label="Popularity" />
+          <InfoTip
+            label="About popularity"
+            title="Popularity"
+            summary={`${SCORE_COMPARABILITY}.`}
+          />
+        </span>
+      ),
+      footer: popularityFooter,
+      cell: ({ row }) => <ScoreCell {...popularityEvidence(row.original)} />,
+    }),
+    columnHelper.accessor((row) => nullsLast(scoreValue(row, "difficulty")), {
+      id: "difficulty",
+      meta: { label: "Difficulty", numeric: true },
+      ...SORTABLE,
+      sortDescFirst: true,
+      filterFn: gradeFilter("difficulty"),
+      header: ({ column }) => (
+        <SortableHeader column={column} label="Difficulty" />
+      ),
+      footer: difficultyFooter,
+      cell: ({ row }) => <ScoreCell {...difficultyEvidence(row.original)} />,
     }),
   ];
 }
@@ -289,17 +355,13 @@ function acquisitionsColumn() {
     (row) => nullsLast(row.playAcquisitions?.acquisitions ?? null),
     {
       id: "acquisitions",
-      meta: { label: "Play installs" },
+      meta: { label: "Play installs", numeric: true },
       ...SORTABLE,
       sortDescFirst: true,
       header: ({ column }) => (
         <span className="inline-flex items-center gap-1">
-          <SortableHeader column={column} label="Play installs" />
-          <InfoTip
-            label="About Play installs"
-            title="Play installs"
-            summary="The acquisitions and store listing visitors this keyword brought as a Google Play search term, from the newest complete month Play Console reported. A dash means Google reported no visitors for it."
-          />
+          <SortableHeader column={column} label="Installs" />
+          <PlayInstallsTip />
         </span>
       ),
       cell: ({ row }) => (
@@ -309,58 +371,29 @@ function acquisitionsColumn() {
   );
 }
 
-function volatilityColumn() {
-  return columnHelper.accessor((row) => nullsLast(row.serpVolatility7d), {
-    id: "volatility",
-    meta: { label: "Volatility" },
-    ...SORTABLE,
-    sortDescFirst: true,
-    header: ({ column }) => (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <SortableHeader column={column} label="Volatility" />
-        </TooltipTrigger>
-        <TooltipContent className="max-w-xs">
-          How much the top 10 changed day to day over the last week. High churn
-          means rankings here are unstable.
-        </TooltipContent>
-      </Tooltip>
-    ),
-    cell: ({ row }) => <VolatilityCell value={row.original.serpVolatility7d} />,
-  });
-}
-
 function actionsColumn({
   appId,
   onOpenSerp,
+  onOpenIdeas,
 }: {
   appId: string;
   onOpenSerp: (keywordId: string) => void;
+  onOpenIdeas: (seed: string) => void;
 }) {
   return columnHelper.display({
     id: "actions",
     enableHiding: false,
     header: () => <span className="sr-only">Actions</span>,
     cell: ({ row, table }) => (
-      <div className="flex items-center justify-end gap-1 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-data-[state=open]:opacity-100 pointer-fine:opacity-0">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="pointer-coarse:size-11"
-          aria-label={`View top 10 for ${row.original.text}`}
-          data-serp-keyword={row.original.keywordId}
-          onClick={() => onOpenSerp(row.original.keywordId)}
-        >
-          <ListOrdered />
-        </Button>
-        <KeywordRowActions
-          appId={appId}
-          keyword={row.original}
-          marketTags={() =>
-            tagsIn(table.getCoreRowModel().rows.map((entry) => entry.original))
-          }
-        />
-      </div>
+      <KeywordRowActions
+        appId={appId}
+        keyword={row.original}
+        marketTags={() =>
+          tagsIn(table.getCoreRowModel().rows.map((entry) => entry.original))
+        }
+        onOpenSerp={() => onOpenSerp(row.original.keywordId)}
+        onOpenIdeas={isSpiderTerm(row.original.text) ? onOpenIdeas : undefined}
+      />
     ),
   });
 }

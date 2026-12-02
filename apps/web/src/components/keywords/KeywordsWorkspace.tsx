@@ -1,93 +1,107 @@
 "use client";
 
-import { Suspense } from "react";
-import { Info, Plus, Upload } from "lucide-react";
+import { Suspense, useRef } from "react";
+import { Plus, Upload } from "lucide-react";
 import { useQueryState } from "nuqs";
 import type { Store } from "@asobeast/shared";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { useFocusAfterCommit } from "@/lib/focus-handoff";
 import { countryParser } from "@/lib/search-params";
 import { AddKeywordsDialog } from "./AddKeywordsDialog";
+import { DiscoveredKeywords } from "./discovery/DiscoveredKeywords";
+import {
+  DISCOVERED_TAB_ID,
+  KeywordsTabs,
+  useKeywordsTab,
+} from "./discovery/KeywordsTabs";
 import { ImportKeywordsDialog } from "./ImportKeywordsDialog";
-import { KeywordsToolbar } from "./KeywordsToolbar";
-import { MarketSearchReadsCard } from "./MarketSearchReadsCard";
-import { KeywordsTable } from "./KeywordsTable";
-import { KeywordsTableSkeleton } from "./skeletons";
+import { KeywordMarketSelect } from "./KeywordMarketSelect";
 import { KeywordCombinations } from "./KeywordCombinations";
+import { KeywordViewSwitch } from "./KeywordViewSwitch";
+import { useIdeasReturn } from "./use-ideas-seed";
 import { SuggestionsPanel } from "./SuggestionsPanel";
+import { TrackedKeywordsTab } from "./TrackedKeywordsTab";
 
 export function KeywordsWorkspace({
   id,
   homeCountry,
   store,
   keywordFields,
+  discoveries,
 }: {
   id: string;
   homeCountry: string;
   store: Store;
   keywordFields: boolean;
+  discoveries: boolean;
 }) {
   const [country] = useQueryState("country", countryParser);
+  const [tab, setTab] = useKeywordsTab();
+  const handOffFocus = useFocusAfterCommit();
   const market = country || homeCountry;
+  const discovered = discoveries && tab === "discovered";
+  const addKeywords = useRef<HTMLButtonElement>(null);
+  const ideasOpen = useIdeasReturn(addKeywords) !== "";
+  const findKeywords = (leaving: HTMLElement) => {
+    handOffFocus(document.getElementById(DISCOVERED_TAB_ID), leaving);
+    setTab("discovered");
+  };
+  const suggestions = (
+    <SuggestionsPanel id={id} country={market} store={store} />
+  );
+  const research = (
+    <>
+      {suggestions}
+      <KeywordCombinations
+        id={id}
+        store={store}
+        homeCountry={homeCountry}
+        market={market}
+        countUntracked={discoveries}
+      />
+    </>
+  );
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-semibold text-balance">
-            Tracked keywords
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            The phrases you want this app to rank for, tracked per market.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {discoveries ? <KeywordsTabs id={id} market={market} /> : null}
+        <Suspense fallback={null}>
+          <KeywordMarketSelect id={id} store={store} market={market} />
+        </Suspense>
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          {discovered ? null : <KeywordViewSwitch />}
           <ImportKeywordsDialog appId={id} store={store} country={market}>
             <Button variant="outline">
               <Upload />
-              Import CSV
+              <span className="max-sm:sr-only">Import CSV</span>
             </Button>
           </ImportKeywordsDialog>
           <AddKeywordsDialog appId={id} store={store} country={market}>
-            <Button>
+            <Button ref={addKeywords}>
               <Plus />
               Add keywords
             </Button>
           </AddKeywordsDialog>
         </div>
       </div>
-      <Suspense fallback={null}>
-        <KeywordsToolbar
+      {discovered ? (
+        <>
+          <DiscoveredKeywords id={id} store={store} market={market} />
+          {research}
+        </>
+      ) : (
+        <TrackedKeywordsTab
           id={id}
+          homeCountry={homeCountry}
           store={store}
-          market={market}
-          homeCountry={homeCountry}
-        />
-      </Suspense>
-      <Alert role="note">
-        <Info />
-        <AlertDescription>
-          Apple App Store and Google Play popularity and volume scores use
-          different public signals and are not directly comparable.
-        </AlertDescription>
-      </Alert>
-      <Suspense fallback={<KeywordsTableSkeleton />}>
-        <KeywordsTable id={id} store={store} country={market} />
-      </Suspense>
-      <SuggestionsPanel id={id} country={market} store={store} />
-      <KeywordCombinations
-        id={id}
-        store={store}
-        homeCountry={homeCountry}
-        market={market}
-      />
-      {keywordFields ? (
-        <MarketSearchReadsCard
-          id={id}
-          homeCountry={homeCountry}
-          market={market}
-        />
-      ) : null}
+          keywordFields={keywordFields}
+          clearFocus={addKeywords}
+          onFindKeywords={discoveries ? findKeywords : undefined}
+        >
+          {discoveries ? ideasOpen && suggestions : research}
+        </TrackedKeywordsTab>
+      )}
     </div>
   );
 }

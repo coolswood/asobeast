@@ -3,8 +3,10 @@ import { Store } from '@prisma/client';
 import { Job } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  CaptureLocalizationsPayload,
   CheckCategoryPayload,
   DetectLocalizationPayload,
+  InspectKeywordPayload,
   JOBS,
   QUEUES,
   RefreshAppPayload,
@@ -31,6 +33,8 @@ export class JobTargetCountry {
         );
       case JOBS.DETECT_LOCALIZATION:
         return (job.data as DetectLocalizationPayload).country;
+      case JOBS.CAPTURE_LOCALIZATIONS:
+        return (job.data as CaptureLocalizationsPayload).country;
       case JOBS.REFRESH_APP: {
         const { appId, country } = job.data as RefreshAppPayload;
         return country ?? this.appCountry(appId);
@@ -40,7 +44,12 @@ export class JobTargetCountry {
         return this.appCountry((job.data as RefreshAppPayload).appId);
       case JOBS.CHECK_KEYWORD:
       case JOBS.SCORE_KEYWORD:
+      case JOBS.DISCOVER_KEYWORD:
         return this.keywordCountry((job.data as ScoreKeywordPayload).keywordId);
+      case JOBS.INSPECT_KEYWORD:
+        return this.inspectionCountry(
+          (job.data as InspectKeywordPayload).inspectionId,
+        );
       default:
         return undefined;
     }
@@ -52,6 +61,16 @@ export class JobTargetCountry {
       select: { country: true },
     });
     return app?.country;
+  }
+
+  private async inspectionCountry(
+    inspectionId: string,
+  ): Promise<string | undefined> {
+    const inspection = await this.prisma.keywordInspection.findFirst({
+      where: { id: inspectionId },
+      select: { keyword: { select: { country: true } } },
+    });
+    return inspection?.keyword.country;
   }
 
   private async keywordCountry(keywordId: string): Promise<string | undefined> {

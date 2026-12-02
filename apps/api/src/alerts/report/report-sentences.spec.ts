@@ -7,14 +7,69 @@ import {
   improved,
   metadata,
   negative,
+  newReview,
 } from '../email-fixtures.fixture';
+import {
+  chartEntered,
+  chartLeft,
+  chartMilestone,
+} from '../chart-events.fixture';
 import { firstRanking, milestone, overtake } from '../rank-events.fixture';
-import { listPhrase, plural, sentenceOf } from './report-sentences';
+import {
+  appDelisted,
+  appUnlistedMarket,
+  ratingDropped,
+  reviewSpike,
+} from '../listing-events.fixture';
+import {
+  foldedMilestoneSentence,
+  listPhrase,
+  plural,
+  sentenceOf,
+} from './report-sentences';
 
 const withFlags = (payload: Parameters<typeof sentenceOf>[0]) =>
   sentenceOf(payload, true);
 
+const reviewOf = (review: Partial<typeof newReview.review>) => ({
+  ...newReview,
+  review: { ...newReview.review, ...review },
+});
+
 describe('sentenceOf', () => {
+  it('says a new review with its author, version and words', () => {
+    expect(withFlags(newReview)).toEqual({
+      emoji: '⭐',
+      text: 'A 5 star review of My App from Alex, v2.0.0: "Best habit tracker I have used"',
+    });
+  });
+
+  it('warns about a low new review', () => {
+    expect(withFlags(reviewOf({ score: 2 })).emoji).toBe('⚠️');
+    expect(withFlags(reviewOf({ score: 3 })).emoji).toBe('⭐');
+  });
+
+  it('leaves the author out of a new review without one', () => {
+    expect(withFlags(reviewOf({ author: null })).text).toBe(
+      'A 5 star review of My App, v2.0.0: "Best habit tracker I have used"',
+    );
+    expect(withFlags(reviewOf({ author: '   ' })).text).toBe(
+      'A 5 star review of My App, v2.0.0: "Best habit tracker I have used"',
+    );
+  });
+
+  it('names a rating only new review', () => {
+    expect(withFlags(reviewOf({ text: ' ' })).text).toBe(
+      'A 5 star review of My App from Alex, v2.0.0: no written review',
+    );
+  });
+
+  it('clips a long author with one ellipsis', () => {
+    const text = withFlags(reviewOf({ author: 'a'.repeat(100) })).text;
+
+    expect(text).toContain(` from ${'a'.repeat(79)}…, v2.0.0`);
+  });
+
   it('says a drop with the storefront flag', () => {
     expect(withFlags(dropped)).toEqual({
       emoji: '📉',
@@ -24,6 +79,15 @@ describe('sentenceOf', () => {
 
   it('says a drop out of the checked depth', () => {
     expect(withFlags(droppedOut).text).toBe(
+      'My App fell out of the top 100 for "fitness app" in 🇺🇸 US, from #3',
+    );
+  });
+
+  it('says when the store lists no apps for a drop', () => {
+    expect(withFlags({ ...droppedOut, toResultCount: 0 }).text).toBe(
+      'My App dropped from #3 for "fitness app" in 🇺🇸 US: the store lists no apps for this search',
+    );
+    expect(withFlags({ ...droppedOut, toResultCount: 40 }).text).toBe(
       'My App fell out of the top 100 for "fitness app" in 🇺🇸 US, from #3',
     );
   });
@@ -44,6 +108,14 @@ describe('sentenceOf', () => {
     );
   });
 
+  it('says nothing listed for an improvement from a search without apps', () => {
+    expect(
+      withFlags({ ...improved, from: null, fromResultCount: 0 }).text,
+    ).toBe(
+      'My App climbed from nothing listed to #7 for "habit tracker" in 🇩🇪 DE',
+    );
+  });
+
   it('says a milestone with the glyph of its direction', () => {
     expect(withFlags(milestone())).toEqual({
       emoji: '🏅',
@@ -51,6 +123,21 @@ describe('sentenceOf', () => {
     });
     expect(withFlags(milestone({ tier: 1, from: 2, to: 1 })).emoji).toBe('🏆');
     expect(withFlags(milestone({ direction: 'left' })).emoji).toBe('🔻');
+  });
+
+  it('says nothing listed when the store lists no apps on one side of a milestone', () => {
+    expect(
+      withFlags(milestone({ direction: 'left', to: null, toResultCount: 0 }))
+        .text,
+    ).toBe(
+      'My App left the top 10 for "habit tracker" in 🇺🇸 US: #14 → nothing listed',
+    );
+    expect(withFlags(milestone({ direction: 'left', to: null })).text).toBe(
+      'My App left the top 10 for "habit tracker" in 🇺🇸 US: #14 → outside the top 200',
+    );
+    expect(withFlags(milestone({ from: null, fromResultCount: 0 })).text).toBe(
+      'My App entered the top 10 for "habit tracker" in 🇺🇸 US: nothing listed → #8',
+    );
   });
 
   it('says a first ranking and an overtake', () => {
@@ -159,6 +246,65 @@ describe('sentenceOf', () => {
   });
 });
 
+describe('sentenceOf for the chart events', () => {
+  it('says a chart entry with and without the storefront flag', () => {
+    expect(withFlags(chartEntered())).toEqual({
+      emoji: '📈',
+      text: 'My App entered Top free · Productivity (🇺🇸 US), at #7',
+    });
+    expect(sentenceOf(chartEntered(), false).text).toBe(
+      'My App entered Top free · Productivity (US), at #7',
+    );
+  });
+
+  it('says a chart exit', () => {
+    expect(withFlags(chartLeft())).toEqual({
+      emoji: '📉',
+      text: 'My App left Top free · Productivity (🇺🇸 US), from #7',
+    });
+    expect(sentenceOf(chartLeft(), false).text).toBe(
+      'My App left Top free · Productivity (US), from #7',
+    );
+  });
+
+  it('says a chart milestone with the glyph of its tier', () => {
+    expect(withFlags(chartMilestone())).toEqual({
+      emoji: '🏅',
+      text: 'My App entered the top 10 in Top free · Productivity (🇺🇸 US): #14 → #8',
+    });
+    expect(sentenceOf(chartMilestone(), false).text).toBe(
+      'My App entered the top 10 in Top free · Productivity (US): #14 → #8',
+    );
+    expect(withFlags(chartMilestone({ tier: 1, from: 2, to: 1 }))).toEqual({
+      emoji: '🏆',
+      text: 'My App reached first place in Top free · Productivity (🇺🇸 US): #2 → #1',
+    });
+  });
+
+  it('says a lost chart milestone with the falling glyph', () => {
+    expect(
+      withFlags(chartMilestone({ direction: 'left', from: 8, to: 12 })),
+    ).toEqual({
+      emoji: '📉',
+      text: 'My App left the top 10 in Top free · Productivity (🇺🇸 US): #8 → #12',
+    });
+    expect(
+      withFlags(chartMilestone({ direction: 'left', from: 7, to: null })).text,
+    ).toBe(
+      'My App left the top 10 in Top free · Productivity (🇺🇸 US): #7 → outside the top 100',
+    );
+  });
+
+  it('names an app the chart event sent without a name', () => {
+    expect(
+      withFlags(chartEntered({ app: { id: 'a', name: null } })),
+    ).toMatchObject({
+      emoji: '📈',
+      text: 'An app entered Top free · Productivity (🇺🇸 US), at #7',
+    });
+  });
+});
+
 describe('listPhrase', () => {
   it('joins one, two and many items', () => {
     expect(listPhrase(['icon'])).toBe('icon');
@@ -171,5 +317,48 @@ describe('plural', () => {
   it('counts one and many', () => {
     expect(plural(1, 'change')).toBe('1 change');
     expect(plural(218, 'change')).toBe('218 changes');
+  });
+});
+
+describe('sentenceOf for the rating and review events', () => {
+  it('words a rating drop with its market and an emoji', () => {
+    expect(withFlags(ratingDropped())).toEqual({
+      emoji: '📉',
+      text: "My App's average rating fell from 4.66 to 4.44 in 🇺🇸 US over 7 days",
+    });
+    expect(sentenceOf(ratingDropped(), false).text).toContain('in US over');
+  });
+
+  it('words a review spike with an emoji', () => {
+    expect(withFlags(reviewSpike())).toEqual({
+      emoji: '💬',
+      text: 'A spike of 34 reviews for My App on 2 Nov 2026: median 4 a day, 71% at 2 stars or lower',
+    });
+  });
+});
+
+describe('sentenceOf for the availability events', () => {
+  it('words a delisting and an unlisted market with their emoji', () => {
+    expect(withFlags(appDelisted())).toEqual({
+      emoji: '🚫',
+      text: 'My App is no longer listed in the App Store (🇺🇸 US)',
+    });
+    expect(withFlags(appUnlistedMarket())).toEqual({
+      emoji: '🌍',
+      text: 'My App is no longer listed in the App Store in 🇩🇪 DE, where 12 keywords are tracked',
+    });
+  });
+});
+
+describe('foldedMilestoneSentence', () => {
+  it.each([
+    [10, 2, 'Where Am I? lost 2 top 10 spots in US'],
+    [3, 1, 'Where Am I? lost 1 top 3 spot in US'],
+    [1, 3, 'Where Am I? lost first place for 3 keywords in US'],
+    [1, 1, 'Where Am I? lost first place for 1 keyword in US'],
+  ] as const)('folds tier %p with %p keywords', (tier, count, sentence) => {
+    expect(foldedMilestoneSentence('Where Am I?', tier, count, 'US')).toBe(
+      sentence,
+    );
   });
 });

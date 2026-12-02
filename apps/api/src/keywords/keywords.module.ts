@@ -8,10 +8,14 @@ import { FirstPositionChecks } from './first-position-checks';
 import { KeywordBreakdownService } from './keyword-breakdown.service';
 import { KeywordFieldService } from './keyword-field.service';
 import { KeywordFieldWriter } from './keyword-field-writer';
+import { KeywordBulkService } from './keyword-bulk.service';
 import { KeywordImportService } from './keyword-import.service';
+import { KeywordPairTracker } from './keyword-pair-tracker';
 import { KeywordSuggestionService } from './keyword-suggestion.service';
 import { KeywordTracker } from './keyword-tracker';
 import { KeywordsController } from './keywords.controller';
+import { ListingTargetsService } from './listing-targets/listing-targets.service';
+import { LocalizationCapturePending } from './localization-capture-pending';
 import { LocalizationsController } from './localizations.controller';
 import { LocalizedKeywordFieldService } from './localized-keyword-field.service';
 import { KeywordsService } from './keywords.service';
@@ -39,9 +43,13 @@ import { TrackedKeywordAccess } from './tracked-keyword.access';
     KeywordsService,
     KeywordFieldService,
     KeywordFieldWriter,
+    KeywordBulkService,
     KeywordImportService,
+    KeywordPairTracker,
     KeywordSuggestionService,
     KeywordTracker,
+    ListingTargetsService,
+    LocalizationCapturePending,
     LocalizedKeywordFieldService,
     MarketKeywordFieldsService,
     MarketListingRequests,
@@ -54,6 +62,7 @@ import { TrackedKeywordAccess } from './tracked-keyword.access';
     FirstPositionChecks,
     KeywordsService,
     KeywordFieldService,
+    KeywordFieldWriter,
     KeywordSuggestionService,
     KeywordTracker,
     MarketListingRequests,

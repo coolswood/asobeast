@@ -2,20 +2,29 @@ import {
   ACTION_PRIORITIES,
   ActionOpenedPayload,
   AlertBatchApp,
+  AppAvailabilityPayload,
   AlertBatchAppSection,
   AlertBatchCompetitorSection,
   AlertBatchPayload,
   AlertBatchScope,
+  ChartMovePayload,
   GranularAlertPayload,
+  isAvailabilityPayload,
+  isChartMovePayload,
   MetadataChangedPayload,
   RankDroppedPayload,
   RankFirstPayload,
   RankImprovedPayload,
   RankMilestonePayload,
   RankOvertakenPayload,
+  RatingDroppedPayload,
   ReviewNegativePayload,
+  ReviewNewPayload,
+  ReviewSpikePayload,
   SerpEntrantPayload,
 } from '@asobeast/shared';
+import { withDeepestRatingDrops } from './deepest-rating-drops';
+import { byImpact, type KeywordTraffic } from './rank-impact';
 
 export interface ResolvedApp {
   id: string;
@@ -40,6 +49,7 @@ export interface AssembleInput {
   appById: Map<string, ResolvedApp>;
   serpPrimariesByKeyword: Map<string, string[]>;
   now: Date;
+  traffic?: KeywordTraffic;
 }
 
 export const BATCH_SKIP_REASONS = [
@@ -87,14 +97,19 @@ export interface AssembledBatches {
 
 interface MutableSection {
   app: AlertBatchApp;
+  availability: AppAvailabilityPayload[];
   rankDrops: RankDroppedPayload[];
   rankImprovements: RankImprovedPayload[];
   rankMilestones: RankMilestonePayload[];
   firstRankings: RankFirstPayload[];
   overtakes: RankOvertakenPayload[];
+  chartMoves: ChartMovePayload[];
   serpEntrants: SerpEntrantPayload[];
   changes: MetadataChangedPayload[];
+  ratingDrops: RatingDroppedPayload[];
   negativeReviews: ReviewNegativePayload[];
+  newReviews: ReviewNewPayload[];
+  reviewSpikes: ReviewSpikePayload[];
   actions: ActionOpenedPayload[];
   competitors: Map<string, AlertBatchCompetitorSection>;
 }
@@ -177,7 +192,7 @@ function resolveEventApp(
   return app;
 }
 
-function classifyMetadata(
+function classifyScoped(
   event: OutboxEvent,
   app: ResolvedApp,
   appById: Map<string, ResolvedApp>,
@@ -210,8 +225,11 @@ function classifyAppEvent(
 ): void {
   const app = resolveEventApp(event, appById, result);
   if (!app) return;
-  if (event.payload.event === 'metadata.changed') {
-    classifyMetadata(event, app, appById, result);
+  if (
+    event.payload.event === 'metadata.changed' ||
+    isAvailabilityPayload(event.payload)
+  ) {
+    classifyScoped(event, app, appById, result);
     return;
   }
   if (app.isCompetitor) {
@@ -270,14 +288,19 @@ export function classifyBatch(
 function createSection(app: ResolvedApp): MutableSection {
   return {
     app: toBatchApp(app),
+    availability: [],
     rankDrops: [],
     rankImprovements: [],
     rankMilestones: [],
     firstRankings: [],
     overtakes: [],
+    chartMoves: [],
     serpEntrants: [],
     changes: [],
+    ratingDrops: [],
     negativeReviews: [],
+    newReviews: [],
+    reviewSpikes: [],
     actions: [],
     competitors: new Map(),
   };
@@ -301,7 +324,8 @@ function addOwnedSignal(
   for (const primary of signal.primaries) {
     const section = sectionFor(sections, primary);
     const payload = signal.event.payload;
-    if (payload.event === 'rank.dropped') section.rankDrops.push(payload);
+    if (isAvailabilityPayload(payload)) section.availability.push(payload);
+    else if (payload.event === 'rank.dropped') section.rankDrops.push(payload);
     else if (payload.event === 'rank.improved') {
       section.rankImprovements.push(payload);
     } else if (payload.event === 'rank.milestone') {
@@ -310,12 +334,20 @@ function addOwnedSignal(
       section.firstRankings.push(payload);
     } else if (payload.event === 'rank.overtaken') {
       section.overtakes.push(payload);
+    } else if (isChartMovePayload(payload)) {
+      section.chartMoves.push(payload);
     } else if (payload.event === 'serp.entrant') {
       section.serpEntrants.push(payload);
     } else if (payload.event === 'metadata.changed') {
       section.changes.push(payload);
     } else if (payload.event === 'review.negative') {
       section.negativeReviews.push(payload);
+    } else if (payload.event === 'review.new') {
+      section.newReviews.push(payload);
+    } else if (payload.event === 'rating.dropped') {
+      section.ratingDrops.push(payload);
+    } else if (payload.event === 'review.spike') {
+      section.reviewSpikes.push(payload);
     } else if (payload.event === 'action.opened') {
       section.actions.push(payload);
     }
@@ -332,8 +364,11 @@ function addCompetitorSignal(
     competitor = { app: toBatchApp(signal.competitor), changes: [] };
     section.competitors.set(signal.competitor.id, competitor);
   }
-  if (signal.event.payload.event === 'metadata.changed') {
-    competitor.changes.push(signal.event.payload);
+  const { payload } = signal.event;
+  if (payload.event === 'metadata.changed') {
+    competitor.changes.push(payload);
+  } else if (isAvailabilityPayload(payload)) {
+    competitor.availability = [...(competitor.availability ?? []), payload];
   }
 }
 
@@ -361,14 +396,19 @@ function finalizeSections(
   return [...sections.values()]
     .map((section): AlertBatchAppSection => ({
       app: section.app,
+      availability: section.availability,
       rankDrops: section.rankDrops,
       rankImprovements: section.rankImprovements,
       rankMilestones: section.rankMilestones,
       firstRankings: section.firstRankings,
       overtakes: section.overtakes,
+      chartMoves: section.chartMoves,
       serpEntrants: section.serpEntrants,
       changes: section.changes,
+      ratingDrops: section.ratingDrops,
       negativeReviews: section.negativeReviews,
+      newReviews: section.newReviews,
+      reviewSpikes: section.reviewSpikes,
       actions: [...section.actions].sort(compareActions),
       competitors: [...section.competitors.values()].sort(compareSections),
     }))
@@ -403,8 +443,28 @@ function assembleScope(
   };
 }
 
+function withMovesByImpact(
+  batch: AlertBatchPayload,
+  traffic: KeywordTraffic | undefined,
+): AlertBatchPayload {
+  if (!traffic) return batch;
+  return {
+    ...batch,
+    apps: batch.apps.map((section) => ({
+      ...section,
+      rankDrops: byImpact(section.rankDrops, traffic),
+      rankImprovements: byImpact(section.rankImprovements, traffic),
+      rankMilestones: byImpact(section.rankMilestones, traffic),
+      firstRankings: byImpact(section.firstRankings, traffic),
+      overtakes: byImpact(section.overtakes, traffic),
+    })),
+  };
+}
+
 export function assembleBatches(input: AssembleInput): AssembledBatches {
-  const events = [...input.events].sort(compareOutboxEvents);
+  const events = withDeepestRatingDrops(
+    [...input.events].sort(compareOutboxEvents),
+  );
   const classification = classifyBatch({ ...input, events });
   const ownedSections = new Map<string, MutableSection>();
   const competitorSections = new Map<string, MutableSection>();
@@ -415,11 +475,14 @@ export function assembleBatches(input: AssembleInput): AssembledBatches {
     addCompetitorSignal(competitorSections, signal),
   );
   return {
-    owned: assembleScope(
-      'owned_apps',
-      classification.owned,
-      ownedSections,
-      input.now,
+    owned: withMovesByImpact(
+      assembleScope(
+        'owned_apps',
+        classification.owned,
+        ownedSections,
+        input.now,
+      ),
+      input.traffic,
     ),
     competitors: assembleScope(
       'competitors',

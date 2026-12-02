@@ -16,10 +16,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Card,
   CardContent,
-  CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { PANEL_HEADER } from "@/components/layout/panel-classes";
 import { formatNumber, formatUsd, pluralize, storeLabel } from "@/lib/format";
 import {
   adminCapacityOptions,
@@ -27,6 +28,7 @@ import {
   adminWorkspacesOptions,
 } from "@/lib/queries";
 import { utilizationPercent, utilizationStatus } from "@/lib/utilization";
+import { proxyRefusals } from "./proxy-refusals";
 
 const ALERT_COPY: Record<ProxyPoolAlert, string> = {
   "pool.healthy.low":
@@ -54,7 +56,7 @@ function DemandLine({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 text-dense">
         <span className="font-medium">{label}</span>
         <span className="text-muted-foreground tabular-nums">
           {formatNumber(requests)} of {formatNumber(capacity)} requests/day ·{" "}
@@ -78,13 +80,13 @@ function SectionCard({
   const id = useId();
   return (
     <Card role="region" aria-labelledby={id}>
-      <CardHeader>
+      <CardHeader className={PANEL_HEADER}>
         <CardTitle asChild>
           <h2 id={id}>{title}</h2>
         </CardTitle>
-        <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">{children}</CardContent>
+      <CardFooter>{description}</CardFooter>
     </Card>
   );
 }
@@ -132,11 +134,11 @@ function TopConsumers({
       description="The workspaces whose tracking costs the most requests per day."
     >
       {report.workspaces.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-dense text-muted-foreground">
           No workspace is tracking anything yet.
         </p>
       ) : (
-        <ol className="flex flex-col divide-y text-sm">
+        <ol className="flex flex-col divide-y text-dense">
           {report.workspaces.map((consumer) => (
             <li
               key={consumer.workspaceId}
@@ -144,7 +146,7 @@ function TopConsumers({
             >
               <Link
                 href={workspaceListHref("apps", consumer.workspaceId)}
-                className="min-w-0 truncate font-medium underline-offset-4 hover:underline"
+                className="min-w-0 truncate font-medium link-underline"
                 translate="no"
               >
                 {names.get(consumer.workspaceId) ?? consumer.workspaceId}
@@ -161,12 +163,13 @@ function TopConsumers({
 }
 
 function ProxyPool({ pool }: { pool: ProxyPoolHealth }) {
+  const refusals = proxyRefusals(pool.endpoints);
   return (
     <SectionCard
       title="Proxy pool"
       description={`Store requests leave through ${pool.provider} endpoints instead of the host address.`}
     >
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-dense sm:grid-cols-4">
         <div className="flex flex-col gap-0.5">
           <dt className="text-muted-foreground">Provider</dt>
           <dd className="font-medium">{pool.provider}</dd>
@@ -190,7 +193,7 @@ function ProxyPool({ pool }: { pool: ProxyPoolHealth }) {
           </dd>
         </div>
       </dl>
-      <ul className="flex flex-col gap-1 text-sm">
+      <ul className="flex flex-col gap-1 text-dense">
         {pool.stores.map((store) => (
           <li key={store.store} className="flex justify-between gap-4">
             <span>{storeLabel(store.store)}</span>
@@ -216,11 +219,19 @@ function ProxyPool({ pool }: { pool: ProxyPoolHealth }) {
           <AlertDescription>{ALERT_COPY[alert]}</AlertDescription>
         </Alert>
       ))}
+      {refusals.map((refusal) => (
+        <Alert key={refusal.status}>
+          <TriangleAlert />
+          <AlertDescription>
+            <span>{refusal.sentence}</span>
+          </AlertDescription>
+        </Alert>
+      ))}
       <a
         href="/api/backend/admin/proxy-pool"
         target="_blank"
         rel="noreferrer"
-        className="w-fit text-sm font-medium underline underline-offset-4"
+        className="w-fit text-dense font-medium underline underline-offset-4"
       >
         Raw pool health
         <span className="sr-only"> (opens in a new tab)</span>
@@ -239,7 +250,7 @@ export function AdminCapacity() {
       <InstanceDemand report={report} />
       <TopConsumers report={report} workspaces={workspaces} />
       {pool.enabled ? <ProxyPool pool={pool} /> : null}
-      <p className="text-sm text-muted-foreground">
+      <p className="text-dense text-muted-foreground">
         Each workspace sees only its own plan usage. Capacity is shown to the
         platform operator only.
       </p>

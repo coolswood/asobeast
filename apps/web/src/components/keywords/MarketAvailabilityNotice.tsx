@@ -62,14 +62,14 @@ export function MarketAvailabilityNotice({
     <p
       aria-live="polite"
       className={cn(
-        "flex min-h-5 items-center gap-1.5 text-xs",
+        "flex min-h-5 items-center gap-1.5 text-caption",
         style?.className ?? "text-muted-foreground",
       )}
     >
       {status && Icon ? (
         <>
           <Icon className="size-3.5 shrink-0" aria-hidden />
-          {statusLabel(status, country)}
+          <span>{statusLabel(status, country)}</span>
         </>
       ) : null}
     </p>

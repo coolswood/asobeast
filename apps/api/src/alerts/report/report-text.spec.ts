@@ -6,6 +6,11 @@ import {
   metadata,
   worstCaseBatch,
 } from '../email-fixtures.fixture';
+import {
+  chartEntered,
+  chartMilestone,
+  chartMoveBatch,
+} from '../chart-events.fixture';
 import { buildAlert } from './build-alert';
 import { buildReport } from './build-report';
 import { reportText } from './report-text';
@@ -61,9 +66,11 @@ describe('reportText', () => {
     );
     const bare = reportText(buildReport(worstCaseBatch('owned_apps'), null));
 
-    expect(linked).toContain(`    See all 25: ${ORIGIN}/apps/app_0/keywords`);
+    expect(linked).toContain(
+      `    and 20 smaller moves · See all 25: ${ORIGIN}/apps/app_0/keywords`,
+    );
     expect(linked).toContain(`+2 more apps · Open AsoBeast: ${ORIGIN}/`);
-    expect(bare).toContain('    +5 more');
+    expect(bare).toContain('    and 20 smaller moves');
     expect(bare.endsWith('+2 more apps')).toBe(true);
     expect(bare).not.toContain('more lines');
   });
@@ -115,5 +122,21 @@ describe('reportText', () => {
 
     expect(text).toContain('Icon: Changed');
     expect(text).not.toContain('http');
+  });
+
+  it('prints the chart moves of an app as one line per chart', () => {
+    const text = reportText(
+      buildReport(
+        chartMoveBatch(chartEntered(), chartMilestone({ from: null, to: 7 })),
+        ORIGIN,
+      ),
+    );
+
+    expect(text).toContain(
+      [
+        '  Chart moves',
+        '    Top free · Productivity  >100 → #7 · entered the chart · entered the top 10',
+      ].join('\n'),
+    );
   });
 });

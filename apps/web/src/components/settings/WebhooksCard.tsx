@@ -5,14 +5,8 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
-import {
-  webhookChannelOf,
-  type WebhookEvent,
-  type WebhookItem,
-} from "@asobeast/shared";
-import { Badge } from "@/components/ui/badge";
+import { webhookChannelOf, type WebhookItem } from "@asobeast/shared";
 import { deleteWebhook, testWebhook, updateWebhook } from "@/lib/api";
 import {
   invalidateWebhookMutation,
@@ -25,6 +19,7 @@ import {
   AlertChannelList,
 } from "./alert-channel/AlertChannelCard";
 import { AddWebhookDialog } from "./AddWebhookDialog";
+import type { AlertSubscriptionChange } from "./alert-event-copy";
 import { AlertChannelRow } from "./alert-channel/AlertChannelRow";
 import { useSharedFlight, useSingleFlight } from "@/lib/single-flight";
 import { WEBHOOK_CHANNEL_NAMES, webhookRowLabel } from "./webhook-channel-copy";
@@ -39,14 +34,15 @@ function WebhookRow({ webhook }: { webhook: WebhookItem }) {
     onSuccess: () => invalidateWebhookMutation(queryClient),
     onError: () => toast.error("Could not update webhook"),
   });
+  const toggleOnce = useSingleFlight(toggle);
 
   const editEvents = useMutation({
-    mutationFn: (events: WebhookEvent[]) =>
-      updateWebhook(webhook.id, { events }),
+    mutationFn: (change: AlertSubscriptionChange) =>
+      updateWebhook(webhook.id, change),
     onSuccess: (saved) => {
       seedWebhook(queryClient, saved);
       invalidateWebhookMutation(queryClient);
-      toast.success("Webhook events saved");
+      toast.success("Webhook rules saved");
     },
     onError: () => toast.error("Could not save the webhook events"),
   });
@@ -84,22 +80,17 @@ function WebhookRow({ webhook }: { webhook: WebhookItem }) {
       channel="webhook"
       id={webhook.id}
       events={webhook.events}
-      tag={
-        <>
-          {channel !== "generic" && (
-            <Badge variant="outline">{WEBHOOK_CHANNEL_NAMES[channel]}</Badge>
-          )}
-          {webhook.hasSecret && (
-            <Badge variant="secondary">
-              <KeyRound />
-              Signed
-            </Badge>
-          )}
-        </>
-      }
+      confirmDrops={webhook.confirmDrops === true}
+      reviewScores={webhook.reviewScores}
+      ratingDropTenths={webhook.ratingDropTenths}
+      rankDropThreshold={webhook.rankDropThreshold}
+      facts={[
+        ...(channel === "generic" ? [] : [WEBHOOK_CHANNEL_NAMES[channel]]),
+        ...(webhook.hasSecret ? ["Signed"] : []),
+      ]}
       active={webhook.active}
       activePending={toggle.isPending}
-      onActiveChange={(active) => toggle.mutate(active)}
+      onActiveChange={toggleOnce}
       confirmTitle="Delete this webhook?"
       confirmDescription={`AsoBeast will stop delivering alerts to ${label}. This cannot be undone.`}
       testPending={test.isPending}

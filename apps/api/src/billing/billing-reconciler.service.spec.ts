@@ -9,6 +9,8 @@ import { LAST_BILLING_RECONCILE_KEY } from '../jobs/jobs.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingReconciler } from './billing-reconciler.service';
 import { PriceCatalog } from './price-catalog';
+import type { FirstPayment } from './first-payment';
+import type { TrialStarts } from './trial-starts';
 import { StripeService } from './stripe.service';
 import { WORKSPACE_METADATA_KEY } from './workspace-link';
 
@@ -31,6 +33,17 @@ const workspaceOf = (over: Partial<Workspace> = {}): Workspace =>
     cancelAtPeriodEnd: false,
     ...over,
   }) as Workspace;
+
+type RefusalBranch = {
+  trialRefusedSubscriptionId: string | null | { not: string };
+};
+
+const refusalMatches = (workspace: Workspace, branch: RefusalBranch) => {
+  const expected = branch.trialRefusedSubscriptionId;
+  return expected === null || typeof expected === 'string'
+    ? workspace.trialRefusedSubscriptionId === expected
+    : workspace.trialRefusedSubscriptionId !== expected.not;
+};
 
 const stripeErrorOf = (over: {
   type?: string;
@@ -64,13 +77,21 @@ describe('BillingReconciler', () => {
     enabled?: boolean;
     session?: Partial<Stripe.Checkout.Session> | Error;
     prices?: PriceCatalog;
+    neverPaid?: boolean;
   }) => {
     const rows = over.workspaces ?? [];
     const update = jest.fn(
-      (args: { where: Partial<Workspace>; data: Partial<Workspace> }) => {
+      (args: {
+        where: Partial<Workspace> & { OR?: RefusalBranch[] };
+        data: Partial<Workspace>;
+      }) => {
         const row = rows.find((workspace) =>
-          Object.entries(args.where).every(
-            ([key, value]) => workspace[key as keyof Workspace] === value,
+          Object.entries(args.where).every(([key, value]) =>
+            key === 'OR'
+              ? (value as RefusalBranch[]).some((branch) =>
+                  refusalMatches(workspace, branch),
+                )
+              : workspace[key as keyof Workspace] === value,
           ),
         );
         if (row) Object.assign(row, args.data);
@@ -86,6 +107,10 @@ describe('BillingReconciler', () => {
       Promise.resolve(rows.map((row) => ({ ...row }))),
     );
     const redisSet = jest.fn(() => Promise.resolve('OK'));
+    const settle = jest.fn().mockResolvedValue({ outcome: 'skipped' });
+    const record = jest
+      .fn()
+      .mockResolvedValue(over.neverPaid ? null : new Date('2026-09-01'));
     const retrieveSubscription = jest.fn(() =>
       over.retrieveFails
         ? Promise.reject(over.retrieveFails)
@@ -96,12 +121,13 @@ describe('BillingReconciler', () => {
         ? Promise.reject(over.session)
         : Promise.resolve(over.session),
     );
+    const findUnique = jest.fn(() =>
+      Promise.resolve(rows[0] ? { ...rows[0] } : null),
+    );
     const prisma = {
       workspace: {
         findMany,
-        findUnique: jest.fn(() =>
-          Promise.resolve(rows[0] ? { ...rows[0] } : null),
-        ),
+        findUnique,
         update,
         updateMany: update,
       },
@@ -127,15 +153,20 @@ describe('BillingReconciler', () => {
       {
         getBackend: () => ({ client: Promise.resolve({ set: redisSet }) }),
       } as unknown as Queue,
+      { settle } as unknown as TrialStarts,
+      { record } as unknown as FirstPayment,
     );
 
     return {
+      settle,
+      record,
       reconciler,
       redisSet,
       update,
       listCustomerSubscriptions,
       retrieveSubscription,
       findMany,
+      findUnique,
       rows,
     };
   };
@@ -152,6 +183,50 @@ describe('BillingReconciler', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  describe('a reconcile on demand while Stripe is not configured', () => {
+    const claimed = () =>
+      workspaceOf({
+        plan: 'indie',
+        subscriptionId: null,
+        subscriptionStatus: null,
+        billingCustomerId: null,
+      });
+
+    it('keeps a plan it cannot check against Stripe', async () => {
+      const { reconciler, update, rows } = build({
+        enabled: false,
+        workspaces: [claimed()],
+      });
+
+      await expect(reconciler.reconcileOne('ws_1')).resolves.toEqual({
+        checked: 1,
+        corrected: 0,
+        orphanSubscriptions: [],
+        unreconciled: [],
+      });
+      expect(update).not.toHaveBeenCalled();
+      expect(rows[0]?.plan).toBe('indie');
+    });
+
+    it('answers the same for a checkout return instead of blaming Stripe', async () => {
+      const { reconciler, update } = build({
+        enabled: false,
+        workspaces: [claimed()],
+        session: new ServiceUnavailableException('Billing is not configured'),
+      });
+
+      await expect(
+        reconciler.reconcileOne('ws_1', 'cs_test_returned'),
+      ).resolves.toEqual({
+        checked: 1,
+        corrected: 0,
+        orphanSubscriptions: [],
+        unreconciled: [],
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
+
   it('leaves a workspace that already agrees with Stripe alone', async () => {
     const { reconciler, update } = build({ workspaces: [workspaceOf()] });
 
@@ -160,6 +235,152 @@ describe('BillingReconciler', () => {
       corrected: 0,
     });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('settles the trial claims even when the workspace already agrees', async () => {
+    const { reconciler, settle, update } = build({
+      workspaces: [workspaceOf()],
+    });
+
+    await reconciler.reconcile();
+
+    expect(update).not.toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ws_1' }),
+      expect.objectContaining({ id: 'sub_1' }),
+    );
+  });
+
+  it('settles the trial claims after it corrected the state', async () => {
+    const { reconciler, settle, update } = build({
+      workspaces: [workspaceOf({ plan: 'ultimate' })],
+    });
+
+    await reconciler.reconcile();
+
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(
+      settle.mock.invocationCallOrder[0],
+    );
+  });
+
+  describe('a trial a lost claim refused', () => {
+    it('counts as a correction and is not projected again', async () => {
+      const { reconciler, settle, update } = build({
+        workspaces: [workspaceOf()],
+      });
+      settle.mockResolvedValue({ outcome: 'refused' });
+
+      await expect(reconciler.reconcile()).resolves.toMatchObject({
+        corrected: 1,
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('is never brought back once it was refused', async () => {
+      const { reconciler, settle, update, record, retrieveSubscription } =
+        build({
+          workspaces: [
+            workspaceOf({
+              plan: 'free',
+              subscriptionId: null,
+              subscriptionStatus: null,
+              trialRefusedSubscriptionId: 'sub_1',
+            }),
+          ],
+          subscription: subscriptionOf({ status: 'canceled' }),
+          session: { client_reference_id: 'ws_1', subscription: 'sub_1' },
+        });
+
+      await expect(
+        reconciler.reconcileOne('ws_1', 'cs_1'),
+      ).resolves.toMatchObject({ corrected: 0 });
+      expect(retrieveSubscription).toHaveBeenCalledWith('sub_1');
+      expect(update).not.toHaveBeenCalled();
+      expect(settle).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('writes no projection over a refusal that landed meanwhile', async () => {
+      const { reconciler, record, rows } = build({
+        workspaces: [workspaceOf()],
+        subscription: subscriptionOf({ status: 'trialing' }),
+      });
+      record.mockImplementation(() => {
+        Object.assign(rows[0], {
+          plan: 'free',
+          subscriptionId: null,
+          subscriptionStatus: null,
+          trialRefusedSubscriptionId: 'sub_1',
+        });
+        return Promise.resolve(null);
+      });
+
+      await reconciler.reconcile();
+
+      expect(rows[0]).toMatchObject({
+        plan: 'free',
+        subscriptionId: null,
+        trialRefusedSubscriptionId: 'sub_1',
+      });
+    });
+
+    it('still projects another subscription of a refused workspace', async () => {
+      const { reconciler, rows } = build({
+        workspaces: [
+          workspaceOf({
+            plan: 'free',
+            subscriptionStatus: 'canceled',
+            trialRefusedSubscriptionId: 'sub_refused',
+          }),
+        ],
+      });
+
+      await reconciler.reconcile();
+
+      expect(rows[0]).toMatchObject({ plan: 'indie' });
+    });
+  });
+
+  it('records the first payment before it corrects the plan', async () => {
+    const { reconciler, record, update } = build({
+      workspaces: [workspaceOf({ plan: 'free' })],
+    });
+
+    await reconciler.reconcile();
+
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ws_1' }),
+      expect.objectContaining({ id: 'sub_1' }),
+    );
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      update.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('drops a past_due subscription that never paid to free', async () => {
+    const { reconciler, update } = build({
+      workspaces: [workspaceOf({ subscriptionStatus: 'past_due' })],
+      subscription: subscriptionOf({ status: 'past_due' }),
+      neverPaid: true,
+    });
+
+    await reconciler.reconcile();
+
+    const [args] = update.mock.calls[0] as [{ data: Record<string, unknown> }];
+    expect(args.data).toMatchObject({
+      plan: 'free',
+      subscriptionStatus: 'past_due',
+    });
+  });
+
+  it('settles nothing when stripe holds no subscription', async () => {
+    const { reconciler, settle } = build({
+      workspaces: [workspaceOf({ subscriptionId: null, plan: 'free' })],
+    });
+
+    await reconciler.reconcile();
+
+    expect(settle).not.toHaveBeenCalled();
   });
 
   it('treats Stripe as authoritative when the local state drifted', async () => {

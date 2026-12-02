@@ -73,6 +73,7 @@ const CLIENT: GoogleOAuthClient = {
   id: 'client.apps.googleusercontent.com',
   secret: 'test-oauth-client-secret',
   redirectUri: 'https://aso.example.com/integrations/google-play',
+  published: true,
 };
 
 const CREATED_AT = new Date('2026-10-01T10:00:00.000Z');
@@ -88,6 +89,14 @@ function harness(
 ) {
   const rows: Record<string, unknown>[] = [];
   const tx = {
+    $executeRaw: jest.fn(() => Promise.resolve(1)),
+    keywordFieldSync: {
+      findMany: jest.fn(() => Promise.resolve([{ appId: 'app_1' }])),
+      deleteMany: jest.fn(() => Promise.resolve({ count: 1 })),
+    },
+    featuringSync: {
+      deleteMany: jest.fn(() => Promise.resolve({ count: 1 })),
+    },
     storeConnection: {
       deleteMany: jest.fn(({ where }: { where: { store: string } }) => {
         const kept = rows.filter((row) => row.store !== where.store);
@@ -474,6 +483,12 @@ describe('StoreConnectionService', () => {
     ).resolves.toMatchObject({ available: true, googleSignIn: false });
   });
 
+  it('offers no google sign in while the consent screen is in testing', async () => {
+    await expect(
+      harness(undefined, { ...CLIENT, published: false }).service.state(),
+    ).resolves.toMatchObject({ available: true, googleSignIn: false });
+  });
+
   it('answers 409 on verify and keeps a google account connection while sign in is off', async () => {
     const { service, gcs, rows, prisma } = harness();
     await service.connectGoogleAccount(GOOGLE_ACCOUNT, '1098765', 'user_1');
@@ -767,23 +782,52 @@ describe('StoreConnectionService', () => {
   });
 
   it('disconnects even while store connections are off', async () => {
-    const { service, prisma } = harness(null);
+    const { service, tx } = harness(null);
 
     await service.disconnect('APP_STORE');
 
-    expect(prisma.storeConnection.deleteMany).toHaveBeenCalledWith({
+    expect(tx.storeConnection.deleteMany).toHaveBeenCalledWith({
       where: { store: 'APP_STORE' },
     });
   });
 
-  it('disconnects by deleting the connection', async () => {
-    const { service, prisma } = harness();
+  it('disconnects by deleting the connection before the featuring rows', async () => {
+    const { service, tx } = harness();
     await service.connect('APP_STORE', REQUEST, 'user_1');
 
     await service.disconnect('APP_STORE');
 
-    expect(prisma.storeConnection.deleteMany).toHaveBeenCalledWith({
+    expect(tx.storeConnection.deleteMany).toHaveBeenCalledWith({
       where: { store: 'APP_STORE' },
     });
+    expect(
+      tx.storeConnection.deleteMany.mock.invocationCallOrder[0],
+    ).toBeLessThan(tx.featuringSync.deleteMany.mock.invocationCallOrder[0]);
+  });
+
+  it('releases the imported keyword fields when App Store Connect disconnects', async () => {
+    const { service, tx } = harness();
+
+    await service.disconnect('APP_STORE');
+
+    expect(tx.keywordFieldSync.findMany).toHaveBeenCalled();
+    expect(tx.keywordFieldSync.deleteMany).toHaveBeenCalled();
+    expect(tx.featuringSync.deleteMany).toHaveBeenCalled();
+  });
+
+  it('keeps the featuring reads when Google Play disconnects', async () => {
+    const { service, tx } = harness();
+
+    await service.disconnect('GOOGLE_PLAY');
+
+    expect(tx.featuringSync.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the imported keyword fields when Google Play disconnects', async () => {
+    const { service, tx } = harness();
+
+    await service.disconnect('GOOGLE_PLAY');
+
+    expect(tx.keywordFieldSync.deleteMany).not.toHaveBeenCalled();
   });
 });

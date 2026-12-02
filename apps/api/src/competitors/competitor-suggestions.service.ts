@@ -4,7 +4,10 @@ import { Store } from '@prisma/client';
 import { RateLimitExceededError } from '../auth/rate-limit/rate-limit.errors';
 import { listingTexts } from '../keywords/listing-texts';
 import { PrismaService } from '../prisma/prisma.service';
-import { ProxyEgress } from '../store-providers/egress/proxy-egress.service';
+import {
+  ANY_FREE_ENDPOINT,
+  ProxyEgress,
+} from '../store-providers/egress/proxy-egress.service';
 import { StoreRequestError } from '../store-providers/errors';
 import { StoreProviderRegistry } from '../store-providers/store-provider.registry';
 import { SearchItem } from '../store-providers/types';
@@ -19,6 +22,7 @@ interface PrimaryApp {
   store: Store;
   storeAppId: string;
   country: string;
+  defaultLocalization: string | null;
   competitors: { storeAppId: string }[];
 }
 
@@ -73,6 +77,7 @@ export class CompetitorSuggestionsService {
         store: true,
         storeAppId: true,
         country: true,
+        defaultLocalization: true,
         competitors: { select: { storeAppId: true } },
       },
     });
@@ -97,8 +102,11 @@ export class CompetitorSuggestionsService {
   ): Promise<SearchItem[] | null> {
     try {
       await spend?.();
-      return await this.egress.through(app.store, app.country, () =>
-        this.registry.get(app.store).similar(app.storeAppId, app.country),
+      return await this.egress.through(
+        app.store,
+        app.country,
+        () => this.registry.get(app.store).similar(app.storeAppId, app.country),
+        ANY_FREE_ENDPOINT,
       );
     } catch (error) {
       if (

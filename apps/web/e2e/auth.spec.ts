@@ -8,7 +8,11 @@ import {
 import { expect, test } from "./reporting.mts";
 import { seedViewer } from "./viewer.mts";
 import {
-  PASSWORD_RULE,
+  PASSWORD_HINT,
+  PASSWORD_MOSTLY_SPACES,
+  PASSWORD_TOO_SHORT,
+} from "../src/lib/password";
+import {
   PLAN_LIMITS,
   SESSION_COOKIE,
   UPGRADE_PATH,
@@ -115,7 +119,7 @@ test("a throttled sign in says how long to wait", async ({ page }) => {
 
   await page.goto("/login");
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Sign in" }).click();
 
   await expect(
@@ -195,7 +199,7 @@ test("login flow signs in and reveals the account menu", async ({ page }) => {
 
   await page.goto("/login");
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Sign in" }).click();
 
   await expect(page).toHaveURL(/\/$/);
@@ -260,7 +264,7 @@ async function openAccountMenuAs(page: Page, user: AuthUser) {
 }
 
 const accountMenuPlan = (page: Page) =>
-  page.getByRole("menu").locator('[data-slot="badge"]');
+  page.getByRole("menu").locator('[data-slot="account-plan"]');
 
 const PLAN_IN_FORCE_CASES: ReadonlyArray<
   readonly [string, Partial<AuthUser>, string]
@@ -322,7 +326,7 @@ for (const [name, terms, label] of PLAN_IN_FORCE_CASES) {
   }) => {
     await openAccountMenuAs(page, { ...TRIAL_USER, ...terms });
 
-    await expect(accountMenuPlan(page)).toHaveText(label);
+    await expect(accountMenuPlan(page)).toHaveText(`${label} plan`);
   });
 }
 
@@ -337,14 +341,14 @@ test("the account menu reads the plan in force again when it opens after an expi
     trialEndsAt: new Date(start.getTime() + 60_000).toISOString(),
     planExpiresAt: null,
   });
-  await expect(accountMenuPlan(page)).toHaveText("Trial");
+  await expect(accountMenuPlan(page)).toHaveText("Trial plan");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.clock.fastForward("02:00");
   await page.getByRole("button", { name: "Account menu" }).click();
 
-  await expect(accountMenuPlan(page)).toHaveText("Free");
+  await expect(accountMenuPlan(page)).toHaveText("Free plan");
 });
 
 test("login rejects an encoded cross-origin destination", async ({ page }) => {
@@ -370,7 +374,7 @@ test("login rejects an encoded cross-origin destination", async ({ page }) => {
 
   await page.goto("/login?next=/%5C%5Cevil.example");
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Sign in" }).click();
 
   await expect(page).toHaveURL("http://localhost:3000/");
@@ -409,7 +413,7 @@ test("registration lands in the authenticated application", async ({
 
   await page.goto("/register");
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Create account" }).click();
 
   await expect(page).toHaveURL("http://localhost:3000/");
@@ -523,16 +527,73 @@ test("integrations creates, reveals and revokes an api token", async ({
   ).toHaveValue(`asob_${"a".repeat(48)}`);
   await page.getByRole("button", { name: "Done" }).click();
 
-  await expect(
-    page.getByRole("cell", { name: "ci", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("cell", { name: /^ci(\s|$)/ })).toBeVisible();
 
   await page.getByRole("button", { name: "Revoke ci" }).click();
   await page.getByRole("button", { name: "Revoke", exact: true }).click();
 
+  await expect(page.getByRole("cell", { name: /^ci(\s|$)/ })).toBeHidden();
+});
+
+test("a failed api tokens read says so and retries instead of claiming there are none", async ({
+  page,
+}) => {
+  await seedSession(page);
+  await routeStatus(page, {
+    billing: false,
+    registrationOpen: false,
+    setupRequired: false,
+    authenticated: true,
+  });
+  await routeMe(page, TRIAL_USER);
+
+  let failing = true;
+  let failures = 0;
+  const { promise: retrying, resolve: retryStarted } =
+    Promise.withResolvers<void>();
+  const { promise: retryReleased, resolve: releaseRetry } =
+    Promise.withResolvers<void>();
+  await page.route("**/api/backend/auth/tokens", async (route) => {
+    if (!failing) return route.fulfill(fulfillJson(200, []));
+    failures += 1;
+    if (failures === 2) {
+      retryStarted();
+      await retryReleased;
+    }
+    return route.fulfill(
+      fulfillJson(500, {
+        statusCode: 500,
+        error: "Internal Server Error",
+        message: "Something went wrong.",
+      }),
+    );
+  });
+
+  const card = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("API tokens", { exact: true }) });
+  await page.goto("/integrations");
+  await retrying;
+  await expect(card).toBeVisible();
+  await expect(card.getByText("No tokens yet.", { exact: false })).toHaveCount(
+    0,
+  );
+  releaseRetry();
+  await expect(card.getByText("API tokens could not be loaded.")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(card.getByText("No tokens yet.", { exact: false })).toHaveCount(
+    0,
+  );
+
+  failing = false;
+  await card.getByRole("button", { name: "Retry" }).click();
   await expect(
-    page.getByRole("cell", { name: "ci", exact: true }),
-  ).toBeHidden();
+    card.getByText("No tokens yet.", { exact: false }),
+  ).toBeVisible();
+  await expect(card.getByText("API tokens could not be loaded.")).toHaveCount(
+    0,
+  );
 });
 
 test("a double click on Create token creates one token", async ({ page }) => {
@@ -582,9 +643,7 @@ test("a double click on Create token creates one token", async ({ page }) => {
     page.getByRole("dialog", { name: "Copy your token" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Done" }).click();
-  await expect(page.getByRole("cell", { name: "ci", exact: true })).toHaveCount(
-    1,
-  );
+  await expect(page.getByRole("cell", { name: /^ci(\s|$)/ })).toHaveCount(1);
   expect(tokens).toHaveLength(1);
 });
 
@@ -685,7 +744,7 @@ test("settings hides the plan section on a self hosted instance", async ({
   await seedSession(page);
 
   await page.goto("/settings");
-  await expect(page.getByRole("heading", { name: "Capacity" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Capacity" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Plan" })).toBeHidden();
 });
 
@@ -768,7 +827,7 @@ const UNCONFIRMED_USER: AuthUser = {
 
 const UNCONFIRMED_PLAN: AccountPlan = { ...LAPSED_PLAN, trialEndsAt: null };
 
-const CONFIRM_TO_START = "Confirm your email to start your free trial.";
+const CONFIRM_TO_START = "Confirm your email address.";
 
 async function openAsUnconfirmed(page: Page) {
   await seedSession(page);
@@ -784,44 +843,11 @@ async function openAsUnconfirmed(page: Page) {
   await routePlan(page, UNCONFIRMED_PLAN);
 }
 
-test("a new account is asked to confirm its email, not to choose a plan", async ({
-  page,
-}) => {
-  await openAsUnconfirmed(page);
-
-  await page.goto("/");
-
-  await expect(page.getByText(CONFIRM_TO_START)).toBeVisible();
-  await expect(page.getByText("owner@example.com").first()).toBeVisible();
-  await expect(page.getByText("Collection is paused")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Choose a plan" })).toHaveCount(
-    0,
-  );
-});
-
-test("the confirmation request offers a new link and says when it was sent", async ({
-  page,
-}) => {
-  await openAsUnconfirmed(page);
-  let resends = 0;
-  await page.route("**/api/backend/auth/verify/resend", async (route) => {
-    resends += 1;
-    await route.fulfill({ status: 204, body: "" });
-  });
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "Send a new link" }).click();
-
-  await expect.poll(() => resends).toBe(1);
-  await expect(
-    page.getByRole("button", { name: "New link sent" }),
-  ).toBeDisabled();
-});
-
 test("a throttled request for a new link says why it was refused", async ({
   page,
 }) => {
-  await openAsUnconfirmed(page);
+  await seedViewer(page.context(), "checkout-pending-unconfirmed");
+  await seedSession(page);
   await page.route("**/api/backend/auth/verify/resend", (route) =>
     route.fulfill(
       fulfillJson(429, {
@@ -836,7 +862,7 @@ test("a throttled request for a new link says why it was refused", async ({
     ),
   );
 
-  await page.goto("/");
+  await page.goto("/confirm-email");
   await page.getByRole("button", { name: "Send a new link" }).click();
 
   await expect(
@@ -852,7 +878,7 @@ test("a throttled request for a new link says why it was refused", async ({
 test("registration lands on the request to confirm the email", async ({
   page,
 }) => {
-  let authenticated = false;
+  await seedViewer(page.context(), "checkout-pending-unconfirmed");
   await page.context().addCookies([
     {
       name: "e2e_setup_required",
@@ -861,113 +887,46 @@ test("registration lands on the request to confirm the email", async ({
       path: "/",
     },
   ]);
-  await page.route("**/api/backend/auth/status", (route) =>
-    route.fulfill(
-      fulfillJson(200, {
-        billing: true,
-        registrationOpen: true,
-        setupRequired: !authenticated,
-        authenticated,
-      }),
-    ),
-  );
-  await page.route("**/api/backend/auth/me", (route) =>
-    route.fulfill(fulfillJson(200, UNCONFIRMED_USER)),
-  );
   await routePlan(page, UNCONFIRMED_PLAN);
-  await page.route("**/api/backend/auth/register", async (route) => {
-    authenticated = true;
-    await seedSession(page);
-    await route.fulfill(fulfillJson(201, UNCONFIRMED_USER));
-  });
 
   await page.goto("/register");
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Create account" }).click();
 
-  await expect(page).toHaveURL("/");
-  await expect(page.getByText(CONFIRM_TO_START)).toBeVisible();
+  await expect(page).toHaveURL(/\/confirm-email$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Confirm your email" }),
+  ).toBeVisible();
   await expect(page.getByText("Collection is paused")).toHaveCount(0);
 });
 
-test("the upgrade page asks an unconfirmed account to confirm before it pays", async ({
-  page,
-}) => {
+const OFFERING_USER: AuthUser = {
+  ...UNCONFIRMED_USER,
+  trialAwaitsCheckout: true,
+};
+const OFFERING_PLAN: AccountPlan = {
+  ...UNCONFIRMED_PLAN,
+  trialOffer: { days: 7 },
+};
+
+async function openAsOffered(page: Page) {
   await openAsUnconfirmed(page);
-  let resends = 0;
-  await page.route("**/api/backend/auth/verify/resend", async (route) => {
-    resends += 1;
-    await route.fulfill({ status: 204, body: "" });
-  });
+  await routeMe(page, OFFERING_USER);
+  await routePlan(page, OFFERING_PLAN);
+}
 
-  await page.goto("/upgrade");
-
-  await expect(page.getByText(CONFIRM_TO_START)).toBeVisible();
-  await expect(page.getByText("Choose a plan to unlock asobeast.")).toHaveCount(
-    0,
-  );
-  await expect(
-    page.getByRole("button", { name: "Choose Indie" }),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: "Send a new link" }).click();
-  await expect.poll(() => resends).toBe(1);
-});
-
-test("settings says the trial starts when the email is confirmed", async ({
-  page,
-}) => {
-  await openAsUnconfirmed(page);
+test("settings says the trial starts on the wall", async ({ page }) => {
+  await openAsOffered(page);
 
   await page.goto("/settings");
 
   await expect(
-    page.getByText("Open the link we emailed you when you registered", {
-      exact: false,
-    }),
+    page.getByText("Start your free trial from the plan page."),
   ).toBeVisible();
   await expect(
     page.getByText("tracking resumes when you choose a plan", { exact: false }),
   ).toHaveCount(0);
-});
-
-test("a refused import sends an unconfirmed account to a page that asks it to confirm", async ({
-  page,
-}) => {
-  await openAsUnconfirmed(page);
-  await page.route("**/api/backend/apps", async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    await route.fulfill(
-      fulfillJson(402, {
-        statusCode: 402,
-        error: "Payment Required",
-        message: "Choose a plan to start using asobeast",
-        path: "/apps",
-        timestamp: new Date().toISOString(),
-        entitlement: {
-          plan: "free",
-          trialEndsAt: null,
-          planExpiresAt: null,
-          upgradeTo: "indie",
-          upgradePath: UPGRADE_PATH,
-        },
-      }),
-    );
-  });
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "Import app" }).click();
-  await page
-    .getByLabel("App name or store URL")
-    .fill("https://apps.apple.com/us/app/focus-timer/id123456789");
-  await page.getByRole("button", { name: "Import", exact: true }).click();
-
-  await expect(page).toHaveURL(/\/upgrade$/);
-  await expect(page.getByText(CONFIRM_TO_START)).toBeVisible();
-  await expect(page.getByText("Choose a plan to unlock asobeast.")).toHaveCount(
-    0,
-  );
 });
 
 test("an unconfirmed member of a workspace whose trial ended is not asked to confirm", async ({
@@ -1196,8 +1155,9 @@ test("a workspace whose first payment is confirming is asked to wait, not to pay
   const waiting = page.getByRole("button", {
     name: "Confirming your payment",
   });
-  await expect(waiting).toHaveCount(2);
-  for (const button of await waiting.all()) await expect(button).toBeDisabled();
+  await expect(waiting).toBeDisabled();
+  await page.getByRole("button", { name: /^Ultimate,/ }).click();
+  await expect(waiting).toBeDisabled();
 
   await page.goto("/settings");
   await expect(
@@ -1343,6 +1303,10 @@ test("the upgrade page lists both paid plans with their limits", async ({
   await expect(page.getByText("$99", { exact: true })).toBeVisible();
   await expect(page.getByText("Current", { exact: true })).toBeVisible();
   await expect(
+    page.getByRole("button", { name: "Current plan", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: /^Ultimate,/ }).click();
+  await expect(
     page.getByRole("button", { name: "Choose Ultimate" }),
   ).toBeVisible();
 
@@ -1379,12 +1343,14 @@ async function openUpgradeSoldBy(page: Page, managedPayments: boolean) {
   await page.goto("/upgrade");
 }
 
-test("the upgrade page names link as the reseller under managed payments", async ({
+test("the upgrade page names link as the merchant of record under managed payments", async ({
   page,
 }) => {
   await openUpgradeSoldBy(page, true);
 
-  await expect(page.getByText(/Sold through Link, our reseller/)).toBeVisible();
+  await expect(
+    page.getByText(/Payments are handled by Link, a Stripe affiliate/),
+  ).toBeVisible();
   await expect(page.getByText(/sales tax or VAT/)).toBeVisible();
   await expect(page.getByText(/Payments are handled by Stripe/)).toHaveCount(0);
 });
@@ -1439,13 +1405,17 @@ test("the upgrade page sends a configured plan to stripe checkout", async ({
   });
 
   await page.goto("/upgrade");
+  await page.getByRole("button", { name: /^Ultimate,/ }).click();
   await expect(
     page.getByRole("button", { name: "Choose Ultimate" }),
   ).toBeDisabled();
 
+  await page.getByRole("button", { name: /^Indie,/ }).click();
   await page.getByRole("button", { name: "Choose Indie" }).click();
 
-  await expect.poll(() => requested).toEqual({ priceId: "price_indie_month" });
+  await expect
+    .poll(() => requested)
+    .toEqual({ priceId: "price_indie_month", ui: "hosted", theme: "light" });
 });
 
 test("an existing subscriber changes plan in the portal instead of buying a second one", async ({
@@ -1489,6 +1459,7 @@ test("an existing subscriber changes plan in the portal instead of buying a seco
   });
 
   await page.goto("/upgrade");
+  await page.getByRole("button", { name: /^Ultimate,/ }).click();
   await expect(
     page.getByRole("button", { name: "Choose Ultimate" }),
   ).toHaveCount(0);
@@ -1759,16 +1730,13 @@ test("each plan card prints its price once", async ({ page }) => {
   await routePlan(page, { ...INDIE_PLAN, subscribed: false });
 
   await page.goto("/upgrade");
-  await expect(page.getByText("$10 /month")).toHaveCount(1);
-  await expect(page.getByText("$99 /month")).toHaveCount(1);
-  await expect(page.getByText("Billed monthly")).toHaveCount(2);
+  const plans = page.getByRole("group", { name: "Plans" });
+  await expect(plans.getByText("$10/month")).toHaveCount(1);
+  await expect(plans.getByText("$99/month")).toHaveCount(1);
 
-  await page.getByRole("tab", { name: "Annual" }).click();
-  await expect(page.getByText("$100 /year")).toHaveCount(1);
-  await expect(page.getByText("$990 /year")).toHaveCount(1);
-  await expect(page.getByText("two months free", { exact: false })).toHaveCount(
-    2,
-  );
+  await page.getByRole("tab", { name: "Annual Save 17%" }).click();
+  await expect(plans.getByText("$100/year")).toHaveCount(1);
+  await expect(plans.getByText("$990/year")).toHaveCount(1);
 });
 
 async function openSettingsWithPlan(
@@ -1926,6 +1894,41 @@ test("settings lists the workspace team and its pending invitations", async ({
   ).toBeVisible();
 });
 
+test("a failed team read keeps the team card and offers a retry", async ({
+  page,
+}) => {
+  await seedSession(page);
+  let failing = true;
+  await page.route("**/api/backend/workspace/team", (route) =>
+    failing
+      ? route.fulfill(
+          fulfillJson(500, {
+            statusCode: 500,
+            error: "Internal Server Error",
+            message: "Something went wrong.",
+          }),
+        )
+      : route.fallback(),
+  );
+
+  const card = page.locator('[data-slot="card"]').filter({
+    has: page.locator('[data-slot="card-title"]', { hasText: /^Team$/ }),
+  });
+  await page.goto("/settings");
+  await expect(card.getByText("Team members could not be loaded.")).toBeVisible(
+    { timeout: 20_000 },
+  );
+  await expect(
+    card.getByRole("button", { name: "Invite member" }),
+  ).toBeVisible();
+
+  failing = false;
+  await card.getByRole("button", { name: "Retry" }).click();
+  await expect(
+    card.getByRole("cell", { name: "teammate@example.com", exact: true }),
+  ).toBeVisible();
+});
+
 test("an invitation link without a token explains itself", async ({ page }) => {
   await page.goto("/invite");
   await expect(
@@ -1946,7 +1949,7 @@ test("an invited teammate sets a password and lands in the workspace", async ({
   });
 
   await page.goto("/invite?token=invitation-token-value");
-  await page.getByLabel("Password").fill("supersecret1");
+  await page.getByLabel("Password", { exact: true }).fill("supersecret1");
   await page.getByRole("button", { name: "Accept invitation" }).click();
 
   await expect(page).toHaveURL(/localhost:3000\/$/);
@@ -2060,7 +2063,7 @@ test("a recovered account signs in with the password it just chose", async ({
   await page.getByRole("link", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await page.getByLabel("Email").fill("owner@example.com");
-  await page.getByLabel("Password").fill("brandnewsecret2");
+  await page.getByLabel("Password", { exact: true }).fill("brandnewsecret2");
   await page.getByRole("button", { name: "Sign in" }).click();
 
   await expect(page).toHaveURL(/localhost:3000\/$/);
@@ -2084,18 +2087,18 @@ test("every form that sets a password states the rule beside the field", async (
     },
   ]);
   await page.goto("/register");
-  await expect(page.getByLabel("Password")).toHaveAccessibleDescription(
-    PASSWORD_RULE,
-  );
+  await expect(
+    page.getByLabel("Password", { exact: true }),
+  ).toHaveAccessibleDescription(PASSWORD_HINT);
 
   await page.goto("/invite?token=invitation-token-value");
-  await expect(page.getByLabel("Password")).toHaveAccessibleDescription(
-    PASSWORD_RULE,
-  );
+  await expect(
+    page.getByLabel("Password", { exact: true }),
+  ).toHaveAccessibleDescription(PASSWORD_HINT);
 
   await page.goto("/reset-password?token=recovery-token-value");
   await expect(page.getByLabel("New password")).toHaveAccessibleDescription(
-    PASSWORD_RULE,
+    PASSWORD_HINT,
   );
 });
 
@@ -2110,7 +2113,7 @@ test("the change password dialog states the rule beside the new password", async
   await page.getByRole("menuitem", { name: "Change password" }).click();
 
   await expect(page.getByLabel("New password")).toHaveAccessibleDescription(
-    PASSWORD_RULE,
+    PASSWORD_HINT,
   );
 });
 
@@ -2143,11 +2146,12 @@ test("recovery refuses a password shorter than the account rules allow", async (
   await page.getByRole("button", { name: "Set new password" }).click();
 
   await expect(page.locator("#password-error")).toHaveText(
-    "Password must be between 10 and 128 characters.",
+    "Use at least 10 characters.",
   );
   await expect(page.getByLabel("New password")).toHaveAccessibleDescription(
-    `${PASSWORD_RULE} Password must be between 10 and 128 characters.`,
+    PASSWORD_TOO_SHORT,
   );
+  await expect(page.locator("#password-rule")).toHaveCount(0);
   expect(attempts).toBe(0);
 });
 
@@ -2164,7 +2168,9 @@ test("recovery refuses a password that is only whitespace before sending it", as
   await page.getByLabel("New password").fill(" ".repeat(10));
   await page.getByRole("button", { name: "Set new password" }).click();
 
-  await expect(page.locator("#password-error")).toHaveText(PASSWORD_RULE);
+  await expect(page.locator("#password-error")).toHaveText(
+    PASSWORD_MOSTLY_SPACES,
+  );
   expect(attempts).toBe(0);
 });
 
@@ -2201,10 +2207,10 @@ test.describe("an auth form error marks the field it is about", () => {
     await openRegistration(page);
     await page.goto("/register");
     await page.getByLabel("Email").fill("owner@example.com");
-    await page.getByLabel("Password").fill("short");
+    await page.getByLabel("Password", { exact: true }).fill("short");
     await page.getByRole("button", { name: "Create account" }).click();
 
-    await expect(page.getByLabel("Password")).toHaveAttribute(
+    await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
       "aria-invalid",
       "true",
     );
@@ -2225,16 +2231,15 @@ test.describe("an auth form error marks the field it is about", () => {
     );
     await page.goto("/register");
     await page.getByLabel("Email").fill("owner@example.com");
-    await page.getByLabel("Password").fill("supersecret1");
+    await page.getByLabel("Password", { exact: true }).fill("supersecret1");
     await page.getByRole("button", { name: "Create account" }).click();
 
     const email = page.getByLabel("Email");
     await expect(email).toHaveAttribute("aria-invalid", "true");
     await expect(email).toHaveAccessibleDescription("Email already registered");
-    await expect(page.getByLabel("Password")).not.toHaveAttribute(
-      "aria-invalid",
-      "true",
-    );
+    await expect(
+      page.getByLabel("Password", { exact: true }),
+    ).not.toHaveAttribute("aria-invalid", "true");
   });
 
   test("a wrong current password marks only the current password field invalid", async ({

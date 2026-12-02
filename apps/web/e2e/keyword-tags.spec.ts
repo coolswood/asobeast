@@ -1,16 +1,29 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./session.mts";
+import { hydrated } from "./hydrated.mts";
+import { showKeywordColumns } from "./keyword-controls.mts";
 
 test.describe.configure({ mode: "serial" });
 
 const MOCK_API_URL = `http://localhost:${process.env.MOCK_API_PORT ?? 4100}`;
 const KEYWORDS = "/apps/app-tags/keywords";
 
+test.beforeEach(async ({ page }) => {
+  await showKeywordColumns(page, ["tags"]);
+});
+
 test.beforeEach(async ({ request }) => {
   await request.post(`${MOCK_API_URL}/__reset/keyword-annotations/app-tags`, {
     failOnStatusCode: true,
   });
 });
+
+async function openKeywords(page: Page) {
+  await page.goto(KEYWORDS);
+  await expect(
+    page.getByRole("columnheader", { name: "Tags", exact: true }),
+  ).toBeVisible();
+}
 
 const row = (page: Page, text: string) =>
   page.getByRole("row", { name: new RegExp(text) });
@@ -25,40 +38,43 @@ async function openEditor(page: Page, text: string) {
   return dialog;
 }
 
-test("the switch still pauses a keyword through the shared update", async ({
+test("the row menu pauses a keyword through the shared update", async ({
   page,
 }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
 
   const patch = page.waitForRequest((request) => request.method() === "PATCH");
-  await row(page, "focus timer")
-    .getByRole("switch", { name: "Track keyword" })
-    .click();
+  await (
+    await hydrated(
+      row(page, "focus timer").getByRole("button", { name: "Keyword actions" }),
+    )
+  ).click();
+  await page.getByRole("menuitem", { name: "Pause tracking" }).click();
 
   expect((await patch).postDataJSON()).toEqual({ active: false });
 });
 
-test("the switch keeps one name whether the keyword is tracked or paused", async ({
-  page,
-}) => {
-  await page.goto(KEYWORDS);
-  const toggle = row(page, "focus timer").getByRole("switch", {
-    name: "Track keyword",
-  });
+test("the row menu offers to resume a paused keyword", async ({ page }) => {
+  await page.goto("/apps/app-1/keywords");
+  const paused = row(page, "time blocking");
+  await expect(paused.getByText("Paused")).toBeVisible();
 
-  await expect(toggle).toBeChecked();
-  await toggle.click();
-
-  await expect(toggle).not.toBeChecked();
+  const patch = page.waitForRequest((request) => request.method() === "PATCH");
+  await (
+    await hydrated(paused.getByRole("button", { name: "Keyword actions" }))
+  ).click();
   await expect(
-    row(page, "focus timer").getByRole("switch", { name: "Track keyword" }),
-  ).toHaveCount(1);
+    page.getByRole("menuitem", { name: "Pause tracking" }),
+  ).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Resume tracking" }).click();
+
+  expect((await patch).postDataJSON()).toEqual({ active: true });
 });
 
 test("tags are added with enter, a comma and a suggestion, and saved", async ({
   page,
 }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const input = dialog.getByRole("textbox", { name: "Tags" });
 
@@ -89,7 +105,7 @@ test("tags are added with enter, a comma and a suggestion, and saved", async ({
 });
 
 test("enter while composing text does not add a tag", async ({ page }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const input = dialog.getByRole("textbox", { name: "Tags" });
 
@@ -113,7 +129,7 @@ test("enter while composing text does not add a tag", async ({ page }) => {
 test("a duplicate left in the field does not block saving", async ({
   page,
 }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const input = dialog.getByRole("textbox", { name: "Tags" });
   await input.fill("core");
@@ -130,7 +146,7 @@ test("a duplicate left in the field does not block saving", async ({
 test("an invalid or a ninth tag is refused and the note counts", async ({
   page,
 }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const input = dialog.getByRole("textbox", { name: "Tags" });
 
@@ -153,7 +169,7 @@ test("an invalid or a ninth tag is refused and the note counts", async ({
 test("a note of 500 emoji counts as 500 and one more is refused", async ({
   page,
 }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const note = dialog.getByRole("textbox", { name: "Note" });
   const save = dialog.getByRole("button", { name: "Save" });
@@ -187,7 +203,7 @@ test("a failed save rolls the row back and keeps the dialog open", async ({
       path: "/",
     },
   ]);
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "focus timer");
   const input = dialog.getByRole("textbox", { name: "Tags" });
   await input.fill("core");
@@ -203,7 +219,7 @@ test("a failed save rolls the row back and keeps the dialog open", async ({
 });
 
 test("saved tags and a note survive a reload", async ({ page }) => {
-  await page.goto(KEYWORDS);
+  await openKeywords(page);
   const dialog = await openEditor(page, "pomodoro");
   const input = dialog.getByRole("textbox", { name: "Tags" });
   await input.fill("brand");
@@ -223,6 +239,14 @@ test("saved tags and a note survive a reload", async ({ page }) => {
 });
 
 test.describe("bulk tagging", () => {
+  const UNTRACKED_ONE = {
+    action: "untrack",
+    requested: 1,
+    changed: 1,
+    unchanged: 0,
+    missing: [],
+  };
+
   const seedTags = (
     request: import("@playwright/test").APIRequestContext,
     keywordId: string,
@@ -234,7 +258,7 @@ test.describe("bulk tagging", () => {
     });
 
   async function tagSelection(page: Page, texts: string[], tag: string) {
-    await page.goto(KEYWORDS);
+    await openKeywords(page);
     for (const text of texts) {
       await page.getByRole("checkbox", { name: `Select ${text}` }).check();
     }
@@ -293,7 +317,7 @@ test.describe("bulk tagging", () => {
   test("keeps focus in the table after the selection is cleared", async ({
     page,
   }) => {
-    await page.goto(KEYWORDS);
+    await openKeywords(page);
     await page.getByRole("checkbox", { name: "Select focus timer" }).check();
 
     await page
@@ -309,14 +333,14 @@ test.describe("bulk tagging", () => {
     ).toBeFocused();
   });
 
-  test("returns focus to Remove when the removal is cancelled", async ({
+  test("returns focus to Stop tracking when the removal is cancelled", async ({
     page,
   }) => {
-    await page.goto(KEYWORDS);
+    await openKeywords(page);
     await page.getByRole("checkbox", { name: "Select focus timer" }).check();
     const remove = page
       .getByRole("group", { name: "Bulk keyword actions" })
-      .getByRole("button", { name: "Remove", exact: true });
+      .getByRole("button", { name: "Stop tracking", exact: true });
 
     await remove.click();
     await page
@@ -331,17 +355,15 @@ test.describe("bulk tagging", () => {
   test("keeps focus in the table after a removal is confirmed", async ({
     page,
   }) => {
-    await page.route("**/api/backend/apps/app-tags/keywords/*", (route) =>
-      route.request().method() === "DELETE"
-        ? route.fulfill({ status: 204 })
-        : route.fallback(),
+    await page.route("**/api/backend/apps/app-tags/keywords/bulk", (route) =>
+      route.fulfill({ json: UNTRACKED_ONE }),
     );
-    await page.goto(KEYWORDS);
+    await openKeywords(page);
     await page.getByRole("checkbox", { name: "Select focus timer" }).check();
 
     await page
       .getByRole("group", { name: "Bulk keyword actions" })
-      .getByRole("button", { name: "Remove", exact: true })
+      .getByRole("button", { name: "Stop tracking", exact: true })
       .click();
     await page
       .getByRole("alertdialog")
@@ -358,31 +380,31 @@ test.describe("bulk tagging", () => {
     page,
   }) => {
     let removed = false;
+    await page.route("**/api/backend/apps/app-tags/keywords/bulk", (route) => {
+      removed = true;
+      return route.fulfill({ json: UNTRACKED_ONE });
+    });
     await page.route("**/api/backend/apps/app-tags/keywords**", (route) => {
       const request = route.request();
-      if (request.method() === "DELETE") {
-        removed = true;
-        return route.fulfill({ status: 204 });
-      }
+      if (request.method() === "POST") return route.fallback();
       const listed = new URL(request.url()).pathname.endsWith("/keywords");
       return removed && listed ? route.fulfill({ json: [] }) : route.fallback();
     });
-    await page.goto(KEYWORDS);
+    await openKeywords(page);
     await page.getByRole("checkbox", { name: "Select all keywords" }).check();
 
     await page
       .getByRole("group", { name: "Bulk keyword actions" })
-      .getByRole("button", { name: "Remove", exact: true })
+      .getByRole("button", { name: "Stop tracking", exact: true })
       .click();
     await page
       .getByRole("alertdialog")
       .getByRole("button", { name: "Stop tracking" })
       .click();
 
-    const emptyState = page.locator('[data-slot="empty-state"]');
-    await expect(emptyState).toBeVisible();
+    await expect(page.locator('[data-slot="empty-state"]')).toBeVisible();
     await expect(
-      emptyState.getByRole("button", { name: "Add keywords" }),
+      page.getByRole("button", { name: "Add keywords" }),
     ).toBeFocused();
   });
 

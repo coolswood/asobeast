@@ -1,11 +1,11 @@
 ---
 title: Export data
-description: The keyword monitor, rankings view, competitors page, reviews list and top 10 sheet export CSV, and the overview and the rankings view print as a report you can save as PDF. Each file follows the filters you applied.
+description: The keyword monitor, rankings view, competitors page, reviews list and search results sheet export CSV, and the overview and the rankings view print as a report you can save as PDF. Each file follows the filters you applied.
 icon: file-down
-keywords: ["export","CSV","keywords","rankings","competitors","keyword gaps","reviews","SERP","spreadsheet","provenance","print","PDF"]
+keywords: ["export","CSV","keywords","rankings","competitors","keyword gaps","reviews","SERP","spreadsheet","provenance","print","PDF","PNG","image"]
 ---
 
-The keyword monitor, the rankings view, the competitor list and the comparison matrix on the competitors page, the reviews list and the top 10 sheet each export a CSV file that follows the filters you have applied. `<date>` in a file name is the UTC day of the export. The app overview and the rankings view also print as a report, which is the quickest way to share a view with someone who has no account.
+The keyword monitor, the rankings view, the competitor list and the comparison matrix on the competitors page, the reviews list and the search results sheet each export a CSV file that follows the filters you have applied. `<date>` in a file name is the UTC day of the export. The app overview and the rankings view also print as a report, which is the quickest way to share a view with someone who has no account.
 
 ## Export keywords to CSV
 
@@ -13,14 +13,18 @@ The export writes one row per tracked keyword, named `keywords-<appId>-<date>.cs
 
 | Column group | Columns |
 | --- | --- |
-| Identity | `keyword`, `source`, `active`, `bucket`, `relevance` |
-| Position | `position`, `delta1d`, `delta7d`, `volatility` |
-| Scores | `popularity`, `difficulty`, `opportunity` |
+| Identity | `keyword`, `source`, `active`, `bucket`, `keywordClass`, `relevance`, `added` |
+| Position | `position`, `delta1d`, `delta7d`, `volatility`, `competitorsInTop10` |
+| Scores | `popularity`, `difficulty`, `opportunity`, `insights` |
 | Provenance | `scoredAt`, `scoringSource`, `formulaVersion`, `confidence`, `capturedAt` |
-| Evidence | `suggestReach`, `serpFlags` separated by spaces, `officialPopularity`, `scoreOutdated` |
+| Evidence | `suggestReach`, `serpFlags` separated by spaces, `officialPopularity`, `officialPopularityState`, `officialPopularityFloor`, `officialPopularityWeek`, `lastAboveFloorValue`, `lastAboveFloorWeek`, `scoreOutdated` |
 | Caveat | `scoreComparability` |
 | Owner notes | `tags` separated by semicolons, `note` |
 | Market | `country`, the storefront of each keyword, as the last column |
+
+`keywordClass` is `ownBrand`, `competitorBrand` or `generic`, see [Keyword types](/concepts/keyword-types). `added` is the UTC day the app started tracking the keyword, and `competitorsInTop10` is empty when the table shows a dash. `insights` lists every insight badge that applies to the keyword, separated by semicolons, even when the table shows only two. See [Insights and totals](/guides/track-keywords#insights-and-totals).
+
+The floor columns are explained in [What is a floor answer?](/concepts/scoring#what-is-a-floor-answer).
 
 The provenance columns travel with the scores on purpose. A spreadsheet that carries `formulaVersion` and `confidence` can still be audited months later, while one that carries only a number cannot.
 
@@ -28,7 +32,7 @@ The file can be imported again: the keyword, `country`, `tags` and `note` column
 
 The `scoreComparability` column repeats, on every row, that App Store and Google Play scores use different public signals and are not directly comparable. That caveat is easy to lose once data leaves the product, so it is written into the file. See [App Store and Google Play](/concepts/stores).
 
-`position` is formatted the same way the table shows it, so an unranked keyword exports as `>200` rather than as an empty cell or a zero. See [Positions and rank depth](/concepts/positions).
+`position` is formatted the same way the table shows it, so an unranked keyword exports as `>` the check's depth, such as `>200` or `>30`, rather than as an empty cell or a zero. A keyword whose search listed no apps exports as `No apps`. See [Positions and rank depth](/concepts/positions).
 
 ## Export rankings to CSV
 
@@ -69,6 +73,23 @@ The file always ends with `country`, like the keyword export, whether the matrix
 
 Positions are written the way the matrix shows them: an app that does not rank exports as `>200`, and an app with no check yet exports an empty cell. Two competitors with the same name get `(2)`, `(3)` after the name so every column header stays unique, and a competitor without a name is headed `Competitor`. What winning, losing, tied and a gap mean is explained in [Read the comparison matrix](/guides/competitors#read-the-comparison-matrix).
 
+## Export the gap lists to CSV
+
+Each tab of **Gap analysis** on the competitors page exports its own file with the rows shown, in the order shown, after the market and the search. The files are named `keyword-gaps`, `winnable-keywords`, `keyword-threats` and `keywords-you-lead`, followed by the app id and the date.
+
+| Column | What it holds |
+| --- | --- |
+| `keyword` | The tracked phrase |
+| `market` | The two letter code of the market the keyword is tracked in |
+| `competitor` | The best ranking competitor, or the threatening one, empty when no competitor ranks |
+| `theirPosition` | That competitor's position, empty when no competitor ranks |
+| `yourPosition` | Your position, `>200` when the check did not find your app |
+| `popularity`, `difficulty`, `opportunity` | The scores on the 0 to 100 scale, empty when unscored |
+| `reason`, `change` | Threats only: `closing` or `overtook`, and how many places the competitor rose on its last check |
+| `margin` | You lead only: how many places you are ahead, empty when no competitor ranks |
+
+What each list means is explained in [Gap analysis](/guides/competitors#gap-analysis).
+
 ## Export reviews to CSV
 
 The reviews list exports up to 200 reviews that match the star, version, period and reply state filters, in the order the page shows them, newest or lowest first, and keeps only the reviews the search matches, named `reviews-<appId>-<date>.csv`. The reviews endpoint returns at most 200 reviews in one request and does not page, so older reviews are not in the file. When more reviews match the filters than the file holds, a notice after the download says how many it holds. With a search, the file holds the reviews that match it among the ones loaded, up to 200, and the notice says how many it found, how many were searched and how many match the filters in all, because a search cannot reach reviews that did not load. Narrow the filters to reach a different set, for example one version at a time.
@@ -86,18 +107,22 @@ The reviews list exports up to 200 reviews that match the star, version, period 
 
 ## Export a SERP snapshot to CSV
 
-The top 10 sheet on the keyword monitor exports the snapshot it shows, one row per result, named `serp-<appId>-<keywordId>-<captured>-<date>.csv`, where `<captured>` is the day the snapshot was taken.
+The search results sheet on the keyword monitor exports the day it shows, one row per result, named `serp-<appId>-<keywordId>-<captured>-<date>.csv`, where `<captured>` is the day the snapshot was taken.
 
 | Column | What it holds |
 | --- | --- |
 | `keyword`, `capturedOn` | The phrase and the snapshot's day, repeated on every row |
-| `position` | 1 to 10 |
+| `position` | 1 to 50 |
 | `app`, `developer` | The result's title and developer |
 | `rating`, `ratings` | Its average rating and rating count |
 | `role` | `you`, `competitor` for an app tracked as a competitor in the workspace, as the sheet's badge shows, or `other` |
 | `storeAppId` | The store's id for the app |
+| `previousPosition` | The position on the earlier captured day the sheet compares with, empty when the app was not listed then or there is no earlier day |
+| `subtitle` | The subtitle AsoBeast captured for your own app or a competitor, empty for any other app and on Google Play |
+| `keywordIn` | Where the app puts the keyword, as the sheet's **Keyword in** line says it, naming the short description where the App Store names the subtitle |
+| `shortDescription` | The Google Play short description AsoBeast captured for your own app or a competitor, empty for any other app and on the App Store |
 
-`ratings` stays empty for Google Play keywords, whose search results carry no rating counts. See [App Store and Google Play](/concepts/stores).
+`ratings` stays empty for Google Play keywords, whose search results carry no rating counts. See [Search results](/guides/read-rankings#search-results) for what the sheet shows. See [App Store and Google Play](/concepts/stores).
 
 ## Print a report or save it as PDF
 
@@ -116,13 +141,17 @@ Charts keep the shape they had on screen and shrink to fit the paper, so a chart
 
 Other pages print without the navigation and in the light theme, but without a report layout.
 
+## Save a chart as an image
+
+The rankings chart and the position history of a keyword copy to the clipboard or download as a PNG. See [Share a chart as an image](/guides/read-rankings#share-a-chart-as-an-image).
+
 ## Are the files safe to open?
 
 Yes. Every field that begins with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with an apostrophe before it is written, so a spreadsheet treats it as text rather than as a formula. Fields containing quotes, commas or newlines are quoted and escaped, and the file carries a byte order mark so spreadsheets read it as UTF-8.
 
 ## Use the API instead
 
-For anything scripted, read the API rather than parsing an export. It returns typed JSON and it does not depend on which filters happened to be applied in a browser. See [asobeast API](/api-reference/introduction).
+For anything scripted, read the API rather than parsing an export. It returns typed JSON and it does not depend on which filters happened to be applied in a browser. See [AsoBeast API](/api-reference/introduction).
 
 ## Related
 

@@ -1,4 +1,8 @@
-import { formatUtcInstant } from '@asobeast/shared';
+import {
+  formatUtcInstant,
+  isAvailabilityPayload,
+  isChartMovePayload,
+} from '@asobeast/shared';
 import type {
   AlertReport,
   ReportGroup,
@@ -9,15 +13,17 @@ import type {
 } from './report';
 import { factsOf } from './report-facts';
 import { reportLinks, type ReportLinks } from './report-links';
-import { changeRows } from './report-rows';
+import { availabilityTone } from './report-availability';
+import { reviewSpikeTone } from './report-review-spike';
+import { changeRows, reviewTone } from './report-rows';
 import { appName, sentenceOf, type GranularPayload } from './report-sentences';
 
 type AppPayload = Extract<GranularPayload, { app: unknown }>;
 
 function roleOf(payload: AppPayload): ReportIdentity['role'] {
-  return payload.event === 'metadata.changed' && payload.app.isCompetitor
-    ? 'competitor'
-    : 'primary';
+  const scoped =
+    payload.event === 'metadata.changed' || isAvailabilityPayload(payload);
+  return scoped && payload.app.isCompetitor === true ? 'competitor' : 'primary';
 }
 
 function changeGroups(payload: AppPayload, links: ReportLinks): ReportGroup[] {
@@ -58,7 +64,19 @@ function linkOf(
   payload: GranularPayload,
   links: ReportLinks,
 ): ReportLink | null {
+  if (isChartMovePayload(payload)) {
+    return links.chart(payload.chart, payload.date);
+  }
   if (payload.event === 'action.opened') return links.action(payload.link);
+  if (payload.event === 'review.new') {
+    return links.reviews(payload.app.id, payload.review.score);
+  }
+  if (payload.event === 'rating.dropped') {
+    return links.ratingDrop(payload.app.id, payload.actionId);
+  }
+  if (payload.event === 'review.spike') {
+    return links.appReviews(payload.app.id);
+  }
   if ('app' in payload) return links.app(payload.app.id);
   return links.home;
 }
@@ -71,9 +89,22 @@ function toneOf(payload: GranularPayload): ReportTone {
       return 'down';
     case 'rank.improved':
     case 'rank.first':
+    case 'chart.entered':
       return 'up';
+    case 'chart.left':
+      return 'down';
     case 'rank.milestone':
+    case 'chart.milestone':
       return payload.direction === 'entered' ? 'up' : 'down';
+    case 'review.new':
+      return reviewTone(payload.review.score);
+    case 'rating.dropped':
+      return 'down';
+    case 'review.spike':
+      return reviewSpikeTone([payload]);
+    case 'app.delisted':
+    case 'app.unlisted_market':
+      return availabilityTone(payload);
     default:
       return 'neutral';
   }
@@ -98,6 +129,6 @@ export function buildAlert(
     link: linkOf(payload, links),
     apps: 'app' in payload ? [alertApp(payload, links)] : [],
     omittedApps: 0,
-    facts: factsOf(payload),
+    facts: factsOf(payload, withFlag),
   };
 }

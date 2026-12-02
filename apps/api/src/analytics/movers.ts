@@ -1,8 +1,8 @@
 import { isRanked, KeywordMover, KeywordMovers } from '@asobeast/shared';
-import { addDays, DAY_MS, Ranking, TrackedRow } from './analytics.support';
+import { addDays, Ranking, rankingAt, TrackedRow } from './analytics.support';
+import { baselineCheck } from './baseline';
 
 const MOVER_WINDOW_DAYS = 7;
-const MOVER_TOLERANCE_MS = DAY_MS;
 const MOVER_LIMIT = 5;
 export const UNRANKED_RANK = Number.MAX_SAFE_INTEGER;
 
@@ -19,17 +19,18 @@ export interface RankedMovers {
 export function rankedMovers(
   rows: TrackedRow[],
   referenceDate: Date | null,
+  days = MOVER_WINDOW_DAYS,
 ): RankedMovers {
   if (!referenceDate) {
     return { up: [], down: [] };
   }
-  const target = addDays(referenceDate, -MOVER_WINDOW_DAYS);
+  const target = addDays(referenceDate, -days);
   const up: RankedMover[] = [];
   const down: RankedMover[] = [];
 
   for (const row of rows) {
-    const toCapture = captureAt(row.keyword.rankings, referenceDate);
-    const fromCapture = nearestCapture(row.keyword.rankings, target);
+    const toCapture = rankingAt(row.keyword.rankings, referenceDate);
+    const fromCapture = baselineCheck(row.keyword.rankings, target);
     if (!toCapture || !fromCapture) {
       continue;
     }
@@ -37,6 +38,8 @@ export function rankedMovers(
     const from = rankedPosition(fromCapture);
     const { depth: toDepth } = toCapture;
     const { depth: fromDepth } = fromCapture;
+    const toResultCount = toCapture.resultCount ?? null;
+    const fromResultCount = fromCapture.resultCount ?? null;
     const change = (from ?? UNRANKED_RANK) - (to ?? UNRANKED_RANK);
     const mover: RankedMover = {
       keywordId: row.keywordId,
@@ -44,8 +47,10 @@ export function rankedMovers(
       country: row.keyword.country,
       from,
       fromDepth,
+      fromResultCount,
       to,
       toDepth,
+      toResultCount,
       change,
     };
     if (to !== null && change > 0) {
@@ -75,31 +80,13 @@ export function movers(
 const rankedPosition = (capture: Ranking): number | null =>
   isRanked(capture.position) ? capture.position : null;
 
-const captureAt = (rankings: Ranking[], date: Date): Ranking | null =>
-  rankings.find((ranking) => ranking.date.getTime() === date.getTime()) ?? null;
-
-const nearestCapture = (rankings: Ranking[], target: Date): Ranking | null => {
-  let closest: Ranking | null = null;
-  for (const ranking of rankings) {
-    const distance = Math.abs(ranking.date.getTime() - target.getTime());
-    if (distance > MOVER_TOLERANCE_MS) {
-      continue;
-    }
-    if (
-      closest === null ||
-      distance < Math.abs(closest.date.getTime() - target.getTime())
-    ) {
-      closest = ranking;
-    }
-  }
-  return closest;
-};
-
 const strip = (mover: RankedMover): KeywordMover => ({
   keywordId: mover.keywordId,
   text: mover.text,
   from: mover.from,
   fromDepth: mover.fromDepth,
+  fromResultCount: mover.fromResultCount,
   to: mover.to,
   toDepth: mover.toDepth,
+  toResultCount: mover.toResultCount,
 });

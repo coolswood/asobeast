@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
   utcDayOf,
   type Store,
@@ -9,96 +9,156 @@ import {
 } from "@asobeast/shared";
 import { useTable, type RowSelectionState } from "@tanstack/react-table";
 import { useQueryState, useQueryStates } from "nuqs";
-import { useStoredColumnVisibility } from "@/components/data-table/useStoredColumnVisibility";
-import { useUrlSorting } from "@/components/data-table/useUrlSorting";
-import { keywordsOptions } from "@/lib/queries";
 import {
-  KEYWORD_DEFAULT_SORT,
+  funnelOptions,
+  keywordCountriesOptions,
+  keywordsOptions,
+} from "@/lib/queries";
+import {
   keywordFilterParsers,
-  keywordSortParser,
-  serpParser,
-  sortDirectionParser,
+  keywordViewParser,
+  trendWindowParser,
 } from "@/lib/search-params";
 import {
-  HIDDEN_KEYWORD_COLUMNS,
-  keywordColumns,
-  SELECT_ALL_KEYWORDS,
-} from "./keyword-columns";
-import { keywordColumnFilters } from "./keyword-filters";
+  TREND_WINDOWS,
+  trendLabel,
+  type TrendSeries,
+  type TrendState,
+} from "@/lib/trend-window";
+import { FUNNEL_SERIES_DAYS, noSearchTermsFact } from "@/lib/funnel";
+import { HIDDEN_KEYWORD_COLUMNS, keywordColumns } from "./keyword-columns";
+import { exactSearchEmptyBody, keywordSearchFilter } from "./keyword-filters";
 import { keywordTableFeatures } from "./keyword-table-features";
 import { exportKeywords } from "./keyword-csv";
 import { tagsIn } from "@/lib/keyword-tags";
+import { keywordFieldAction } from "./AddToKeywordField";
 import { KeywordsBulkActions } from "./KeywordsBulkActions";
+import { useShowDynamics } from "./KeywordDynamicsPanel";
 import { KeywordsEmptyState } from "./KeywordsEmptyState";
 import { KeywordsDataTable } from "./KeywordsDataTable";
 import { KeywordsFilterBar } from "./KeywordsFilterBar";
-import { SerpSheet } from "./SerpSheet";
+import { InlineQueryError } from "@/components/layout/InlineQueryError";
+import {
+  ChartedKeywordsContext,
+  KeywordSheetContext,
+  ListingMarksContext,
+} from "./keyword-cells";
+import { KeywordSheet } from "./sheet/KeywordSheet";
+import { keywordSteps, NO_STEPS } from "./sheet/keyword-steps";
+import {
+  useCloseWhenShownKeywordLeaves,
+  useKeywordSheet,
+} from "./sheet/use-keyword-sheet";
+import { NoSearchTermsContext } from "./PlayInstallsTip";
+import { SerpSheet } from "./serp/SerpSheet";
+import { useClearedSelectionFocus } from "./use-keywords-table-focus";
+import { useOpenIdeas } from "./use-ideas-seed";
+import { useSerpSheet } from "./serp/use-serp-sheet";
+import { useKeywordColumnFilters } from "./use-zone-thresholds";
+import { useKeywordsTableControls } from "./use-keywords-table-controls";
+import { useTrendSeries } from "./use-trend-series";
+import { KeywordMap } from "./map/KeywordMap";
+import { filtersNarrowMap } from "./map/map-points";
+import { useKeywordsAcrossZones } from "./map/use-map-keywords";
 
 export function KeywordsTable({
   id,
   store,
   country,
+  homeCountry,
+  keywordFields,
+  chartedIds,
+  onFindKeywords,
 }: {
   id: string;
   store: Store;
   country: string;
+  homeCountry: string;
+  keywordFields: boolean;
+  chartedIds: readonly string[];
+  onFindKeywords?: (leaving: HTMLElement) => void;
 }) {
-  const [{ sort, dir }, setSortParams] = useQueryStates({
-    sort: keywordSortParser,
-    dir: sortDirectionParser,
-  });
-  const [, setSerp] = useQueryState("serp", serpParser);
+  const serp = useSerpSheet();
+  const showDynamics = useShowDynamics();
   const [filters, setFilters] = useQueryStates(keywordFilterParsers);
+  const [view] = useQueryState("view", keywordViewParser);
   const { data: keywords, dataUpdatedAt } = useSuspenseQuery(
     keywordsOptions(id, country),
   );
   const today = utcDayOf(dataUpdatedAt);
+  const serpKeyword = keywords.find((row) => row.keywordId === serp.keywordId);
+  const sheet = useKeywordSheet();
+  const sheetKeyword = keywords.find(
+    (row) => row.keywordId === sheet.keywordId,
+  );
+  useCloseWhenShownKeywordLeaves(
+    sheet.keywordId,
+    sheetKeyword !== undefined,
+    sheet.close,
+  );
+  const { data: markets } = useQuery(keywordCountriesOptions(id));
+  const multiMarket = (markets?.length ?? 0) > 1;
   const [selection, setSelection] = useState<RowSelectionState>({});
-  const tableArea = useRef<HTMLDivElement>(null);
-  const refocusTable = useRef(false);
-  const clearSelection = () => {
-    refocusTable.current = true;
-    setSelection({});
-  };
+  const { data: funnel } = useQuery({
+    ...funnelOptions(id, FUNNEL_SERIES_DAYS, undefined),
+    enabled: store === "GOOGLE_PLAY",
+  });
+  const noSearchTerms = noSearchTermsFact(funnel?.noSearchTermsMonth);
 
   const rowSelection = useMemo(
     () => selectedKeywordsStillOnScreen(selection, keywords),
     [keywords, selection],
   );
 
-  const columns = useMemo(
-    () =>
+  const [trendWindow, setTrendWindow] = useQueryState(
+    "trend",
+    trendWindowParser,
+  );
+  const openSerp = serp.open;
+  const openIdeas = useOpenIdeas();
+  const buildColumns = useCallback(
+    (series: TrendSeries | undefined, state: TrendState = "ready") =>
       keywordColumns({
         appId: id,
         store,
+        homeCountry,
+        multiMarket,
         today,
-        onOpenSerp: (keywordId) => void setSerp(keywordId),
+        trend: { window: trendWindow, series, state },
+        onOpenSerp: openSerp,
+        onOpenIdeas: openIdeas,
       }),
-    [id, store, setSerp, today],
+    [
+      id,
+      store,
+      homeCountry,
+      multiMarket,
+      today,
+      trendWindow,
+      openSerp,
+      openIdeas,
+    ],
   );
+  const shellColumns = useMemo(() => buildColumns(undefined), [buildColumns]);
 
-  const { sorting, onSortingChange } = useUrlSorting(
-    sort === null || columns.some((column) => column.id === sort)
-      ? { sort, dir }
-      : { sort: null, dir: null },
-    columns,
-    (next) =>
-      void setSortParams({
-        sort:
-          next.sort === null || next.sort === KEYWORD_DEFAULT_SORT
-            ? null
-            : keywordSortParser.parse(next.sort),
-        dir: next.dir,
-      }),
-    { remember: "keywords", defaultSort: KEYWORD_DEFAULT_SORT },
+  const { sorting, onSortingChange, visibility, setVisibility, marks } =
+    useKeywordsTableControls({ store, columns: shellColumns });
+  const {
+    series,
+    state,
+    read: trendRead,
+  } = useTrendSeries({
+    appId: id,
+    country,
+    today,
+    trendWindow,
+    columnShown: keywords.length > 0 && visibility.delta7d !== false,
+  });
+  const columns = useMemo(
+    () => buildColumns(series, state),
+    [buildColumns, series, state],
   );
-
-  const [visibility, setVisibility] = useStoredColumnVisibility(
-    "keywords",
-    columns,
-  );
-
-  const columnFilters = useMemo(() => keywordColumnFilters(filters), [filters]);
+  const columnFilters = useKeywordColumnFilters(filters);
 
   const table = useTable({
     features: keywordTableFeatures,
@@ -118,7 +178,7 @@ export function KeywordsTable({
     enableRowSelection: true,
     enableSortingRemoval: false,
     enableMultiSort: false,
-    globalFilterFn: "includesString",
+    globalFilterFn: keywordSearchFilter,
     getColumnCanGlobalFilter: (column) => column.id === "keyword",
   });
 
@@ -126,34 +186,22 @@ export function KeywordsTable({
     .getFilteredSelectedRowModel()
     .rows.map((row) => row.original);
   const selectedIds = selectedKeywords.map((keyword) => keyword.keywordId);
+  const chartedKey = chartedIds.join(",");
+  const chartedSet = useMemo(
+    () => new Set(chartedKey ? chartedKey.split(",") : []),
+    [chartedKey],
+  );
 
-  useEffect(() => {
-    if (!refocusTable.current || selectedIds.length > 0) return;
-    refocusTable.current = false;
-    tableArea.current
-      ?.querySelector<HTMLElement>(`[aria-label="${SELECT_ALL_KEYWORDS}"]`)
-      ?.focus();
-  }, [selectedIds.length]);
-
+  const { tableArea, clearSelection } = useClearedSelectionFocus(
+    selectedIds.length,
+    () => setSelection({}),
+  );
+  const mapKeywords = useKeywordsAcrossZones(table, view === "map");
   const isEmpty = keywords.length === 0;
-  const showedTable = useRef(!isEmpty);
-  const addKeywords = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const emptied = isEmpty && showedTable.current;
-    showedTable.current = !isEmpty;
-    if (emptied && document.activeElement === document.body) {
-      addKeywords.current?.focus();
-    }
-  }, [isEmpty]);
 
   if (isEmpty) {
     return (
-      <KeywordsEmptyState
-        appId={id}
-        store={store}
-        country={country}
-        addRef={addKeywords}
-      />
+      <KeywordsEmptyState country={country} onFindKeywords={onFindKeywords} />
     );
   }
 
@@ -165,11 +213,52 @@ export function KeywordsTable({
           table={table}
           filters={filters}
           setFilters={setFilters}
+          today={today}
+          viewOptions={[marks]}
+          viewChoices={[
+            {
+              id: "trend",
+              label: "Trend window",
+              value: trendWindow,
+              onValueChange: (value) =>
+                void setTrendWindow(trendWindowParser.parse(value)),
+              options: TREND_WINDOWS.map((value) => ({
+                value,
+                label: trendLabel(value),
+              })),
+            },
+          ]}
         />
-        <KeywordsDataTable
-          table={table}
-          onClearFilters={() => void setFilters(null)}
-        />
+        {state === "failed" ? (
+          <InlineQueryError
+            message="Could not load the 30 day trend."
+            read={trendRead}
+          />
+        ) : null}
+        {view === "map" ? (
+          <KeywordMap
+            keywords={mapKeywords}
+            narrowed={filtersNarrowMap(mapKeywords, keywords)}
+            history={{ appId: id, store, homeCountry, multiMarket }}
+            market={country}
+            today={today}
+            onClearFilters={() => void setFilters(null)}
+          />
+        ) : null}
+        <NoSearchTermsContext value={noSearchTerms}>
+          <ListingMarksContext value={marks.checked}>
+            <ChartedKeywordsContext value={chartedSet}>
+              <KeywordSheetContext value={sheet.open}>
+                <KeywordsDataTable
+                  table={table}
+                  chartedSet={chartedSet}
+                  emptyBody={exactSearchEmptyBody(filters.q)}
+                  onClearFilters={() => void setFilters(null)}
+                />
+              </KeywordSheetContext>
+            </ChartedKeywordsContext>
+          </ListingMarksContext>
+        </NoSearchTermsContext>
 
         {selectedIds.length > 0 ? (
           <div className="sticky bottom-4 z-30 flex justify-center">
@@ -178,12 +267,39 @@ export function KeywordsTable({
               selectedKeywords={selectedKeywords}
               marketTags={tagsIn(keywords)}
               onClear={clearSelection}
-              onExport={() => exportKeywords(id, selectedKeywords)}
+              onExport={() => exportKeywords(id, selectedKeywords, today)}
+              onShowDynamics={() => showDynamics(selectedIds)}
+              fieldAction={keywordFieldAction({
+                appId: id,
+                market: country,
+                homeCountry,
+                keywordFields,
+                table,
+              })}
             />
           </div>
         ) : null}
       </div>
-      <SerpSheet appId={id} />
+      <SerpSheet appId={id} store={store} keyword={serpKeyword} serp={serp} />
+      <KeywordSheet
+        appId={id}
+        store={store}
+        homeCountry={homeCountry}
+        keyword={serpKeyword ? undefined : sheetKeyword}
+        today={today}
+        marketTags={() => tagsIn(keywords)}
+        steps={
+          sheetKeyword
+            ? keywordSteps(
+                table.getRowModel().rows.map((row) => row.id),
+                sheetKeyword.keywordId,
+              )
+            : NO_STEPS
+        }
+        onStep={sheet.step}
+        onClose={sheet.close}
+        onOpenSerp={openSerp}
+      />
     </>
   );
 }

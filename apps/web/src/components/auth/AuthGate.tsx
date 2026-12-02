@@ -2,20 +2,28 @@
 
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { isPublicRoute } from "@/lib/auth-routes";
+import { entryDestination, isPublicRoute } from "@/lib/auth-routes";
+import { checkoutReturned } from "@/lib/checkout-return";
 import { AccountNotice } from "./AccountNotice";
 import { SessionCheck } from "./SessionCheck";
+import { useLeaveFor } from "./use-leave-for";
 import { useSignedOutRedirect } from "./use-signed-out-redirect";
+import { MAIN_CONTENT_ID } from "@/lib/main-content";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isPublic = isPublicRoute(pathname);
-  const blocked = useSignedOutRedirect(!isPublic);
+  const signedOut = useSignedOutRedirect(!isPublic);
+  const leaving = useLeaveFor((user) =>
+    user.entryStep && !checkoutReturned(window.location.search)
+      ? entryDestination(user, null)
+      : null,
+  );
 
-  if (blocked) {
+  if (signedOut || leaving) {
     return (
       <main
-        id="main-content"
+        id={MAIN_CONTENT_ID}
         tabIndex={-1}
         className="flex flex-1 items-center justify-center px-4 py-6 sm:px-6"
       >

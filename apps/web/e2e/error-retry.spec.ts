@@ -1,8 +1,14 @@
-import type { Route } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { hydrated } from "./hydrated.mts";
 import { expect, test } from "./session.mts";
 
 const COMPARE_PATH = "/api/backend/apps/app-1/keywords/compare";
+
+const matrixRow = (page: Page, text: string) =>
+  page
+    .getByRole("table", { name: /compared with each tracked competitor/ })
+    .getByRole("row")
+    .filter({ hasText: text });
 
 const isGapsRead = (url: URL) =>
   url.pathname === COMPARE_PATH && url.searchParams.get("onlyGaps") === "true";
@@ -38,9 +44,7 @@ test("try again refetches a comparison that failed after the competitors page wa
 
   await expect(boundary).toBeHidden();
   await expect(page).toHaveURL(/onlyGaps=true/);
-  await expect(
-    page.getByRole("row").filter({ hasText: "productivity app" }),
-  ).toBeVisible();
+  await expect(matrixRow(page, "productivity app")).toBeVisible();
 });
 
 test("a double press on try again refetches once and keeps the page", async ({
@@ -76,9 +80,7 @@ test("a double press on try again refetches once and keeps the page", async ({
   await boundary.getByRole("button", { name: "Try again" }).dblclick();
 
   await expect(boundary).toBeHidden();
-  await expect(
-    page.getByRole("row").filter({ hasText: "productivity app" }),
-  ).toBeVisible();
+  await expect(matrixRow(page, "productivity app")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-kept", "true");
   expect(reads).toHaveLength(1);
 });
@@ -129,4 +131,43 @@ test("try again also recovers the shell reads that failed with the page", async 
   ).toBeVisible();
   await expect(admin).toBeVisible();
   await expect(health).toBeVisible();
+});
+
+test("try again keeps focus off the page body", async ({ page }) => {
+  let failing = false;
+  await page.route(isGapsRead, (route) =>
+    failing
+      ? route.fulfill({ status: 500, json: { statusCode: 500 } })
+      : route.fallback(),
+  );
+  await page.goto("/apps/app-1/competitors");
+  await page.waitForLoadState("networkidle");
+
+  failing = true;
+  const onlyGaps = page.getByRole("switch", { name: "only gaps" });
+  await hydrated(onlyGaps);
+  await onlyGaps.click();
+  const boundary = page
+    .getByRole("main")
+    .getByRole("alert")
+    .filter({ hasText: "Competitors could not be loaded" });
+  await expect(boundary).toBeVisible({ timeout: 20_000 });
+
+  failing = false;
+  await boundary.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
+
+  await expect(boundary).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.activeElement;
+        return (
+          active !== null &&
+          active !== document.body &&
+          document.getElementById("main-content")?.contains(active) === true
+        );
+      }),
+    )
+    .toBe(true);
 });

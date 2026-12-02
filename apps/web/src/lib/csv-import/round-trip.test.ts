@@ -7,6 +7,8 @@ import {
   readKeywordFile,
 } from "./parse-keyword-file";
 
+const TODAY = "2026-11-03";
+
 const tracked = (
   text: string,
   extra: Partial<TrackedKeywordItem> = {},
@@ -34,7 +36,7 @@ const tracked = (
 });
 
 const importedFrom = (rows: TrackedKeywordItem[]) => {
-  const bytes = new TextEncoder().encode(keywordCsv(rows));
+  const bytes = new TextEncoder().encode(keywordCsv(rows, TODAY));
   const file = readKeywordFile(bytes.buffer as ArrayBuffer);
   return {
     file,
@@ -82,14 +84,29 @@ describe("importing the keyword export", () => {
     ).toBe(note);
   });
 
-  it("U-RT-04 finds the four columns of the export among its twenty five and ignores the rest", () => {
+  it("U-RT-04 finds the four columns of the export and ignores the rest", () => {
     const { file, view, mapped } = importedFrom([tracked("focus timer")]);
 
     expect(file).toMatchObject({ encoding: "utf-8", delimiter: "," });
     expect(view).toEqual({
       hasHeader: true,
-      mapping: { keyword: 0, country: 24, tags: 22, note: 23 },
+      mapping: { keyword: 0, country: 33, tags: 31, note: 32 },
     });
-    expect(mapped).toMatchObject({ columns: 25, ignoredColumns: 21 });
+    expect(mapped).toMatchObject({ columns: 34, ignoredColumns: 30 });
+  });
+
+  it("U-RT-05 imports an export that carries keyword classes as before", () => {
+    const { mapped } = importedFrom([
+      tracked("forest", { keywordClass: "ownBrand", tags: ["core"] }),
+      tracked("todoist", { keywordClass: "competitorBrand", country: "pl" }),
+      tracked("focus timer", { keywordClass: "generic", note: "May" }),
+    ]);
+
+    expect(mapped.rows).toEqual([
+      { keyword: "forest", country: "us", tags: ["core"] },
+      { keyword: "todoist", country: "pl" },
+      { keyword: "focus timer", country: "us", note: "May" },
+    ]);
+    expect(mapped).toMatchObject({ columns: 34, ignoredColumns: 30 });
   });
 });

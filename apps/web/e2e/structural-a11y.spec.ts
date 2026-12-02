@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./session.mts";
-import { seedCookies } from "./routes.mts";
+import { TRIAL_ROUTES, seedCookies } from "./routes.mts";
 import { startedSetup } from "./setup-session.mts";
 
 const STRUCTURAL_RULES = [
@@ -34,6 +34,8 @@ for (const path of [
   "/apps/app-1/rankings",
   "/apps/app-1/reviews",
   "/apps/app-1/keywords",
+  "/apps/app-floor/keywords",
+  "/apps/app-map/keywords?view=map",
   "/apps/app-1/competitors",
   "/settings",
   "/integrations",
@@ -48,13 +50,26 @@ for (const path of [
   });
 }
 
+for (const [name, path, cookies] of TRIAL_ROUTES) {
+  test(`${name} names every control on the trial path`, async ({
+    page,
+    context,
+  }) => {
+    await seedCookies(context, cookies);
+    await page.goto(path);
+    await page.waitForLoadState("networkidle");
+
+    expect(await structuralViolations(page)).toEqual([]);
+  });
+}
+
 test("the competitors page with every section collapsed names no missing control", async ({
   page,
   context,
 }) => {
   await seedCookies(context, {
     asobeast_collapsed:
-      "competitors.tracked%2Ccompetitors.discovery%2Ccompetitors.matrix",
+      "competitors.tracked%2Ccompetitors.standing%2Ccompetitors.gaps%2Ccompetitors.discovery%2Ccompetitors.matrix",
   });
   await page.goto("/apps/app-1/competitors");
   await page.waitForLoadState("networkidle");
@@ -87,7 +102,11 @@ test("the import dialog names the panel of every store tab", async ({
   expect(await structuralViolations(page)).toEqual([]);
 });
 
-const SCROLLING_TABLES = [
+const SCROLLING_TABLES: Array<{
+  path: string;
+  table: string;
+  region: string;
+}> = [
   {
     path: "/apps/app-1/audit",
     table: "How your listing compares with 3 competitors",
@@ -141,5 +160,57 @@ for (const { path, table, region } of SCROLLING_TABLES) {
 
     await expect(page.getByRole("region", { name: region })).toHaveCount(0);
     expect(await scrollViolations(page)).toEqual([]);
+  });
+}
+
+const RATINGS_TABLE_WIDTHS = [
+  { width: 375, captured: false },
+  { width: 1440, captured: true },
+];
+
+for (const { width, captured } of RATINGS_TABLE_WIDTHS) {
+  test(`the ratings by market table fits ${width}px without a scroll region`, async ({
+    page,
+    context,
+  }) => {
+    await seedCookies(context, { e2e_ratings_markets: "wide" });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/apps/app-1");
+    const container = containerOf(
+      page,
+      "Rating and number of ratings on the newest listing captured in each market",
+    );
+    await expect(container).toBeVisible();
+
+    expect(
+      await container.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+    await expect(
+      container.getByRole("columnheader", { name: "Captured" }),
+    ).toBeVisible({ visible: captured });
+    await expect(
+      page.getByRole("region", { name: "Market ratings table" }),
+    ).toHaveCount(0);
+    expect(await scrollViolations(page)).toEqual([]);
+  });
+}
+
+for (const width of [320, 375, 1440]) {
+  test(`the map names every control and adds no scroll region at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/apps/app-map/keywords?view=map");
+    const map = page.getByRole("region", { name: "Keyword opportunity map" });
+    await expect(map).toBeVisible();
+    await page.waitForLoadState("networkidle");
+
+    expect(await structuralViolations(page)).toEqual([]);
+    expect(await scrollViolations(page)).toEqual([]);
+    await expect(
+      page
+        .locator('[data-slot="card"]', { hasText: "Opportunity map" })
+        .getByRole("region"),
+    ).toHaveCount(1);
   });
 }

@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ProxyOutcome, ProxyTier, Store } from '@prisma/client';
-import { storeDeadlinePassed } from '../store-deadline';
+import { storeDeadlineEndsAt, storeDeadlinePassed } from '../store-deadline';
 import {
   currentEgress,
   EgressMeter,
@@ -9,17 +9,30 @@ import {
 } from './egress';
 import {
   HealthObservation,
+  isAccountRefusal,
   outcomeOf,
   ProxyHealthTracker,
+  refusedStatusOf,
+  TUNNEL_REFUSAL_COOLDOWN_MS,
 } from './proxy-health.service';
 import { ProxyLedger } from './proxy-ledger.service';
 import { worstOutcome } from './proxy-outcome';
 import { ProxyPoolConfig } from './proxy-pool.config';
 import { ProxyPoolMaintenance } from './proxy-pool.maintenance';
-import { ProxyPool } from './proxy-pool.service';
+import {
+  ProxyAccountRefusedError,
+  ProxyLease,
+  ProxyPool,
+} from './proxy-pool.service';
 import { ResidentialFallback } from './residential-fallback.service';
 
 const BURNT: ProxyOutcome[] = [ProxyOutcome.BLOCKED, ProxyOutcome.SILENT];
+
+export interface EgressRoute {
+  waitForLocal?: boolean;
+}
+
+export const ANY_FREE_ENDPOINT: EgressRoute = { waitForLocal: false };
 
 @Injectable()
 export class ProxyEgress implements OnModuleInit {
@@ -42,52 +55,87 @@ export class ProxyEgress implements OnModuleInit {
     store: Store,
     country: string | undefined,
     work: () => Promise<T>,
+    { waitForLocal = true }: EgressRoute = {},
   ): Promise<T> {
     if (currentEgress()) return work();
 
     await this.maintenance.ensureInitialized();
-    const lease = await this.pool.acquire(store, country);
+    const lease = await this.pool.acquire(store, country, waitForLocal);
     if (!lease) return work();
 
     const meter = new EgressMeter(lease.dispatcher);
+    let result: T;
     try {
-      const result = await throughEgress(meter, work);
-      await this.settle(lease.endpointId, store, meter, null);
-      return result;
+      result = await throughEgress(meter, work);
     } catch (error) {
-      const outcome = await this.settle(lease.endpointId, store, meter, error);
+      const outcome = await this.settle(lease, store, meter, error);
       if (outcome && BURNT.includes(outcome)) {
         return this.retryResidential(store, work, { outcome, error });
       }
-      throw error;
+      throw queuedRefusalOf(store, outcome, error) ?? error;
     }
+    await this.settle(lease, store, meter, null);
+    return result;
   }
 
   private async settle(
-    endpointId: string,
+    lease: ProxyLease,
     store: Store,
     meter: EgressMeter,
     thrown: unknown,
   ): Promise<ProxyOutcome | null> {
     const observation = observe(meter, thrown);
-    await this.ledger.record(ProxyTier.DATACENTER, observation.requests);
-    if (
+    const unjudged =
       thrown !== null &&
-      (observation.outcome === null || storeDeadlinePassed())
-    ) {
-      return null;
+      (observation.outcome === null || storeDeadlinePassed());
+    try {
+      await this.record(lease, store, meter, observation, unjudged);
+    } catch (error) {
+      this.logger.warn(
+        `could not record the outcome of endpoint ${lease.endpointId}: ${String(error)}`,
+      );
     }
+    return unjudged ? null : observation.outcome;
+  }
 
-    await this.health.record(endpointId, store, {
-      successes: observation.successes,
-      failures: observation.failures,
-      outcome: observation.outcome ?? ProxyOutcome.SUCCESS,
-      pacedUntil: new Date(
-        Date.now() +
-          Math.max(observation.requests - 1, 0) * this.config.minIntervalMs,
+  private async record(
+    { endpointId, leasedAt }: ProxyLease,
+    store: Store,
+    meter: EgressMeter,
+    observation: EgressObservation,
+    unjudged: boolean,
+  ): Promise<void> {
+    const pacing = {
+      leasedAt,
+      until: this.pacedUntil(leasedAt, meter, observation),
+    };
+    if (unjudged) {
+      await this.pool.release(endpointId, store, pacing);
+    } else {
+      await this.health.record(endpointId, store, {
+        successes: observation.successes,
+        failures: observation.failures,
+        outcome: observation.outcome ?? ProxyOutcome.SUCCESS,
+        pacing,
+        refusedStatus: observation.refusedStatus,
+      });
+    }
+    await this.ledger.record(ProxyTier.DATACENTER, observation.requests);
+  }
+
+  private pacedUntil(
+    leasedAt: Date,
+    meter: EgressMeter,
+    { requests }: EgressObservation,
+  ): Date {
+    const interval = this.config.minIntervalMs;
+    const lastRequestAt = meter.lastRequestAt ?? leasedAt.getTime();
+    return new Date(
+      Math.max(
+        leasedAt.getTime() + requests * interval,
+        lastRequestAt + interval,
       ),
-    });
-    return observation.outcome;
+    );
   }
 
   private async retryResidential<T>(
@@ -106,9 +154,31 @@ export class ProxyEgress implements OnModuleInit {
   }
 }
 
+function queuedRefusalOf(
+  store: Store,
+  outcome: ProxyOutcome | null,
+  thrown: unknown,
+): ProxyAccountRefusedError | null {
+  const ending = { outcome, refusedStatus: refusedStatusOf(thrown) };
+  if (storeDeadlineEndsAt() !== null || !isAccountRefusal(ending)) return null;
+  return new ProxyAccountRefusedError(
+    store,
+    ending.refusedStatus,
+    TUNNEL_REFUSAL_COOLDOWN_MS,
+    { cause: thrown },
+  );
+}
+
 interface EgressObservation extends Omit<HealthObservation, 'outcome'> {
   requests: number;
   outcome: ProxyOutcome | null;
+}
+
+function pureRefusalOf(failures: readonly unknown[]): number | undefined {
+  const judged = failures.filter((failure) => outcomeOf(failure) !== null);
+  const statuses = judged.map(refusedStatusOf);
+  if (statuses.length === 0 || statuses.includes(undefined)) return undefined;
+  return statuses.at(-1);
 }
 
 function observe(meter: EgressMeter, thrown: unknown): EgressObservation {
@@ -126,6 +196,9 @@ function observe(meter: EgressMeter, thrown: unknown): EgressObservation {
     requests,
     successes: requests - failures,
     failures,
+    refusedStatus: pureRefusalOf(
+      thrownOutcome === null ? meter.failures : [...meter.failures, thrown],
+    ),
     outcome: worstOutcome(
       thrownOutcome === null ? refused : [...refused, thrownOutcome],
     ),

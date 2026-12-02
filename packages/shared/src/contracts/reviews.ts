@@ -164,6 +164,7 @@ export interface RatingsPoint {
   date: string;
   ratingAvg: number | null;
   ratingCount: number | null;
+  starCounts?: RatingCounts;
 }
 
 export interface RatingsHistory {
@@ -181,15 +182,43 @@ export interface RatingsHistogram {
   capturedAt: string | null;
 }
 
+export interface AlertReviewBody {
+  score: number;
+  title: string | null;
+  text: string;
+  version: string | null;
+  reviewedAt: string | null;
+}
+
 export interface ReviewNegativePayload {
   event: 'review.negative';
   occurredAt: string;
   app: { id: string; name: string | null } & AlertAppIdentity;
-  review: {
-    score: number;
-    title: string | null;
-    text: string;
-    version: string | null;
-    reviewedAt: string | null;
-  };
+  review: AlertReviewBody;
+}
+
+export interface ReviewNewPayload {
+  event: 'review.new';
+  occurredAt: string;
+  app: { id: string; name: string | null } & AlertAppIdentity;
+  review: AlertReviewBody & { author: string | null };
+}
+
+export interface ReviewSpikeTheme {
+  phrase: string;
+  kind: ReviewThemeKind;
+  mentions: number;
+}
+
+export interface ReviewSpikePayload {
+  event: 'review.spike';
+  occurredAt: string;
+  app: { id: string; name: string | null } & AlertAppIdentity;
+  date: string;
+  count: number;
+  median: number;
+  threshold: number;
+  lowShare: number;
+  lowScoreMax: number;
+  topTheme: ReviewSpikeTheme | null;
 }

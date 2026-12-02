@@ -1,5 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Job } from 'bullmq';
+import { Job, Queue } from 'bullmq';
 import { MetadataChangedPayload } from '@asobeast/shared';
 import {
   DeliverAlertPayload,
@@ -10,11 +11,31 @@ import { WorkspaceContext } from '../common/tenancy/workspace-context';
 import { Env } from '../config/env';
 import { CrossTenantAccess } from '../common/tenancy/cross-tenant-access';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisOutageLog } from '../redis/redis-outage-log';
 import { AlertMail } from './alert-mail';
 import { alertBackoff, AlertsWorker } from './alerts.worker';
+import type { DefaultAlertIntro } from './default-alert-intro';
 import { EmailAlertUnsubscribe } from './email-alert-unsubscribe.service';
+import { InstantAlertRelay } from './instant-alert-relay';
 import { MailerService } from './mailer.service';
 import { WebhookDelivery, WebhookRateLimitedError } from './webhook-delivery';
+
+const relayScheduling = () => {
+  const queue = {
+    upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
+    closing: undefined as Promise<void> | undefined,
+  };
+  const relay = { relayEveryWorkspace: jest.fn().mockResolvedValue(0) };
+  return {
+    queue,
+    relay,
+    doubles: [
+      queue as unknown as Queue,
+      relay as unknown as InstantAlertRelay,
+      new RedisOutageLog(),
+    ] as const,
+  };
+};
 
 const mockFetch = jest.fn<Promise<unknown>, unknown[]>();
 jest.mock('undici', () => ({
@@ -56,6 +77,8 @@ describe('AlertsWorker', () => {
   const emailFind = jest.fn();
   const deliveryCreate = jest.fn();
   const send = jest.fn();
+  const claim = jest.fn();
+  const restore = jest.fn();
   let worker: AlertsWorker;
   let delivery: WebhookDelivery;
   let workerAt: (origin: string | null) => AlertsWorker;
@@ -66,6 +89,8 @@ describe('AlertsWorker', () => {
     deliveryCreate.mockReset().mockResolvedValue(undefined);
     mockFetch.mockReset();
     send.mockReset();
+    claim.mockReset().mockResolvedValue(null);
+    restore.mockReset().mockResolvedValue(undefined);
     const prisma = {
       webhook: { findUnique: webhookFind },
       emailAlert: { findUnique: emailFind },
@@ -89,6 +114,8 @@ describe('AlertsWorker', () => {
         linked,
         new WorkspaceContext(),
         new AlertMail(linked, unsubscribes),
+        { claim, restore } as unknown as DefaultAlertIntro,
+        ...relayScheduling().doubles,
       );
     };
     worker = buildWorker(mailer.origin);
@@ -299,5 +326,154 @@ describe('alertBackoff', () => {
     expect(alertBackoff(1, 'custom', new Error('x'))).toBe(5000);
     expect(alertBackoff(2, 'custom', new Error('x'))).toBe(10_000);
     expect(alertBackoff(3)).toBe(20_000);
+  });
+});
+
+describe('AlertsWorker essential alerts intro', () => {
+  const emailFind = jest.fn();
+  const send = jest.fn();
+  const claim = jest.fn();
+  const restore = jest.fn();
+  let worker: AlertsWorker;
+  const compose = jest.spyOn(AlertMail.prototype, 'compose');
+
+  beforeEach(() => {
+    emailFind.mockReset();
+    send.mockReset().mockResolvedValue(undefined);
+    claim.mockReset();
+    restore.mockReset().mockResolvedValue(undefined);
+    compose.mockReset().mockResolvedValue({
+      to: 'ops@example.com',
+      subject: 's',
+      html: 'h',
+      text: 't',
+      headers: {},
+    });
+    const prisma = {
+      emailAlert: { findUnique: emailFind },
+      alertDelivery: { create: jest.fn().mockResolvedValue(undefined) },
+    } as unknown as PrismaService;
+    const mailer = { send, origin: null } as unknown as MailerService;
+    worker = new AlertsWorker(
+      prisma,
+      {} as WebhookDelivery,
+      mailer,
+      new WorkspaceContext(),
+      new AlertMail(mailer, {} as EmailAlertUnsubscribe),
+      { claim, restore } as unknown as DefaultAlertIntro,
+      ...relayScheduling().doubles,
+    );
+  });
+
+  afterAll(() => compose.mockRestore());
+
+  const essential = { ...confirmedAlert, defaultOrigin: true };
+
+  it('opens the first email of an essential alert with the sentence', async () => {
+    emailFind.mockResolvedValue(essential);
+    claim.mockResolvedValue(new Date());
+
+    await worker.process(emailJob('ea_1'));
+
+    expect(claim).toHaveBeenCalledWith('ea_1');
+    expect(compose).toHaveBeenCalledWith('ea_1', 'ops@example.com', payload, {
+      intro: true,
+    });
+  });
+
+  it('sends a later email without the sentence', async () => {
+    emailFind.mockResolvedValue(essential);
+    claim.mockResolvedValue(null);
+
+    await worker.process(emailJob('ea_1'));
+
+    expect(compose).toHaveBeenCalledWith('ea_1', 'ops@example.com', payload, {
+      intro: false,
+    });
+  });
+
+  it('gives the sentence back when the send fails', async () => {
+    const claimedAt = new Date();
+    emailFind.mockResolvedValue(essential);
+    claim.mockResolvedValue(claimedAt);
+    send.mockRejectedValue(new Error('smtp down'));
+
+    await expect(worker.process(emailJob('ea_1'))).rejects.toThrow('smtp down');
+    expect(restore).toHaveBeenCalledWith('ea_1', claimedAt);
+  });
+
+  it('never claims for an alert someone made by hand', async () => {
+    emailFind.mockResolvedValue({ ...confirmedAlert, defaultOrigin: false });
+
+    await worker.process(emailJob('ea_1'));
+
+    expect(claim).not.toHaveBeenCalled();
+  });
+});
+
+describe('AlertsWorker relay scheduling', () => {
+  const build = () => {
+    const scheduling = relayScheduling();
+    const worker = new AlertsWorker(
+      {} as PrismaService,
+      {} as WebhookDelivery,
+      {} as MailerService,
+      new WorkspaceContext(),
+      {} as AlertMail,
+      {} as DefaultAlertIntro,
+      ...scheduling.doubles,
+    );
+    return { worker, ...scheduling };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('routes the relay job to the relay without a workspace scope', async () => {
+    const { worker, relay } = build();
+
+    await worker.process({ name: JOBS.RELAY_ALERTS, data: {} } as Job<
+      DeliverAlertPayload | DeliverEmailPayload
+    >);
+
+    expect(relay.relayEveryWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers the relay scheduler every 15 seconds with one attempt', async () => {
+    const { worker, queue } = build();
+
+    await worker.registerSchedules();
+
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+      JOBS.RELAY_ALERTS,
+      { every: 15_000 },
+      {
+        name: JOBS.RELAY_ALERTS,
+        opts: { attempts: 1, removeOnComplete: true, removeOnFail: 100 },
+      },
+    );
+  });
+
+  it('boots without waiting for redis to register the relay scheduler', () => {
+    const { worker, queue } = build();
+    queue.upsertJobScheduler.mockReturnValue(new Promise(() => {}));
+
+    expect(worker.onModuleInit()).toBeUndefined();
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed registration without throwing from onModuleInit', async () => {
+    const { worker, queue } = build();
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+    queue.upsertJobScheduler.mockImplementation(() => {
+      queue.closing = Promise.resolve();
+      return Promise.reject(new Error('Connection is closed.'));
+    });
+
+    expect(worker.onModuleInit()).toBeUndefined();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/^redis is unreachable.*Connection is closed\.$/),
+    );
   });
 });

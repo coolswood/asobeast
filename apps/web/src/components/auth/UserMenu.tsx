@@ -1,15 +1,10 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { LogOut, Settings, User } from "lucide-react";
-import { toast } from "sonner";
 import type { AuthUser } from "@asobeast/shared";
-import { logout } from "@/lib/api";
-import { invalidateAuth } from "@/lib/queries";
 import { planInForceLabel } from "@/lib/plan-in-force";
 import { ADMIN_ENTRY, ADMIN_TOOLS } from "@/components/admin/admin-links";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,27 +16,19 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
 import { useAuth } from "./use-auth";
+import { useSignOut } from "./use-sign-out";
 
-function PlanInForceBadge({ user }: { user: AuthUser }) {
+function PlanInForce({ user }: { user: AuthUser }) {
   return (
-    <Badge variant="secondary" className="w-fit">
-      {planInForceLabel(user, new Date())}
-    </Badge>
+    <span data-slot="account-plan" className="text-caption font-normal">
+      {`${planInForceLabel(user, new Date())} plan`}
+    </span>
   );
 }
 
 export function UserMenu() {
-  const queryClient = useQueryClient();
   const { user } = useAuth();
-
-  const signOut = useMutation({
-    mutationFn: () => logout(),
-    onSuccess: () => {
-      invalidateAuth(queryClient);
-      window.location.replace("/login");
-    },
-    onError: () => toast.error("Could not sign out."),
-  });
+  const signOut = useSignOut();
 
   if (!user) return null;
 
@@ -53,9 +40,14 @@ export function UserMenu() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="flex flex-col gap-1">
-          <span className="truncate font-medium">{user.email}</span>
-          <PlanInForceBadge user={user} />
+        <DropdownMenuLabel className="flex flex-col gap-0.5">
+          <span
+            title={user.email}
+            className="truncate text-dense text-foreground"
+          >
+            {user.email}
+          </span>
+          <PlanInForce user={user} />
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild className="sm:hidden">
@@ -74,7 +66,7 @@ export function UserMenu() {
         {user.platformOperator && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs text-muted-foreground">
+            <DropdownMenuLabel className="text-tick font-normal text-faint-foreground">
               Admin
             </DropdownMenuLabel>
             <DropdownMenuItem asChild>

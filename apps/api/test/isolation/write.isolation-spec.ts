@@ -30,6 +30,26 @@ describe('Write isolation', () => {
     ).resolves.toBe(1);
   });
 
+  it('saves the checklist goal and dismissal of the caller workspace only', async () => {
+    await fixture.a.agent
+      .patch('/workspace/checklist')
+      .send({ goal: 'research_idea', dismissed: true })
+      .expect(200);
+
+    const [a, b] = await Promise.all(
+      [fixture.a.id, fixture.b.id].map((id) =>
+        fixture.db.workspace.findUniqueOrThrow({
+          where: { id },
+          select: { checklistGoal: true, checklistDismissedAt: true },
+        }),
+      ),
+    );
+
+    expect(a.checklistGoal).toBe('research_idea');
+    expect(a.checklistDismissedAt).toBeInstanceOf(Date);
+    expect(b).toEqual({ checklistGoal: null, checklistDismissedAt: null });
+  });
+
   it('stamps the caller workspace on a create that names none', async () => {
     const created = await fixture.a.agent
       .post('/webhooks')
@@ -82,6 +102,15 @@ describe('Write isolation', () => {
       .expect(404);
 
     await expect(fixture.db.reviewReply.count()).resolves.toBe(0);
+  });
+
+  it('answers 404 when previewing a draft listing of another workspace app', async () => {
+    const response = await fixture.b.agent
+      .post(`/apps/${fixture.a.appleAppId}/metadata/coverage-preview`)
+      .send({ title: 'Hijacked title' });
+
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(response.body)).not.toContain('Hijacked');
   });
 
   it('answers 404 when translating another workspace review', async () => {
@@ -235,11 +264,81 @@ describe('Write isolation', () => {
     ).resolves.toBe(1);
   });
 
+  it("never tracks or dismisses another workspace's keyword discoveries", async () => {
+    const foreign = [fixture.b.discoveryKeywordId];
+
+    await expect(
+      fixture.a.agent
+        .post(`/apps/${fixture.a.appleAppId}/keyword-discoveries/track`)
+        .send({ keywordIds: foreign })
+        .expect(200),
+    ).resolves.toMatchObject({ body: { tracked: 0, skipped: 0 } });
+    await expect(
+      fixture.a.agent
+        .post(`/apps/${fixture.a.appleAppId}/keyword-discoveries/dismiss`)
+        .send({ keywordIds: foreign })
+        .expect(200),
+    ).resolves.toMatchObject({ body: { dismissed: 0 } });
+    for (const [method, action, body] of [
+      ['post', 'track', { keywordIds: foreign }],
+      ['post', 'dismiss', { keywordIds: foreign }],
+      ['post', 'refresh', {}],
+      ['patch', 'settings', { autoTrackRanked: true }],
+    ] as const) {
+      await fixture.a.agent[method](
+        `/apps/${fixture.b.appleAppId}/keyword-discoveries/${action}`,
+      )
+        .send(body)
+        .expect(404);
+    }
+
+    await expect(
+      fixture.db.keywordDiscovery.findUniqueOrThrow({
+        where: {
+          appId_keywordId: {
+            appId: fixture.b.appleAppId,
+            keywordId: fixture.b.discoveryKeywordId,
+          },
+        },
+      }),
+    ).resolves.toMatchObject({ dismissedAt: null, queuedAt: null });
+    await expect(
+      fixture.db.app.findUniqueOrThrow({ where: { id: fixture.b.appleAppId } }),
+    ).resolves.toMatchObject({ autoTrackRanked: false });
+    await expect(
+      fixture.db.trackedKeyword.count({
+        where: { keywordId: fixture.b.discoveryKeywordId },
+      }),
+    ).resolves.toBe(0);
+  });
+
   it('refuses to write the keyword field of another workspace app', async () => {
     await fixture.a.agent
       .put(`/apps/${fixture.b.appleAppId}/keyword-field`)
       .send({ text: 'smuggled,field' })
       .expect(404);
+  });
+
+  it('refuses to read or save the target keywords of another workspace app', async () => {
+    const path = `/apps/${fixture.b.appleAppId}/localizations/en-US/targets`;
+
+    await fixture.a.agent.get(path).expect(404);
+    await fixture.a.agent
+      .put(path)
+      .send({ slots: ['smuggled target'] })
+      .expect(404);
+
+    await expect(
+      fixture.db.listingTarget.findUniqueOrThrow({
+        where: {
+          appId_localization: {
+            appId: fixture.b.appleAppId,
+            localization: 'en-US',
+          },
+        },
+        select: { slots: true },
+      }),
+    ).resolves.toEqual({ slots: [`${fixture.b.id} target`] });
   });
 
   it('refuses to add a localization to another workspace app', async () => {
@@ -400,5 +499,44 @@ describe('Write isolation', () => {
     await expect(
       fixture.db.appAnnotation.count({ where: { id: annotationId } }),
     ).resolves.toBe(1);
+  });
+
+  it('keeps a keyword inspection out of another workspace', async () => {
+    const created = await fixture.a.agent
+      .post('/keyword-inspections')
+      .send({ keyword: 'isolation probe', store: 'APP_STORE', country: 'us' })
+      .expect(202);
+    const inspectionId = (created.body as { id: string }).id;
+
+    try {
+      await fixture.b.agent
+        .get(`/keyword-inspections/${inspectionId}`)
+        .expect(404);
+      await fixture.b.agent
+        .delete(`/keyword-inspections/${inspectionId}`)
+        .expect(404);
+      const listed = await fixture.b.agent
+        .get('/keyword-inspections')
+        .expect(200);
+      expect(
+        (listed.body as { items: Array<{ id: string }> }).items.map(
+          (item) => item.id,
+        ),
+      ).not.toContain(inspectionId);
+      const repeated = await fixture.b.agent
+        .post('/keyword-inspections')
+        .send({ keyword: 'isolation probe', store: 'APP_STORE', country: 'us' })
+        .expect(202);
+      expect((repeated.body as { id: string }).id).not.toBe(inspectionId);
+
+      await expect(
+        fixture.db.keywordInspection.count({ where: { id: inspectionId } }),
+      ).resolves.toBe(1);
+    } finally {
+      await fixture.db.keywordInspection.deleteMany({
+        where: { keyword: { text: 'isolation probe' } },
+      });
+      await clearRateLimitCounters(fixture.app);
+    }
   });
 });

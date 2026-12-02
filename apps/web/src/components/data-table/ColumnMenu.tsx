@@ -1,5 +1,6 @@
 "use client";
 
+import { Fragment, type ReactNode } from "react";
 import { Columns3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -7,6 +8,8 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -20,10 +23,30 @@ interface HideableColumn {
   toggleVisibility: (value?: boolean) => void;
 }
 
+export interface ViewOption {
+  id: string;
+  label: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  description?: ReactNode;
+}
+
+export interface ViewChoice {
+  id: string;
+  label: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  options: readonly { value: string; label: string }[];
+}
+
 export function ColumnMenu({
   columns,
+  options = [],
+  choices = [],
 }: {
   columns: readonly HideableColumn[];
+  options?: readonly ViewOption[];
+  choices?: readonly ViewChoice[];
 }) {
   const hideable = columns.filter((column) => column.getCanHide());
 
@@ -47,6 +70,44 @@ export function ColumnMenu({
           >
             {column.columnDef.meta?.label ?? column.id}
           </DropdownMenuCheckboxItem>
+        ))}
+        {options.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Show in the table</DropdownMenuLabel>
+            {options.map((option) => (
+              <Fragment key={option.id}>
+                <DropdownMenuCheckboxItem
+                  checked={option.checked}
+                  onCheckedChange={option.onCheckedChange}
+                  onSelect={(event) => event.preventDefault()}
+                >
+                  {option.label}
+                </DropdownMenuCheckboxItem>
+                {option.description ? (
+                  <div className="px-2 pb-1.5 text-caption text-muted-foreground">
+                    {option.description}
+                  </div>
+                ) : null}
+              </Fragment>
+            ))}
+          </>
+        ) : null}
+        {choices.map((choice) => (
+          <Fragment key={choice.id}>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{choice.label}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={choice.value}
+              onValueChange={choice.onValueChange}
+            >
+              {choice.options.map((option) => (
+                <DropdownMenuRadioItem key={option.value} value={option.value}>
+                  {option.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </Fragment>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

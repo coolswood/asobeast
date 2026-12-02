@@ -6,17 +6,19 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import type { Store, StoreFunnelReport } from "@asobeast/shared";
 import { useKeywordScope } from "@/components/app-detail/use-market";
 import { useAuth } from "@/components/auth/use-auth";
+import { MIN_TREND_POINTS } from "@/lib/trend-points";
+import { TrendLine } from "@/components/charts/Sparkline";
 import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { TrendChip } from "@/components/ui/delta-chip";
 import { EmptyState } from "@/components/ui/empty-state";
-import { StatTile, StatTileGroup } from "@/components/ui/stat-tile";
+import { MetricStrip, StatTile } from "@/components/ui/stat-tile";
 import { formatDate } from "@/lib/format";
 import {
   FUNNEL_COPY,
@@ -26,6 +28,9 @@ import {
   formatCount,
   funnelState,
   funnelTiles,
+  funnelTrend,
+  type FunnelTile,
+  refusalBody,
   searchShare,
   trendValue,
   windowOf,
@@ -35,11 +40,12 @@ import {
   appStateLabel,
   STORE_CONNECTIONS_PATH,
 } from "@/lib/store-connection-copy";
+import { PANEL_ACTION, PANEL_HEADER } from "@/components/layout/panel-classes";
+import { cn } from "@/lib/utils";
 import { FunnelHelp } from "./FunnelHelp";
 import { FunnelTilesSkeleton } from "./skeletons";
 
-const CONNECT_LINK =
-  "text-body font-medium text-foreground underline decoration-primary underline-offset-4 hover:decoration-2";
+const CONNECT_LINK = "text-body font-medium text-foreground link-underline";
 
 function NotReporting({ store, reason }: { store: Store; reason: string }) {
   const copy = FUNNEL_COPY[store];
@@ -51,13 +57,18 @@ function NotReporting({ store, reason }: { store: Store; reason: string }) {
   );
 }
 
-function ConnectionRefused({ store }: { store: Store }) {
+function ConnectionRefused({
+  store,
+  reason,
+}: {
+  store: Store;
+  reason: string | null;
+}) {
   const { isOwner } = useAuth();
-  const copy = FUNNEL_COPY[store];
   return (
     <EmptyState
-      title={copy.refusedTitle}
-      body={isOwner ? copy.refusedBody : copy.refusedAskOwner}
+      title={FUNNEL_COPY[store].refusedTitle}
+      body={refusalBody(store, reason, isOwner)}
       action={
         isOwner ? (
           <Link href={STORE_CONNECTIONS_PATH} className={CONNECT_LINK}>
@@ -77,7 +88,7 @@ function NotConnected({ id, store }: { id: string; store: Store }) {
     (item) => item.store === store,
   );
   if (connection?.status === "rejected")
-    return <ConnectionRefused store={store} />;
+    return <ConnectionRefused store={store} reason={connection.lastError} />;
   if (connection) {
     const app = connection.apps.find((item) => item.appId === id);
     return (
@@ -102,6 +113,29 @@ function NotConnected({ id, store }: { id: string; store: Store }) {
   );
 }
 
+function FunnelTrend({
+  report,
+  tile,
+}: {
+  report: StoreFunnelReport;
+  tile: FunnelTile;
+}) {
+  const values = funnelTrend(report, tile.metric, FUNNEL_HEADLINE_DAYS);
+  const latest = values.at(-1) ?? null;
+  return values.length < MIN_TREND_POINTS ? null : (
+    <TrendLine
+      values={values}
+      label={`${tile.label}, last ${values.length} complete days`}
+      now={
+        tile.metric === "conversion"
+          ? formatConversion(latest)
+          : formatCount(latest)
+      }
+      className="max-sm:hidden print:hidden"
+    />
+  );
+}
+
 function FunnelTiles({ report }: { report: StoreFunnelReport }) {
   const headline = windowOf(report, FUNNEL_HEADLINE_DAYS);
   const week = windowOf(report, 7);
@@ -109,10 +143,12 @@ function FunnelTiles({ report }: { report: StoreFunnelReport }) {
   const settled = headline?.status === "measured";
   const copy = FUNNEL_COPY[report.store];
 
+  const tiles = funnelTiles(report);
+
   return (
-    <div className="flex flex-col gap-3">
-      <StatTileGroup>
-        {funnelTiles(report).map((tile) => (
+    <>
+      <MetricStrip columns={tiles.length} framed={false}>
+        {tiles.map((tile) => (
           <StatTile
             key={tile.label}
             label={tile.label}
@@ -121,30 +157,35 @@ function FunnelTiles({ report }: { report: StoreFunnelReport }) {
                 ? formatConversion(headline?.current?.conversion ?? null)
                 : formatCount(headline?.current?.[tile.metric] ?? null)
             }
+            delta={
+              <TrendChip
+                label="28d"
+                unit="%"
+                value={trendValue(headline, tile.metric)}
+                form="pill"
+              />
+            }
             note={
-              <span className="flex flex-wrap gap-3">
+              <span className="flex items-center justify-between gap-3">
                 <TrendChip
                   label="7d"
                   unit="%"
                   value={trendValue(week, tile.metric)}
                 />
-                <TrendChip
-                  label="28d"
-                  unit="%"
-                  value={trendValue(headline, tile.metric)}
-                />
+                <FunnelTrend report={report} tile={tile} />
               </span>
             }
           />
         ))}
-      </StatTileGroup>
-      <p className="text-caption text-muted-foreground">
-        {share === null ? null : `Search: ${share}% of ${copy.base}. `}
-        {headline && settled
-          ? `Last 28 complete days through ${formatDate(headline.to)}, against the 28 before.`
-          : copy.freshness}
-      </p>
-    </div>
+      </MetricStrip>
+      <CardFooter>
+        {`${copy.console}. ${share === null ? "" : `Search: ${share}% of ${copy.base}. `}${
+          headline && settled
+            ? `Last 28 complete days through ${formatDate(headline.to)}, against the 28 before.`
+            : copy.freshness
+        }`}
+      </CardFooter>
+    </>
   );
 }
 
@@ -154,7 +195,9 @@ function FunnelBody({ id }: { id: string }) {
     funnelOptions(id, FUNNEL_SERIES_DAYS, country),
   );
   return funnelState(report) === "off" ? (
-    <NotConnected id={id} store={report.store} />
+    <CardContent>
+      <NotConnected id={id} store={report.store} />
+    </CardContent>
   ) : (
     <FunnelTiles report={report} />
   );
@@ -169,19 +212,18 @@ export function FunnelCard({ id, store }: { id: string; store: Store }) {
     : "";
 
   return (
-    <Card>
-      <CardHeader>
-        <CardDescription>{FUNNEL_COPY[store].console}</CardDescription>
-        <CardTitle>Store funnel{market}</CardTitle>
-        <CardAction>
+    <Card className="gap-0 pb-0">
+      <CardHeader className={cn(PANEL_HEADER, "border-b border-border")}>
+        <CardTitle asChild>
+          <h2>{`Store funnel${market}`}</h2>
+        </CardTitle>
+        <CardAction className={PANEL_ACTION}>
           <FunnelHelp store={store} />
         </CardAction>
       </CardHeader>
-      <CardContent>
-        <Suspense fallback={<FunnelTilesSkeleton />}>
-          <FunnelBody id={id} />
-        </Suspense>
-      </CardContent>
+      <Suspense fallback={<FunnelTilesSkeleton store={store} />}>
+        <FunnelBody id={id} />
+      </Suspense>
     </Card>
   );
 }

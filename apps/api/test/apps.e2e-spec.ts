@@ -9,18 +9,24 @@ import {
   ApiErrorEnvelope,
   AppDetail,
   AppGroupSummary,
+  DISCOVERY_CHECKS_PER_RUN,
   MarketAvailability,
   MarketAvailabilityResult,
   SnapshotDiffResult,
 } from '@asobeast/shared';
 import { App } from 'supertest/types';
+import { AlertsDispatcher } from '../src/alerts/alerts.dispatcher';
 import { AppModule } from '../src/app.module';
 import { testDb } from './helpers/test-db';
 import { ownerAgent, useCookies } from './helpers/session';
 import { obliterateQueues, pauseQueues } from './obliterate-queues';
 import { DEFAULT_WORKSPACE_ID } from '../src/common/tenancy/default-workspace';
+import { KeywordDiscoveryPlanner } from '../src/keyword-discovery/discovery-planner.service';
 import { AppsService } from '../src/apps/apps.service';
 import { FirstRunScheduler } from '../src/apps/first-run.scheduler';
+import { DEFERRED_JOB_OPTIONS } from '../src/jobs/job-options';
+import { FirstPositionChecks } from '../src/keywords/first-position-checks';
+import { ListingCaptureService } from '../src/apps/listing-capture.service';
 import { SubtitleBackfill } from '../src/apps/subtitle-backfill.service';
 import {
   firstRunCheckJobId,
@@ -284,9 +290,10 @@ describe('AppsController (e2e)', () => {
         'preguntados',
         'juegos',
         'trivia',
-        'juegos trivia',
+        'preguntas gratis',
       ]),
     );
+    expect(texts).not.toContain('juegos trivia');
     expect(texts.filter((text) => /(^| )(de|para|tu)( |$)/.test(text))).toEqual(
       [],
     );
@@ -349,7 +356,6 @@ describe('AppsController (e2e)', () => {
         'TITLE make',
         'TITLE drama',
         'TITLE mad',
-        'DESCRIPTION rpg waiting',
         'DESCRIPTION rpg',
         'DESCRIPTION waiting',
         'DESCRIPTION magazines',
@@ -687,6 +693,62 @@ describe('AppsController (e2e)', () => {
     expect(event).toMatchObject({ before: 'Fixture subtitle', after: null });
   });
 
+  it('records no subtitle change when a refresh reads the subtitle the import could not', async () => {
+    registry.subtitleUnavailable = true;
+    const created = await api
+      .post('/apps')
+      .send({ url: APP_STORE_URL })
+      .expect(201);
+    const appId = (created.body as AppDetail).id;
+    registry.subtitleUnavailable = false;
+    const dispatch = jest.spyOn(app.get(AlertsDispatcher), 'dispatch');
+
+    try {
+      const refreshed = await api.post(`/apps/${appId}/refresh`).expect(200);
+
+      expect((refreshed.body as SnapshotDiffResult).changes).not.toContainEqual(
+        expect.objectContaining({ field: 'subtitle' }),
+      );
+      expect(
+        await prisma.changeEvent.count({ where: { appId, field: 'subtitle' } }),
+      ).toBe(0);
+      expect(JSON.stringify(dispatch.mock.calls)).not.toContain('subtitle');
+      const latest = await prisma.appSnapshot.findFirst({
+        where: { appId },
+        orderBy: { capturedAt: 'desc' },
+      });
+      expect(latest?.subtitle).toBe('Fixture subtitle');
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
+  it('records a subtitle added to a listing whose import read an empty one', async () => {
+    const provider = registry.get(Store.APP_STORE);
+    jest.spyOn(registry, 'get').mockReturnValueOnce({
+      ...provider,
+      getApp: (storeAppId: string) =>
+        Promise.resolve({
+          ...APP_STORE_FIXTURE,
+          storeAppId,
+          subtitle: undefined,
+          subtitleUnavailable: false,
+        }),
+    });
+    const created = await api
+      .post('/apps')
+      .send({ url: APP_STORE_URL })
+      .expect(201);
+    const appId = (created.body as AppDetail).id;
+
+    await api.post(`/apps/${appId}/refresh`).expect(200);
+
+    const event = await prisma.changeEvent.findFirst({
+      where: { appId, field: 'subtitle' },
+    });
+    expect(event).toMatchObject({ before: null, after: 'Fixture subtitle' });
+  });
+
   it('leaves a metadata change for refresh to report rather than swallowing it', async () => {
     const created = await api
       .post('/apps')
@@ -904,6 +966,37 @@ describe('AppsController (e2e)', () => {
     });
   });
 
+  it('names the home storefront when a competitor is not sold there', async () => {
+    const primary = (
+      await api
+        .post('/apps')
+        .send({ url: 'https://apps.apple.com/pk/app/fixture/id1234567890' })
+        .expect(201)
+    ).body as AppDetail;
+    registry.getAppCalls = [];
+    registry.failWith = new StoreAppNotFoundError(
+      Store.APP_STORE,
+      '1193357041',
+      'pk',
+    );
+    const before = await prisma.app.count();
+
+    const response = await api
+      .post(`/apps/${primary.id}/competitors`)
+      .send({ url: 'https://apps.apple.com/in/app/id1193357041' })
+      .expect(404);
+
+    const body = response.body as ApiErrorEnvelope;
+    expectEnvelope(body, 404, `/apps/${primary.id}/competitors`);
+    expect(body.message).toBe(
+      'The App Store has no app 1193357041 in Pakistan.',
+    );
+    expect(registry.getAppCalls).toEqual([
+      { storeAppId: '1193357041', country: 'pk' },
+    ]);
+    expect(await prisma.app.count()).toBe(before);
+  });
+
   it('says whether the app is a competitor', async () => {
     const primary = (
       await api
@@ -981,6 +1074,26 @@ describe('AppsController (e2e)', () => {
     expect(await prisma.appSnapshot.count()).toBe(1);
   });
 
+  it('answers the stored listing facts on the import answer', async () => {
+    const response = await api
+      .post('/apps')
+      .send({ url: GOOGLE_PLAY_URL })
+      .expect(201);
+    const body = response.body as AppDetail;
+
+    expect(body.latestSnapshot).toMatchObject({
+      genre: 'TOOLS',
+      genreName: null,
+      developer: null,
+      developerId: null,
+      contentRating: null,
+      releasedAt: '2021-06-01T00:00:00.000Z',
+      storeUpdatedAt: '2022-01-01T00:00:00.000Z',
+    });
+    expect(body.latestSnapshot?.description).toBe('Play fixture description');
+    expect(body.latestSnapshot?.releaseNotes).toBe('Bug fixes');
+  });
+
   it('returns a 400 envelope for an invalid url', async () => {
     const response = await api
       .post('/apps')
@@ -1005,9 +1118,30 @@ describe('AppsController (e2e)', () => {
 
     expectEnvelope(body, 502, '/apps');
     expect(body.message).toBe(
-      'The App Store did not answer. Try again in a few minutes.',
+      'The App Store answered something asobeast could not read. Try again later.',
     );
     expect(body.message).not.toContain('boom');
+  });
+
+  it('says google play could not be reached when the app id names a consent page', async () => {
+    registry.failWith = new StoreRequestError(
+      Store.GOOGLE_PLAY,
+      'getApp',
+      'HttpError: Network request to https://play.google.com/store/apps/details?id=com.asobeast.qa.consent&hl=en&gl=us failed',
+    );
+
+    const response = await api
+      .post('/apps')
+      .send({
+        url: 'https://play.google.com/store/apps/details?id=com.asobeast.qa.consent&gl=us',
+      })
+      .expect(502);
+    const body = response.body as ApiErrorEnvelope;
+
+    expectEnvelope(body, 502, '/apps');
+    expect(body.message).toBe(
+      'Google Play could not be reached. Try again in a few minutes.',
+    );
   });
 
   it('returns a 404 envelope when the store has no such app', async () => {
@@ -1238,6 +1372,36 @@ describe('AppsController (e2e)', () => {
       expect(await countOn(QUEUES.PIPELINE, JOBS.ACTIONS)).toBe(1);
     });
 
+    it.each([
+      [APP_STORE_URL, QUEUES.APP_STORE],
+      [GOOGLE_PLAY_URL, QUEUES.GPLAY],
+    ])(
+      'queues each first check of %s ahead of its first score',
+      async (url, name) => {
+        const imported = await importApp(url);
+        const waiting = await queue(name).getJobs(['wait'], 0, -1, true);
+        const positionOf = (job: string, keywordId: string): number =>
+          waiting.findIndex(
+            (queued) =>
+              queued.name === job &&
+              (queued.data as { keywordId: string }).keywordId === keywordId,
+          );
+
+        const tracked = await prisma.trackedKeyword.findMany({
+          where: { appId: imported.id, active: true },
+          select: { keywordId: true },
+        });
+        expect(tracked.length).toBeGreaterThan(0);
+
+        for (const { keywordId } of tracked) {
+          const check = positionOf(JOBS.CHECK_KEYWORD, keywordId);
+          const score = positionOf(JOBS.SCORE_KEYWORD, keywordId);
+          expect(check).toBeGreaterThanOrEqual(0);
+          expect(score).toBeGreaterThan(check);
+        }
+      },
+    );
+
     it('returns the app it already has rather than scheduling a second pass', async () => {
       const imported = await importApp(APP_STORE_URL);
       const tracked = await trackedCount(imported.id);
@@ -1262,6 +1426,26 @@ describe('AppsController (e2e)', () => {
       expect(await prisma.app.count()).toBe(1);
       expect(await trackedCount(imported.id)).toBeGreaterThan(0);
       failing.mockRestore();
+    });
+
+    it('keeps the first checks and scores when the review backfill cannot be queued', async () => {
+      const add = Reflect.get(Queue.prototype, 'add') as Queue['add'];
+      const refusing = jest
+        .spyOn(Queue.prototype, 'add')
+        .mockImplementation(function (this: Queue, name, ...rest) {
+          return name === JOBS.SYNC_REVIEWS
+            ? Promise.reject(new Error('redis is unreachable'))
+            : add.call(this, name, ...rest);
+        });
+
+      await api.post('/apps').send({ url: APP_STORE_URL }).expect(500);
+      refusing.mockRestore();
+
+      const [{ id }] = await prisma.app.findMany({ select: { id: true } });
+      const tracked = await trackedCount(id);
+      expect(tracked).toBeGreaterThan(0);
+      expect(await countOn(QUEUES.APP_STORE, JOBS.CHECK_KEYWORD)).toBe(tracked);
+      expect(await countOn(QUEUES.APP_STORE, JOBS.SCORE_KEYWORD)).toBe(tracked);
     });
 
     it('holds an action run per import until that import has its first positions', async () => {
@@ -1298,6 +1482,97 @@ describe('AppsController (e2e)', () => {
           await Promise.all(imports.map((imported) => checksOf(imported.id))),
         ),
       );
+    });
+
+    describe('the first keyword discoveries', () => {
+      const discoveryChecks = async (): Promise<Job[]> =>
+        (await queue(QUEUES.APP_STORE).getJobs(['prioritized'])).filter(
+          (job) => job.name === JOBS.DISCOVER_KEYWORD,
+        );
+
+      it('stores the listing phrases and queues their capped checks without spending', async () => {
+        registry.title = 'Focus Timer Pomodoro Study Planner Habit Tracker';
+        const planner = app.get(KeywordDiscoveryPlanner);
+        const plan = jest.spyOn(planner, 'plan');
+
+        const imported = await importApp(APP_STORE_URL);
+
+        expect(plan).toHaveBeenCalledTimes(1);
+        expect(plan).toHaveBeenCalledWith(imported.id);
+        plan.mockRestore();
+        const rows = await prisma.keywordDiscovery.findMany({
+          where: { appId: imported.id },
+          select: {
+            source: true,
+            queuedAt: true,
+            keyword: { select: { country: true } },
+          },
+        });
+        expect(new Set(rows.map(({ source }) => source))).toEqual(
+          new Set(['title', 'subtitle']),
+        );
+        expect(rows.every(({ keyword }) => keyword.country === 'us')).toBe(
+          true,
+        );
+        const checks = await discoveryChecks();
+        expect(checks.length).toBeGreaterThan(0);
+        expect(checks.length).toBeLessThanOrEqual(
+          DISCOVERY_CHECKS_PER_RUN.APP_STORE,
+        );
+        expect(
+          checks.every(
+            (job) => job.opts.priority === DEFERRED_JOB_OPTIONS.priority,
+          ),
+        ).toBe(true);
+        expect(rows.filter(({ queuedAt }) => queuedAt !== null)).toHaveLength(
+          checks.length,
+        );
+      });
+
+      it('plans nothing for an app it already has', async () => {
+        await importApp(APP_STORE_URL);
+        const planner = app.get(KeywordDiscoveryPlanner);
+        const plan = jest.spyOn(planner, 'plan');
+
+        await importApp(APP_STORE_URL);
+
+        expect(plan).not.toHaveBeenCalled();
+        plan.mockRestore();
+      });
+
+      it('discovers nothing for a competitor', async () => {
+        const primary = await importApp(APP_STORE_URL);
+        const planner = app.get(KeywordDiscoveryPlanner);
+        const plan = jest.spyOn(planner, 'plan');
+
+        const added = await api
+          .post(`/apps/${primary.id}/competitors`)
+          .send({ url: 'https://apps.apple.com/us/app/rival/id9876543210' })
+          .expect(201);
+
+        expect(plan).not.toHaveBeenCalled();
+        plan.mockRestore();
+        expect(
+          await prisma.keywordDiscovery.count({
+            where: { appId: (added.body as { id: string }).id },
+          }),
+        ).toBe(0);
+      });
+
+      it('still imports when the first discoveries cannot be planned', async () => {
+        const planner = app.get(KeywordDiscoveryPlanner);
+        const failing = jest
+          .spyOn(planner, 'plan')
+          .mockRejectedValueOnce(new Error('redis is unreachable'));
+
+        const imported = await importApp(APP_STORE_URL);
+
+        expect(failing).toHaveBeenCalledTimes(1);
+        expect(imported.id).toBeDefined();
+        expect(await prisma.app.count()).toBe(1);
+        expect(await countOn(QUEUES.PIPELINE, JOBS.ACTIONS)).toBe(1);
+        failing.mockRestore();
+      });
     });
 
     it('queues no subtitle backfill when the import read the product page', async () => {
@@ -1353,6 +1628,113 @@ describe('AppsController (e2e)', () => {
         (job) => job.name === JOBS.CHECK_KEYWORD,
       );
       expect(checks).toHaveLength(await trackedCount(imported.id));
+    });
+
+    const firstChecksMissing = async (
+      appId: string,
+      date: string,
+    ): Promise<string[]> => {
+      const queued = new Set(
+        (await jobsOn(QUEUES.APP_STORE))
+          .filter((job) => job.name === JOBS.CHECK_KEYWORD)
+          .map((job) => job.id),
+      );
+      const tracked = await prisma.trackedKeyword.findMany({
+        where: { appId, active: true },
+        select: { keywordId: true, keyword: { select: { text: true } } },
+      });
+      return tracked
+        .filter(
+          ({ keywordId }) =>
+            !queued.has(firstRunCheckJobId(appId, keywordId, date)),
+        )
+        .map(({ keyword }) => keyword.text);
+    };
+
+    it('checks the subtitle keywords a refresh tracks before the backfill lands', async () => {
+      const date = utcDateKey();
+      registry.subtitleUnavailable = true;
+      const imported = await importApp(APP_STORE_URL);
+      const [backfill] = (await jobsOn(QUEUES.APP_STORE)).filter(
+        (job) => job.name === JOBS.RESOLVE_SUBTITLE,
+      );
+      const trackedBefore = await trackedCount(imported.id);
+
+      registry.subtitleUnavailable = false;
+      await asWorkspace(app, () =>
+        app.get(ListingCaptureService).refreshListing(imported.id),
+      );
+      await asWorkspace(app, () =>
+        app
+          .get(SubtitleBackfill)
+          .resolve(backfill.data as ResolveSubtitlePayload),
+      );
+
+      expect(await trackedCount(imported.id)).toBeGreaterThan(trackedBefore);
+      expect(await firstChecksMissing(imported.id, date)).toEqual([]);
+    });
+
+    it('checks the keywords a refreshed title adds', async () => {
+      const date = utcDateKey();
+      const imported = await importApp(APP_STORE_URL);
+      const trackedBefore = await trackedCount(imported.id);
+
+      registry.title = 'Fixture App Quiz Maker';
+      await asWorkspace(app, () =>
+        app.get(ListingCaptureService).refreshListing(imported.id),
+      );
+
+      expect(await trackedCount(imported.id)).toBeGreaterThan(trackedBefore);
+      expect(await firstChecksMissing(imported.id, date)).toEqual([]);
+    });
+
+    it('checks the keywords a refresh tracked once a failed attempt is retried', async () => {
+      const date = utcDateKey();
+      const imported = await importApp(APP_STORE_URL);
+      const failing = jest
+        .spyOn(app.get(FirstPositionChecks), 'schedule')
+        .mockRejectedValueOnce(new Error('redis is unreachable'));
+
+      registry.title = 'Fixture App Quiz Maker';
+      await expect(
+        asWorkspace(app, () =>
+          app.get(ListingCaptureService).refreshListing(imported.id),
+        ),
+      ).rejects.toThrow('redis is unreachable');
+      await asWorkspace(app, () =>
+        app.get(ListingCaptureService).refreshListing(imported.id),
+      );
+
+      expect(failing).toHaveBeenCalledTimes(2);
+      failing.mockRestore();
+      expect(await firstChecksMissing(imported.id, date)).toEqual([]);
+    });
+
+    it('checks the subtitle keywords once a failed backfill attempt is retried', async () => {
+      const date = utcDateKey();
+      registry.subtitleUnavailable = true;
+      const imported = await importApp(APP_STORE_URL);
+      const [backfill] = (await jobsOn(QUEUES.APP_STORE)).filter(
+        (job) => job.name === JOBS.RESOLVE_SUBTITLE,
+      );
+      const trackedBefore = await trackedCount(imported.id);
+      const failing = jest
+        .spyOn(app.get(FirstPositionChecks), 'schedule')
+        .mockRejectedValueOnce(new Error('redis is unreachable'));
+
+      registry.subtitleUnavailable = false;
+      const resolve = () =>
+        asWorkspace(app, () =>
+          app
+            .get(SubtitleBackfill)
+            .resolve(backfill.data as ResolveSubtitlePayload),
+        );
+      await expect(resolve()).rejects.toThrow('redis is unreachable');
+      await resolve();
+
+      failing.mockRestore();
+      expect(await trackedCount(imported.id)).toBeGreaterThan(trackedBefore);
+      expect(await firstChecksMissing(imported.id, date)).toEqual([]);
     });
 
     it('fails the attempt while the product page stays unreadable', async () => {

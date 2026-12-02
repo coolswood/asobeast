@@ -32,6 +32,35 @@ import { hasNoCapacity } from "@/lib/quota-usage";
 
 export const LOCALIZATIONS_SECTION_ID = "app-localizations";
 
+export const LOCALIZATIONS_POLL_MS = 15_000;
+
+export const LOCALIZATIONS_POLL_LIMIT = 40;
+
+export const PENDING_READ_SLOW_POLL_MS = 60_000;
+
+type PolledLocalizations = Pick<
+  AppLocalizationsResult,
+  "storeImport" | "storeSync" | "pending"
+>;
+
+const awaitsFirstImport = (result: PolledLocalizations): boolean =>
+  result.storeImport === "following" &&
+  result.storeSync?.at === null &&
+  result.storeSync.error === null;
+
+export function localizationsPollInterval(
+  result: PolledLocalizations | undefined,
+  updates: number,
+): number | false {
+  if (!result) return false;
+  if (updates < LOCALIZATIONS_POLL_LIMIT) {
+    return awaitsFirstImport(result) || result.pending === true
+      ? LOCALIZATIONS_POLL_MS
+      : false;
+  }
+  return result.pending === true ? PENDING_READ_SLOW_POLL_MS : false;
+}
+
 export const READ_ROLE_LABELS: Record<LocalizationReadRole, string> = {
   default: "Default",
   additional: "Also",
@@ -168,6 +197,16 @@ export function openLocalization(
   return (
     items.find((item) => item.localization === requested)?.localization ?? ""
   );
+}
+
+export function unlistedHome(
+  result: Pick<AppLocalizationsResult, "home" | "localizations">,
+): AppStoreLocalization | null {
+  const home = result.localizations.find((item) => item.origin === "home");
+  return home &&
+    !keywordFieldLocalizations(result.home).includes(home.localization)
+    ? home.localization
+    : null;
 }
 
 export interface KeywordFieldDraft {

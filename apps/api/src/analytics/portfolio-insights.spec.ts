@@ -10,7 +10,10 @@ import {
 
 const REFERENCE = new Date('2026-07-13T00:00:00.000Z');
 const WEEK_AGO = new Date('2026-07-06T00:00:00.000Z');
+const YESTERDAY = new Date('2026-07-12T00:00:00.000Z');
 const TWO_DAYS_AGO = new Date('2026-07-11T00:00:00.000Z');
+const DAY_BEFORE_WEEK_AGO = new Date('2026-07-05T00:00:00.000Z');
+const DAY_AFTER_WEEK_AGO = new Date('2026-07-07T00:00:00.000Z');
 
 const row = (keywordId: string, rankings: Ranking[]): TrackedRow => ({
   keywordId,
@@ -59,6 +62,67 @@ const insight = (
 });
 
 describe('rankInsight', () => {
+  it('counts keywords still waiting for the reference day check at their position of the day before', () => {
+    const rows = [
+      row('a', [
+        capture(2, REFERENCE),
+        capture(2, YESTERDAY),
+        capture(2, WEEK_AGO),
+      ]),
+      row('b', [capture(6, YESTERDAY), capture(6, WEEK_AGO)]),
+      row('c', [capture(8, YESTERDAY), capture(8, WEEK_AGO)]),
+      row('d', [
+        capture(30, REFERENCE),
+        capture(30, YESTERDAY),
+        capture(30, WEEK_AGO),
+      ]),
+    ];
+
+    const result = rankInsight(rows, REFERENCE);
+
+    expect(result.rankDistribution.top10).toBe(3);
+    expect(result.top10Delta).toBe(0);
+  });
+
+  it('reads a keyword checked only the day before the baseline at that check for the top 10 too', () => {
+    const rows = [
+      row('a', [capture(3, REFERENCE), capture(4, WEEK_AGO)]),
+      row('b', [capture(2, REFERENCE), capture(5, DAY_BEFORE_WEEK_AGO)]),
+    ];
+
+    const result = rankInsight(rows, REFERENCE);
+
+    expect(result.movers.up.map((mover) => [mover.text, mover.from])).toEqual([
+      ['b', 5],
+      ['a', 4],
+    ]);
+    expect(result.movement.entered).toBe(0);
+    expect(result.top10Delta).toBe(0);
+  });
+
+  it('compares the top 10 when the baseline day itself was not checked but the next day was', () => {
+    const rows = [
+      row('a', [capture(3, REFERENCE), capture(14, DAY_AFTER_WEEK_AGO)]),
+    ];
+
+    expect(rankInsight(rows, REFERENCE).top10Delta).toBe(1);
+  });
+
+  it('prefers the check inside the range over the day before it', () => {
+    const rows = [
+      row('a', [
+        capture(3, REFERENCE),
+        capture(8, DAY_AFTER_WEEK_AGO),
+        capture(15, DAY_BEFORE_WEEK_AGO),
+      ]),
+    ];
+
+    const result = rankInsight(rows, REFERENCE);
+
+    expect(result.top10Delta).toBe(0);
+    expect(result.movers.up[0]?.from).toBe(8);
+  });
+
   it('reports zeros and no trend without a reference date', () => {
     const result = rankInsight([row('focus', [capture(3, REFERENCE)])], null);
 
@@ -70,7 +134,7 @@ describe('rankInsight', () => {
       beyond: 0,
       unranked: 1,
     });
-    expect(result.top10Delta7d).toBeNull();
+    expect(result.top10Delta).toBeNull();
     expect(result.movement).toEqual({ up: 0, down: 0, entered: 0, lost: 0 });
   });
 
@@ -81,7 +145,7 @@ describe('rankInsight', () => {
       row('pomodoro', [capture(40, REFERENCE), capture(40, WEEK_AGO)]),
     ];
 
-    expect(rankInsight(rows, REFERENCE).top10Delta7d).toBe(1);
+    expect(rankInsight(rows, REFERENCE).top10Delta).toBe(1);
   });
 
   it('reports no top 10 trend without a capture seven days earlier', () => {
@@ -89,7 +153,7 @@ describe('rankInsight', () => {
       row('focus', [capture(3, REFERENCE), capture(14, TWO_DAYS_AGO)]),
     ];
 
-    expect(rankInsight(rows, REFERENCE).top10Delta7d).toBeNull();
+    expect(rankInsight(rows, REFERENCE).top10Delta).toBeNull();
   });
 
   it('counts entered and lost keywords inside the climbers and fallers', () => {
@@ -161,8 +225,39 @@ describe('mergePortfolioMovers', () => {
         text: 'focus',
         from: 20,
         fromDepth: 200,
+        fromResultCount: null,
         to: 14,
         toDepth: 200,
+        toResultCount: null,
+      },
+    ]);
+  });
+
+  it('carries the result counts of both compared rankings', () => {
+    const merged = mergePortfolioMovers([
+      {
+        appId: 'app_1',
+        movers: {
+          up: [
+            { ...mover('focus', 6), fromResultCount: 0, toResultCount: 183 },
+          ],
+          down: [],
+        },
+      },
+    ]);
+
+    expect(merged.up).toEqual([
+      {
+        appId: 'app_1',
+        country: 'us',
+        keywordId: 'kw_focus',
+        text: 'focus',
+        from: 20,
+        fromDepth: 200,
+        fromResultCount: 0,
+        to: 14,
+        toDepth: 200,
+        toResultCount: 183,
       },
     ]);
   });

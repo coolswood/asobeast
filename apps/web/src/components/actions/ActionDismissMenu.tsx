@@ -1,5 +1,6 @@
 "use client";
 
+import type { Ref } from "react";
 import { X } from "lucide-react";
 import {
   ACTION_DISMISS_REASONS,
@@ -17,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ACTION_DISMISS_REASON_LABEL } from "./action-history";
+import { useBusyMenu } from "./use-busy-menu";
 
 type OnDismiss = (reason?: ActionDismissReason) => void;
 
@@ -36,10 +38,16 @@ function DismissItems({ onDismiss }: { onDismiss: OnDismiss }) {
   );
 }
 
-export function ActionDismissSubMenu({ onDismiss }: { onDismiss: OnDismiss }) {
+export function ActionDismissSubMenu({
+  onDismiss,
+  triggerRef,
+}: {
+  onDismiss: OnDismiss;
+  triggerRef?: Ref<HTMLDivElement>;
+}) {
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger>Dismiss</DropdownMenuSubTrigger>
+      <DropdownMenuSubTrigger ref={triggerRef}>Dismiss</DropdownMenuSubTrigger>
       <DropdownMenuSubContent>
         <DismissItems onDismiss={onDismiss} />
       </DropdownMenuSubContent>
@@ -49,20 +57,22 @@ export function ActionDismissSubMenu({ onDismiss }: { onDismiss: OnDismiss }) {
 
 export function ActionDismissMenu({
   onDismiss,
-  disabled,
+  busy,
   className,
 }: {
   onDismiss: OnDismiss;
-  disabled: boolean;
+  busy: boolean;
   className?: string;
 }) {
+  const menu = useBusyMenu(busy);
+
   return (
-    <DropdownMenu>
+    <DropdownMenu {...menu}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
           size="sm"
-          disabled={disabled}
+          aria-disabled={busy || undefined}
           data-command="dismiss"
           className={className}
         >

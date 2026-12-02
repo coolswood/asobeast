@@ -1,20 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { History, LoaderCircle, StickyNote } from "lucide-react";
-import type {
-  PlayAcquisitions,
-  ScoreProvenance,
-  ScoringConfidence,
-  ScoringSource,
-  TrackedKeywordItem,
-} from "@asobeast/shared";
+import { createContext, useContext, type ReactNode } from "react";
+import { ChartLine, LoaderCircle, StickyNote } from "lucide-react";
+import { DeltaChip } from "@/components/ui/delta-chip";
+import type { PlayAcquisitions, TrackedKeywordItem } from "@asobeast/shared";
 import { formatCheckedPosition } from "@asobeast/shared";
+import { MatchedText } from "@/components/keyword-match/MatchedText";
 import { Badge } from "@/components/ui/badge";
-import { PositionDeltaChip } from "@/components/ui/delta-chip";
-import { InfoTip } from "@/components/ui/info-tip";
-import { Meter } from "@/components/ui/meter";
-import { GradedNumber, gradeFill } from "@/components/ui/graded";
 import {
   Popover,
   PopoverContent,
@@ -25,224 +17,44 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { formatDateTime, formatMonth, formatNumber } from "@/lib/format";
-import { isChecking, staleCheckDay } from "@/lib/keyword-checks";
+import { formatDate, formatMonth, formatNumber, pluralize } from "@/lib/format";
+import { isChecking, lostPosition, staleCheckDay } from "@/lib/keyword-checks";
 import { tagsLabel, visibleTags } from "@/lib/keyword-tags";
-import { grade, gradeLabel, type GradeMetric } from "@/lib/grade";
-import { positionHoldLines } from "./position-hold";
-import { staleCheckLabel, staleCheckLine } from "./stale-check";
-import { cn } from "@/lib/utils";
+import { NoSearchTermsContext } from "./PlayInstallsTip";
+import { PositionReadout } from "./PositionReadout";
+import {
+  PositionHistoryPopover,
+  type PositionHistoryContext,
+} from "./PositionHistoryPopover";
+import { KeywordClassTag } from "./KeywordClassTag";
+import { PositionTrend } from "./PositionTrend";
+import {
+  DEFAULT_TREND_WINDOW,
+  TREND_STATE_TEXT,
+  trendChecks,
+  trendDelta,
+  trendFrame,
+  trendPeriod,
+  trendSpan,
+  type TrendSeries,
+  type TrendState,
+  type TrendWindow,
+} from "@/lib/trend-window";
+import { StaleCheckMark } from "./StaleCheckMark";
 
-const OUTDATED_SCORE_DETAIL =
-  "Scored by an older formula. It is rescored automatically; the new number replaces this one within a day.";
+function volatilityBand(value: number): { label: string; text: string } {
+  if (value < 20) return { label: "Low", text: "text-muted-foreground" };
+  if (value <= 50) return { label: "Medium", text: "text-foreground" };
+  return { label: "High", text: "text-warning" };
+}
 
-const DERIVED_SCORE_DETAIL =
-  "Calculated from popularity and difficulty when the list loaded, so it carries no stored capture time. It is the same for every app that tracks the keyword.";
-
-type ScoreMetric = Extract<
-  GradeMetric,
-  "popularity" | "difficulty" | "opportunity"
->;
-
-function ScoreButton({
-  value,
-  label,
-  metric,
-  summary,
-  emphasize,
-  children,
-}: {
-  value: number | null;
-  label: string;
-  metric: ScoreMetric;
-  summary: string;
-  emphasize?: boolean;
-  children: ReactNode;
-}) {
-  if (value === null) {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span
-            aria-label={`${label}: not scored yet`}
-            className="text-muted-foreground"
-          >
-            —
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>Not scored yet</TooltipContent>
-      </Tooltip>
-    );
-  }
-  const valueLabel = Math.round(value);
-  const graded = grade(metric, valueLabel);
-  const gradeWords = graded ? `, ${gradeLabel(graded)}` : "";
+export function CheckingMark() {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          data-grade={graded ?? undefined}
-          aria-label={`${label} ${valueLabel}${gradeWords}. ${summary}. Show scoring details`}
-          className={cn(
-            "flex w-14 flex-col items-end gap-1 rounded-sm numeric font-mono outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-            emphasize
-              ? "font-semibold text-foreground"
-              : "text-muted-foreground",
-          )}
-        >
-          {valueLabel}
-          {graded ? <Meter value={value} fill={gradeFill(graded)} /> : null}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-sm flex-col items-start gap-1.5">
-        {children}
-      </TooltipContent>
-    </Tooltip>
+    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+      <LoaderCircle aria-hidden className="size-3.5 animate-spin" />
+      <span>Checking…</span>
+    </span>
   );
-}
-
-function scoreSummary(
-  provenance: ScoreProvenance | null,
-  outdated?: boolean,
-): string {
-  if (outdated) {
-    return "Older formula";
-  }
-  return provenance
-    ? `${SCORING_CONFIDENCE_LABELS[provenance.confidence]} confidence`
-    : "Legacy score";
-}
-
-export function ScoreCell({
-  value,
-  label,
-  metric,
-  provenance,
-  details,
-  outdated,
-  emphasize,
-}: {
-  value: number | null;
-  label: string;
-  metric: ScoreMetric;
-  provenance: ScoreProvenance | null;
-  details?: string[];
-  outdated?: boolean;
-  emphasize?: boolean;
-}) {
-  return (
-    <ScoreButton
-      value={value}
-      label={label}
-      metric={metric}
-      emphasize={emphasize}
-      summary={scoreSummary(provenance, outdated)}
-    >
-      {outdated ? <span>{OUTDATED_SCORE_DETAIL}</span> : null}
-      {details && details.length > 0 ? (
-        <ul className="flex flex-col gap-1">
-          {details.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      ) : null}
-      <ScoreProvenanceDetails provenance={provenance} />
-    </ScoreButton>
-  );
-}
-
-export function DerivedScoreCell({
-  value,
-  label,
-  metric,
-  emphasize,
-}: {
-  value: number | null;
-  label: string;
-  metric: ScoreMetric;
-  emphasize?: boolean;
-}) {
-  return (
-    <ScoreButton
-      value={value}
-      label={label}
-      metric={metric}
-      emphasize={emphasize}
-      summary="Derived score"
-    >
-      <span>{DERIVED_SCORE_DETAIL}</span>
-    </ScoreButton>
-  );
-}
-
-export const SCORING_SOURCE_LABELS: Record<ScoringSource, string> = {
-  APPLE_SUGGEST_SEARCH: "Apple suggest and search",
-  GOOGLE_PLAY_PREFIX_SEARCH: "Google Play prefix suggest and search",
-  APPLE_SUGGEST_REACH: "App Store suggest reach",
-  GOOGLE_PLAY_SUGGEST_REACH: "Google Play suggest reach",
-  APPLE_ADS_POPULARITY: "Apple Ads search popularity",
-  APPLE_SEARCH_SIGNALS: "App Store search signals",
-};
-
-export const SCORING_CONFIDENCE_LABELS: Record<ScoringConfidence, string> = {
-  LOW: "Low",
-  MEDIUM: "Medium",
-  HIGH: "High",
-};
-
-function capturedAtLabel(value: string): string {
-  return Number.isNaN(new Date(value).getTime())
-    ? "Capture time unavailable"
-    : formatDateTime(value);
-}
-
-function ScoreProvenanceDetails({
-  provenance,
-}: {
-  provenance: ScoreProvenance | null;
-}) {
-  if (!provenance) {
-    return <span>Legacy score — provenance unavailable</span>;
-  }
-  const confidence = SCORING_CONFIDENCE_LABELS[provenance.confidence];
-  return (
-    <>
-      <span>{SCORING_SOURCE_LABELS[provenance.source]}</span>
-      <span>Formula {provenance.formulaVersion}</span>
-      <span>{capturedAtLabel(provenance.capturedAt)}</span>
-      <Badge variant="secondary">{confidence} confidence</Badge>
-      <span className="max-w-xs text-background">
-        Confidence measures input completeness, not ranking accuracy.
-      </span>
-    </>
-  );
-}
-
-function volatilityBand(value: number): {
-  label: string;
-  text: string;
-  dot: string;
-} {
-  if (value < 20) {
-    return {
-      label: "Low",
-      text: "text-muted-foreground",
-      dot: "bg-muted-foreground/60",
-    };
-  }
-  if (value <= 50) {
-    return {
-      label: "Medium",
-      text: "text-warning",
-      dot: "bg-warning",
-    };
-  }
-  return {
-    label: "High",
-    text: "text-signal-down",
-    dot: "bg-signal-down",
-  };
 }
 
 export function PositionCell({
@@ -255,17 +67,14 @@ export function PositionCell({
   const label = formatCheckedPosition(
     keyword.latestPosition,
     keyword.latestDepth,
+    keyword.latestResultCount,
   );
   if (label === null && isChecking(keyword)) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span
-            aria-label="Position: checking"
-            className="inline-flex items-center gap-1.5 text-muted-foreground"
-          >
-            <LoaderCircle aria-hidden className="size-3.5 animate-spin" />
-            Checking…
+          <span aria-label="Position: checking" className="inline-flex">
+            <CheckingMark />
           </span>
         </TooltipTrigger>
         <TooltipContent>
@@ -291,44 +100,82 @@ export function PositionCell({
     );
   }
   const staleOn = staleCheckDay(keyword, today);
-  const position = (
-    <span className="numeric font-mono inline-flex items-center gap-1.5">
-      {keyword.latestPosition === null ? (
-        <span className="text-muted-foreground">{label}</span>
-      ) : (
-        <GradedNumber
-          value={label}
-          grade={grade("position", keyword.latestPosition)}
-          label="Position"
-        />
-      )}
-      <PositionDeltaChip
-        value={staleOn === null ? keyword.positionDelta1d : null}
-      />
-    </span>
-  );
-  const facts = [
-    ...(staleOn === null ? [] : [staleCheckLine(staleOn)]),
-    ...positionHoldLines(keyword),
-  ];
-  if (facts.length === 0) {
-    return position;
-  }
-  const factsLabel = `Position facts: ${keyword.text}`;
   return (
     <span className="inline-flex items-center gap-1">
-      {position}
-      <InfoTip
-        label={
-          staleOn === null
-            ? factsLabel
-            : `${factsLabel}, ${staleCheckLabel(staleOn)}`
-        }
-        title="Position facts"
-        summary={facts.join(" · ")}
-        icon={staleOn === null ? undefined : History}
+      <PositionReadout
+        keyword={keyword}
+        label={label}
+        staleOn={staleOn}
+        lost={lostPosition(keyword)}
+        chip
       />
+      {staleOn === null ? null : <StaleCheckMark day={staleOn} />}
     </span>
+  );
+}
+
+export function TrendHeading({ trendWindow }: { trendWindow: TrendWindow }) {
+  const prefixClass =
+    trendWindow === DEFAULT_TREND_WINDOW ? undefined : "keywords-tight:hidden";
+  return (
+    <span>
+      <span className={prefixClass}>Last </span>
+      <span>{trendSpan(trendWindow)}</span>
+    </span>
+  );
+}
+
+export function TrendCell({
+  keyword,
+  today,
+  history,
+  trendWindow,
+  series,
+  state = "ready",
+}: {
+  keyword: TrackedKeywordItem;
+  today: string;
+  history: PositionHistoryContext;
+  trendWindow: TrendWindow;
+  series: TrendSeries | undefined;
+  state?: TrendState;
+}) {
+  const label = formatCheckedPosition(
+    keyword.latestPosition,
+    keyword.latestDepth,
+    keyword.latestResultCount,
+  );
+  const trend =
+    state !== "ready" ? (
+      <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground">
+        {TREND_STATE_TEXT[state]}
+      </span>
+    ) : (
+      <>
+        <PositionTrend
+          checks={trendChecks(keyword, trendWindow, series)}
+          frame={trendFrame(trendWindow, today)}
+          checked={label !== null}
+        />
+        <DeltaChip
+          value={trendDelta(keyword, trendWindow, series)}
+          period={trendPeriod(trendWindow)}
+          className={keyword.active ? undefined : "text-muted-foreground"}
+        />
+      </>
+    );
+  if (label === null) {
+    return <span className="inline-flex items-center gap-2">{trend}</span>;
+  }
+  return (
+    <PositionHistoryPopover
+      keyword={keyword}
+      label={label}
+      staleOn={staleCheckDay(keyword, today)}
+      {...history}
+    >
+      {trend}
+    </PositionHistoryPopover>
   );
 }
 
@@ -346,15 +193,11 @@ export function VolatilityCell({ value }: { value: number | null }) {
   const band = volatilityBand(value);
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-1.5 text-sm font-medium",
-        band.text,
-      )}
+      className="inline-flex items-center justify-end gap-1.5"
       aria-label={`${band.label} volatility, ${value} out of 100`}
     >
-      <span className={cn("size-2 rounded-full", band.dot)} aria-hidden />
-      {band.label}
-      <span className="numeric font-mono text-xs text-muted-foreground">
+      <span className={band.text}>{band.label}</span>
+      <span className="numeric w-6 text-right text-muted-foreground">
         {value}
       </span>
     </span>
@@ -366,18 +209,17 @@ export function PlayAcquisitionsCell({
 }: {
   value: PlayAcquisitions | null;
 }) {
+  const noSearchTermsStatement = useContext(NoSearchTermsContext);
   if (!value) {
+    const message = noSearchTermsStatement ?? "No Play Console data";
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span
-            className="text-muted-foreground"
-            aria-label="No Play Console data"
-          >
+          <span className="text-muted-foreground" aria-label={message}>
             —
           </span>
         </TooltipTrigger>
-        <TooltipContent>No Play Console data</TooltipContent>
+        <TooltipContent>{message}</TooltipContent>
       </Tooltip>
     );
   }
@@ -388,21 +230,21 @@ export function PlayAcquisitionsCell({
     <Tooltip>
       <TooltipTrigger asChild>
         <span
-          className="numeric font-mono text-sm whitespace-nowrap"
+          className="numeric whitespace-nowrap"
           aria-label={`${acquisitions} acquisitions from ${visitors} store listing visitors in ${month}`}
         >
-          {acquisitions}
-          <span className="text-muted-foreground"> · {visitors}</span>
+          <span>{acquisitions}</span>
+          <span className="text-muted-foreground">{` · ${visitors}`}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent>
-        Store listing acquisitions and visitors from this search term in {month}
+        {`Store listing acquisitions and visitors from this search term in ${month}`}
       </TooltipContent>
     </Tooltip>
   );
 }
 
-export function TagBadges({ tags }: { tags: readonly string[] }) {
+export function TagList({ tags }: { tags: readonly string[] }) {
   if (tags.length === 0) return null;
   const { shown, hidden } = visibleTags(tags);
   const label = tagsLabel(tags);
@@ -411,16 +253,12 @@ export function TagBadges({ tags }: { tags: readonly string[] }) {
       role="group"
       aria-label={label}
       title={label}
-      className="flex items-center gap-1 whitespace-nowrap"
+      className="flex items-center gap-1 whitespace-nowrap text-muted-foreground"
     >
-      {shown.map((tag) => (
-        <Badge key={tag} variant="outline" aria-hidden>
-          {tag}
-        </Badge>
-      ))}
+      <span aria-hidden>{shown.join(", ")}</span>
       {hidden > 0 ? (
-        <span aria-hidden className="text-caption text-muted-foreground">
-          +{hidden}
+        <span aria-hidden className="text-caption text-faint-foreground">
+          {`+${hidden}`}
         </span>
       ) : null}
     </span>
@@ -448,4 +286,132 @@ export function NoteButton({ note }: { note: string }) {
       </PopoverContent>
     </Popover>
   );
+}
+
+export const ListingMarksContext = createContext(true);
+
+export const ChartedKeywordsContext = createContext<ReadonlySet<string>>(
+  new Set(),
+);
+
+export const KeywordSheetContext = createContext<
+  ((keywordId: string) => void) | null
+>(null);
+
+const KEYWORD_OPENER =
+  "relative min-w-0 rounded-sm text-left underline decoration-transparent underline-offset-4 outline-none transition-colors after:absolute after:inset-x-0 after:-inset-y-3 hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring";
+
+function KeywordName({
+  keyword,
+  children,
+}: {
+  keyword: TrackedKeywordItem;
+  children: ReactNode;
+}) {
+  const openSheet = useContext(KeywordSheetContext);
+  if (!openSheet) {
+    return (
+      <span title={keyword.text} className="truncate">
+        {children}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      title={keyword.text}
+      data-keyword-sheet={keyword.keywordId}
+      className={KEYWORD_OPENER}
+      onClick={() => openSheet(keyword.keywordId)}
+    >
+      <span className="block truncate">{children}</span>
+    </button>
+  );
+}
+
+export function KeywordCell({ keyword }: { keyword: TrackedKeywordItem }) {
+  const marks = useContext(ListingMarksContext);
+  const onChart = useContext(ChartedKeywordsContext).has(keyword.keywordId);
+  return (
+    <span className="flex max-w-40 items-center gap-2 font-medium md:max-w-72 md:keywords-snug:max-w-52 md:keywords-cramped:max-w-44">
+      <KeywordName keyword={keyword}>
+        <MatchedText
+          segments={marks ? keyword.matchedIn : null}
+          fallback={keyword.text}
+        />
+        {onChart ? <span className="sr-only">, on the chart</span> : null}
+      </KeywordName>
+      {onChart ? (
+        <ChartLine
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+      ) : null}
+      <KeywordClassTag
+        keywordClass={keyword.keywordClass}
+        source={keyword.keywordClassSource}
+      />
+      {keyword.note ? <NoteButton note={keyword.note} /> : null}
+      {!keyword.active ? (
+        <Badge variant="secondary" className="shrink-0">
+          Paused
+        </Badge>
+      ) : null}
+    </span>
+  );
+}
+
+export function AddedCell({ trackedAt }: { trackedAt: string | null }) {
+  if (trackedAt === null) {
+    return (
+      <span className="text-muted-foreground" aria-label="Added: unknown">
+        —
+      </span>
+    );
+  }
+  return (
+    <time dateTime={trackedAt} className="numeric whitespace-nowrap">
+      {formatDate(trackedAt)}
+    </time>
+  );
+}
+
+export function CompetitorsInTop10Cell({ value }: { value: number | null }) {
+  if (value === null) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            className="text-muted-foreground"
+            aria-label="Competitors in top 10: not available"
+          >
+            —
+          </span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs">
+          No competitors tracked, or no top 10 snapshot from today or yesterday
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+  return (
+    <span
+      className="numeric"
+      aria-label={`${pluralize(value, "competitor")} in the top 10`}
+    >
+      {value}
+    </span>
+  );
+}
+
+export function RevealCell({ label }: { label: string | null }) {
+  if (label === null) {
+    return (
+      <span className="text-muted-foreground">
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">Reveal: not available</span>
+      </span>
+    );
+  }
+  return <span className="numeric">{label}</span>;
 }

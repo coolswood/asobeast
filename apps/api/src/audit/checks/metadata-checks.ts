@@ -27,7 +27,7 @@ import {
   KEYWORDS_UNLOCK,
   lintContext,
   lintScore,
-  priorityKeywords,
+  listingTargets,
   quoteList,
   RubricCheck,
   TITLE_FULL_CHARS,
@@ -97,19 +97,15 @@ const KEYWORD_FIELD_FIXES: Readonly<Record<string, string>> = Object.freeze({
     'Spaces after commas spend characters Apple does not index.',
 });
 
-const coveredAnywhere = (context: AuditContext, phrase: string): boolean =>
-  [context.title, context.subtitle ?? '', context.summary ?? ''].some((field) =>
-    coversPhrase(field, phrase),
-  );
+const uncoveredTargets = (context: AuditContext): AuditKeyword[] =>
+  listingTargets(context.keywords).filter((keyword) => keyword.uncovered);
 
 const candidateKeyword = (
   context: AuditContext,
   unused: number,
 ): AuditKeyword | null =>
-  priorityKeywords(context.keywords).find(
-    (keyword) =>
-      !coveredAnywhere(context, keyword.text) &&
-      countChars(keyword.text) + 1 <= unused,
+  uncoveredTargets(context).find(
+    (keyword) => countChars(keyword.text) + 1 <= unused,
   ) ?? null;
 
 const lengthAdvice = (
@@ -146,7 +142,7 @@ const policyAdvice = (
 };
 
 export const titleChecks = (context: AuditContext): RubricCheck[] => {
-  const primary = priorityKeywords(context.keywords).filter(
+  const primary = listingTargets(context.keywords).filter(
     (keyword) => keyword.bucket === 'primary',
   );
   const match = bestTitleMatch(context.title, primary);
@@ -224,7 +220,7 @@ export const subtitleChecks = (context: AuditContext): RubricCheck[] => {
   const subtitle = context.subtitle ?? '';
   const empty = subtitle.trim().length === 0;
   const chars = countChars(subtitle);
-  const outsideTitle = priorityKeywords(context.keywords)
+  const outsideTitle = listingTargets(context.keywords)
     .filter((keyword) => !coversPhrase(context.title, keyword.text))
     .slice(0, SUBTITLE_COVERAGE_SAMPLE);
   const covered = outsideTitle.filter((keyword) =>
@@ -332,11 +328,7 @@ export const keywordFieldChecks = (context: AuditContext): RubricCheck[] => {
   const hygiene = policyIssues(
     lintKeywordField(field, lintContext(context), KEYWORD_FIELD_CHAR_LIMIT),
   );
-  const candidates = priorityKeywords(context.keywords).filter(
-    (keyword) =>
-      !coversPhrase(field, keyword.text) &&
-      !coveredAnywhere(context, keyword.text),
-  );
+  const candidates = uncoveredTargets(context);
   const rated = context.keywords.filter(
     (keyword) =>
       keyword.source === KeywordSource.KEYWORD_FIELD && keyword.relevance > 0,
@@ -498,7 +490,7 @@ const coverageShareScore = (share: number): number =>
   round1((share / 0.25) * 4);
 
 const descriptionKeywordChecks = (context: AuditContext): RubricCheck[] => {
-  const priority = priorityKeywords(context.keywords);
+  const priority = listingTargets(context.keywords);
   const sample = priority.slice(0, DESCRIPTION_COVERAGE_SAMPLE);
   const missing = sample.filter(
     (keyword) => !coversPhrase(context.description, keyword.text),
@@ -640,7 +632,7 @@ export const shortDescriptionChecks = (
   const summary = context.summary ?? '';
   const empty = summary.trim().length === 0;
   const summaryChars = countChars(summary);
-  const priority = priorityKeywords(context.keywords).slice(0, COVERAGE_SAMPLE);
+  const priority = listingTargets(context.keywords).slice(0, COVERAGE_SAMPLE);
   const missing = priority.filter(
     (keyword) => !coversPhrase(summary, keyword.text),
   );

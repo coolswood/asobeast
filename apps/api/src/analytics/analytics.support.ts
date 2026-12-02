@@ -5,22 +5,38 @@ import {
   VisibilityPoint,
 } from '@asobeast/shared';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CheckLookup,
+  currentCheckIn,
+  hasBaseline,
+  keywordOn,
+  keywordsAtBaseline,
+  keywordsNow,
+} from './baseline';
+import {
+  addDays,
+  DAY_MS,
+  isSameDay,
+  Metric,
+  metricAt,
+  positionAt,
+  Ranking,
+  toDateKey,
+} from './days';
 
-export const DAY_MS = 24 * 60 * 60 * 1000;
+export {
+  addDays,
+  DAY_MS,
+  metricAt,
+  positionAt,
+  rankingAt,
+  startOfUtcDay,
+  toDateKey,
+  utcToday,
+} from './days';
+export type { Metric, Ranking } from './days';
+
 const SPARKLINE_WINDOW_DAYS = 30;
-
-export interface Metric {
-  traffic: number | null;
-  difficulty: number | null;
-  date: Date;
-  formulaVersion?: string | null;
-}
-
-export interface Ranking {
-  position: number | null;
-  date: Date;
-  depth: number;
-}
 
 export interface TrackedRow {
   keywordId: string;
@@ -54,31 +70,10 @@ export interface GroupAggregate extends AppGroupRef {
   members: KeywordWindow[];
 }
 
-export const addDays = (date: Date, days: number): Date =>
-  new Date(date.getTime() + days * DAY_MS);
-
-export const startOfUtcDay = (date: Date): Date =>
-  new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-  );
-
-export const utcToday = (): Date => startOfUtcDay(new Date());
-
-export const toDateKey = (date: Date): string =>
-  date.toISOString().slice(0, 10);
-
-const isSameDay = (a: Date, b: Date): boolean => a.getTime() === b.getTime();
-
-export const rankingAt = (rankings: Ranking[], date: Date): Ranking | null =>
-  rankings.find((ranking) => isSameDay(ranking.date, date)) ?? null;
-
-export const positionAt = (rankings: Ranking[], date: Date): number | null =>
-  rankingAt(rankings, date)?.position ?? null;
-
-export const metricAt = (metrics: Metric[], date: Date): Metric | null =>
-  metrics.find((metric) => metric.date.getTime() <= date.getTime()) ?? null;
-
-const keywordsAt = (rows: TrackedRow[], date: Date): VisibilityKeyword[] =>
+export const keywordsAt = (
+  rows: TrackedRow[],
+  date: Date,
+): VisibilityKeyword[] =>
   rows.map((row) => ({
     traffic: metricAt(row.keyword.metrics, date)?.traffic ?? null,
     position: positionAt(row.keyword.rankings, date),
@@ -99,10 +94,12 @@ export function delta(
   days: number,
 ): number | null {
   const past = addDays(referenceDate, -days);
-  if (!capturedOn(rows, past)) {
+  if (!hasBaseline(rows, past)) {
     return null;
   }
-  return Math.round((current - visibilityAt(rows, past)) * 10) / 10;
+  return (
+    Math.round((current - visibility(keywordsAtBaseline(rows, past))) * 10) / 10
+  );
 }
 
 export function windowVisibility(
@@ -112,47 +109,80 @@ export function windowVisibility(
   if (!referenceDate) {
     return { current: 0, delta7d: null };
   }
-  const current = visibilityAt(rows, referenceDate);
+  const current = visibility(keywordsNow(rows, referenceDate));
   return { current, delta7d: delta(rows, referenceDate, current, 7) };
 }
 
-export function visibilityPoints(rows: TrackedRow[]): VisibilityPoint[] {
+const lookupOf = (row: TrackedRow): CheckLookup => {
+  const byDay = new Map(
+    row.keyword.rankings.map((ranking) => [ranking.date.getTime(), ranking]),
+  );
+  return (date) => byDay.get(date.getTime()) ?? null;
+};
+
+export function visibilityPoints(
+  rows: TrackedRow[],
+  reference: Date | null,
+): VisibilityPoint[] {
+  const lookups = rows.map(lookupOf);
   const dates = new Set<number>();
   for (const row of rows) {
     for (const ranking of row.keyword.rankings) {
       dates.add(ranking.date.getTime());
     }
   }
+  const current = reference?.getTime();
   return [...dates]
     .sort((a, b) => a - b)
     .map((time) => {
       const date = new Date(time);
-      return { date: toDateKey(date), visibility: visibilityAt(rows, date) };
+      const keywords = rows.map((row, index) => {
+        const lookup = lookups[index];
+        const check =
+          time === current ? currentCheckIn(lookup, date) : lookup(date);
+        return keywordOn(row, check, date);
+      });
+      return { date: toDateKey(date), visibility: visibility(keywords) };
     });
 }
+
+interface ReferencedWindow extends KeywordWindow {
+  referenceDate: Date;
+}
+
+const isReferenced = (member: KeywordWindow): member is ReferencedWindow =>
+  member.referenceDate !== null;
 
 const groupKeywordsAt = (
   members: KeywordWindow[],
   offsetDays: number,
 ): VisibilityKeyword[] =>
-  members.flatMap((member) => {
-    if (!member.referenceDate) {
-      return [];
-    }
-    return keywordsAt(member.rows, addDays(member.referenceDate, offsetDays));
-  });
+  members
+    .filter(isReferenced)
+    .flatMap((member) =>
+      keywordsAt(member.rows, addDays(member.referenceDate, offsetDays)),
+    );
+
+const groupKeywordsNow = (members: KeywordWindow[]): VisibilityKeyword[] =>
+  members
+    .filter(isReferenced)
+    .flatMap((member) => keywordsNow(member.rows, member.referenceDate));
 
 function groupDelta(members: KeywordWindow[], days: number): number | null {
-  const comparable = members.filter(
-    (member) =>
-      member.referenceDate !== null &&
-      capturedOn(member.rows, addDays(member.referenceDate, -days)),
-  );
+  const startOf = (member: ReferencedWindow) =>
+    addDays(member.referenceDate, -days);
+  const comparable = members
+    .filter(isReferenced)
+    .filter((member) => hasBaseline(member.rows, startOf(member)));
   if (comparable.length === 0) {
     return null;
   }
-  const current = visibility(groupKeywordsAt(comparable, 0));
-  const past = visibility(groupKeywordsAt(comparable, -days));
+  const current = visibility(groupKeywordsNow(comparable));
+  const past = visibility(
+    comparable.flatMap((member) =>
+      keywordsAtBaseline(member.rows, startOf(member)),
+    ),
+  );
   return Math.round((current - past) * 10) / 10;
 }
 
@@ -161,7 +191,7 @@ export function groupVisibility(members: KeywordWindow[]): {
   delta7d: number | null;
 } {
   return {
-    current: visibility(groupKeywordsAt(members, 0)),
+    current: visibility(groupKeywordsNow(members)),
     delta7d: groupDelta(members, 7),
   };
 }
@@ -201,7 +231,11 @@ export function groupVisibilityPoints(
       );
       return {
         date: toDateKey(addDays(latestReference, offsetDays)),
-        visibility: visibility(groupKeywordsAt(captured, offsetDays)),
+        visibility: visibility(
+          offsetDays === 0
+            ? groupKeywordsNow(captured)
+            : groupKeywordsAt(captured, offsetDays),
+        ),
       };
     });
 }
@@ -259,6 +293,7 @@ export async function trackedRows(
   { appId, country }: TrackedScope,
   windowStart: Date | null,
   window: Date | null,
+  metricRows?: number,
 ): Promise<TrackedRow[]> {
   return prisma.trackedKeyword.findMany({
     where: { appId, active: true, ...inMarket(country) },
@@ -274,6 +309,7 @@ export async function trackedRows(
           metrics: {
             where: window ? { date: { lte: window } } : undefined,
             orderBy: { date: 'desc' },
+            take: metricRows,
             select: {
               traffic: true,
               difficulty: true,
@@ -289,7 +325,12 @@ export async function trackedRows(
                 : {}),
             },
             orderBy: { date: 'desc' },
-            select: { position: true, date: true, depth: true },
+            select: {
+              position: true,
+              date: true,
+              depth: true,
+              resultCount: true,
+            },
           },
         },
       },
@@ -297,15 +338,27 @@ export async function trackedRows(
   });
 }
 
+export const rankingsSince = (rows: TrackedRow[], from: Date): TrackedRow[] =>
+  rows.map((row) => ({
+    ...row,
+    keyword: {
+      ...row.keyword,
+      rankings: row.keyword.rankings.filter(
+        (ranking) => ranking.date.getTime() >= from.getTime(),
+      ),
+    },
+  }));
+
 export async function keywordWindow(
   prisma: PrismaService,
   scope: TrackedScope,
   days: number,
+  metricRows?: number,
 ): Promise<KeywordWindow> {
   const reference = await referenceDate(prisma, scope);
   const windowStart = reference ? addDays(reference, -days) : null;
   return {
-    rows: await trackedRows(prisma, scope, windowStart, reference),
+    rows: await trackedRows(prisma, scope, windowStart, reference, metricRows),
     referenceDate: reference,
   };
 }

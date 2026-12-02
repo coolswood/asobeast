@@ -34,17 +34,35 @@ export type ReportRow =
     };
 
 export const REPORT_GROUP_KINDS = [
+  'availability',
   'rankDrops',
   'rankImprovements',
   'milestones',
   'firstRankings',
   'overtakes',
+  'chartMoves',
   'serpEntrants',
   'changes',
+  'ratingDrops',
   'negativeReviews',
+  'newReviews',
+  'reviewSpikes',
   'actions',
 ] as const;
 export type ReportGroupKind = (typeof REPORT_GROUP_KINDS)[number];
+
+export const MOVES_PER_APP = 5;
+
+const RANK_MOVE_KINDS: ReadonlySet<ReportGroupKind> = new Set([
+  'rankDrops',
+  'rankImprovements',
+  'milestones',
+  'firstRankings',
+  'overtakes',
+]);
+
+export const isRankMoveGroup = (kind: ReportGroupKind): boolean =>
+  RANK_MOVE_KINDS.has(kind);
 
 export interface ReportGroup {
   kind: ReportGroupKind;

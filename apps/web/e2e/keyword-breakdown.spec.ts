@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { contrastViolations, THEMES } from "./contrast-check.mts";
 import { missingDescriptionIds } from "./described-by.mts";
 import { hydrated } from "./hydrated.mts";
+import { NO_APPS_COOKIE } from "./fixtures.mts";
 import { seedCookies } from "./routes.mts";
 import { expect, test } from "./session.mts";
 
@@ -34,6 +35,35 @@ test("pressing a keyword opens its breakdown", async ({ page }) => {
   await expect(sheet(page)).toHaveAccessibleDescription(
     /pomodoro.*United States/,
   );
+});
+
+test("an offline browser reads a notice in the sheet, then the breakdown", async ({
+  page,
+  context,
+}) => {
+  await page.goto(PAGE);
+  await page.waitForLoadState("networkidle");
+  const opener = await hydrated(keywordButton(page, "United States"));
+
+  await context.setOffline(true);
+  await opener.click();
+
+  await expect(sheet(page).getByRole("status")).toHaveText(
+    "You are offline. The breakdown loads when the connection is back.",
+  );
+  await expect(sheet(page)).toHaveAccessibleDescription(
+    "Each app's listing judged against one tracked keyword.",
+  );
+  await expect(sheet(page).getByRole("button", { name: "Retry" })).toHaveCount(
+    0,
+  );
+  await context.setOffline(false);
+  await expect(card(page, /Rival Focus/)).toBeVisible();
+  await expect(
+    sheet(page).getByText(
+      "You are offline. The breakdown loads when the connection is back.",
+    ),
+  ).toHaveCount(0);
 });
 
 test("the breakdown is described only by elements it renders", async ({
@@ -89,6 +119,17 @@ test("never checked and not found read as such", async ({ page }) => {
   await expect(card(page, /Rival Focus/)).toContainText(
     "may rank through its private keyword field",
   );
+});
+
+test("a ranking whose search listed nothing reads No apps", async ({
+  page,
+  context,
+}) => {
+  await seedCookies(context, { [NO_APPS_COOKIE]: "1" });
+  await page.goto(`${PAGE}?keyword=kw-4`);
+
+  await expect(card(page, /Focus Timer/)).toContainText("No apps");
+  await expect(card(page, /Focus Timer/)).not.toContainText(">200");
 });
 
 test("a competitor with only some of the words is not told it shows no match", async ({

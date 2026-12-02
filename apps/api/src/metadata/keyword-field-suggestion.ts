@@ -3,25 +3,26 @@ import {
   KEYWORD_FIELD_CHAR_LIMIT,
   KeywordCoverageRow,
   KeywordFieldSuggestion,
+  isPluralOf,
   keywordFieldChars,
   packKeywordField,
   tokenize,
   TrackedKeywordItem,
 } from '@asobeast/shared';
-
-const singular = (word: string): string =>
-  word.length > 3 && word.endsWith('s') && !word.endsWith('ss')
-    ? word.slice(0, -1)
-    : word;
+import { fitsOwnListing } from '../keywords/keyword-class';
 
 const candidateText = (
   text: string,
   localization: AppStoreLocalization | undefined,
+  trackedWords: readonly string[],
 ): string => {
   const words = tokenize(text);
   return (
     localization === undefined || localization.startsWith('en')
-      ? words.map(singular)
+      ? words.map(
+          (word) =>
+            trackedWords.find((singular) => isPluralOf(word, singular)) ?? word,
+        )
       : words
   ).join(' ');
 };
@@ -31,13 +32,17 @@ export function suggestKeywordField(
   coverage: KeywordCoverageRow[],
   localization: AppStoreLocalization | undefined,
 ): KeywordFieldSuggestion {
+  const eligible = tracked.filter((item) => fitsOwnListing(item.keywordClass));
+  const trackedWords = [
+    ...new Set(eligible.flatMap((item) => tokenize(item.text))),
+  ];
   const uncovered = new Set(
     coverage.filter((row) => row.uncovered).map((row) => row.keywordId),
   );
-  const candidates = tracked
+  const candidates = eligible
     .filter((item) => uncovered.has(item.keywordId))
     .map((item) => ({
-      text: candidateText(item.text, localization),
+      text: candidateText(item.text, localization, trackedWords),
       score: (item.volume ?? 0) * (item.relevance ?? 0),
     }))
     .sort((a, b) => b.score - a.score);

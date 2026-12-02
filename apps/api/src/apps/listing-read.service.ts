@@ -8,7 +8,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { toAppDetail, toListingMarkets, withTracking } from './apps.mapper';
 import { shippedLocalizations } from './shipped-localizations';
-import { EVERY_LISTING, latestListingIn } from './listing';
+import {
+  EVERY_LISTING,
+  latestListingIn,
+  listingIn,
+  storedLocalization,
+} from './listing';
+import { NewestRating, withRatings } from './market-ratings';
 import { missingListing } from './missing-listing';
 
 export type AppWithListings = Prisma.AppGetPayload<{
@@ -22,7 +28,7 @@ export class ListingReadService {
   async markets(id: string): Promise<ListingMarket[]> {
     const app = await this.prisma.app.findFirst({
       where: { id },
-      select: { country: true, primaryAppId: true },
+      select: { country: true, defaultLocalization: true, primaryAppId: true },
     });
     if (!app) {
       throw new NotFoundException(`App ${id} not found`);
@@ -38,12 +44,39 @@ export class ListingReadService {
         select: { country: true },
         distinct: ['country'],
       }),
-      shippedLocalizations(this.prisma, { id, country: app.country }),
+      shippedLocalizations(this.prisma, { id, ...app }),
     ]);
-    return withTracking(
-      toListingMarkets(app.country, rows, shipped),
+    const listed = withTracking(
+      toListingMarkets(app, rows, shipped),
       new Set(keywords.map((keyword) => keyword.country)),
     );
+    return withRatings(
+      listed,
+      await this.newestRatings(id, app.country, listed),
+      app.country,
+    );
+  }
+
+  private newestRatings(
+    appId: string,
+    home: string,
+    markets: readonly ListingMarket[],
+  ): Promise<NewestRating[]> {
+    const captured = markets.flatMap(({ country, capturedAt }) =>
+      capturedAt === null
+        ? []
+        : [{ country, capturedAt: new Date(capturedAt) }],
+    );
+    return this.prisma.appSnapshot.findMany({
+      where: {
+        appId,
+        OR: captured.map(({ country, capturedAt }) => ({
+          ...listingIn(home, country),
+          capturedAt,
+        })),
+      },
+      select: { country: true, ratingAvg: true, ratingCount: true },
+    });
   }
 
   async marketDetail(
@@ -51,10 +84,11 @@ export class ListingReadService {
     market: string,
     localization: AppStoreLocalization | null = null,
   ): Promise<AppDetail> {
+    const stored = storedLocalization(app, market, localization);
     const loaded = await this.prisma.app.findFirst({
       where: { id: app.id },
       select: {
-        snapshots: latestListingIn(app.country, market, localization),
+        snapshots: latestListingIn(app.country, market, stored),
         competitors: {
           select: { id: true, snapshots: latestListingIn(app.country, market) },
         },
@@ -62,7 +96,7 @@ export class ListingReadService {
     });
     const own = loaded?.snapshots[0];
     if (!loaded || !own) {
-      throw missingListing(market, localization);
+      throw missingListing(market, stored);
     }
     const latest = new Map(
       loaded.competitors.map((rival) => [rival.id, rival.snapshots]),

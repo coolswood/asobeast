@@ -9,6 +9,7 @@ describe('PortfolioService.portfolio', () => {
   const trackedFindMany = jest.fn();
   const trackedGroupBy = jest.fn();
   const changeEventFindMany = jest.fn();
+  const discoveryGroupBy = jest.fn();
 
   beforeEach(async () => {
     appFindMany.mockReset();
@@ -16,6 +17,7 @@ describe('PortfolioService.portfolio', () => {
     trackedFindMany.mockReset();
     trackedGroupBy.mockReset().mockResolvedValue([]);
     changeEventFindMany.mockReset();
+    discoveryGroupBy.mockReset().mockResolvedValue([]);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -30,6 +32,7 @@ describe('PortfolioService.portfolio', () => {
               groupBy: trackedGroupBy,
             },
             changeEvent: { findMany: changeEventFindMany },
+            keywordDiscovery: { groupBy: discoveryGroupBy },
           },
         },
       ],
@@ -85,6 +88,7 @@ describe('PortfolioService.portfolio', () => {
           total: 3,
           next: 'competitors',
         },
+        discoveries: { open: 0, ranked: 0 },
       },
     ]);
     expect(result.groups).toEqual([]);
@@ -94,6 +98,7 @@ describe('PortfolioService.portfolio', () => {
       trackedKeywords: 0,
       changes7d: 0,
     });
+    expect(result.visibility).toEqual({ current: 0, delta7d: null });
   });
 
   it('answers when the store stopped listing an app', async () => {
@@ -215,6 +220,10 @@ describe('PortfolioService.portfolio', () => {
 
     const result = await service.portfolio();
 
+    expect(result.visibility).toEqual({
+      current: result.groups[0].visibility.current,
+      delta7d: null,
+    });
     expect(result.groups).toHaveLength(1);
     const [group] = result.groups;
     expect(group.id).toBe('grp_1');
