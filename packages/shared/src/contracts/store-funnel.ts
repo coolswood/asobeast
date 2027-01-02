@@ -76,6 +76,11 @@ export interface StoreFunnelPage {
   ratio: number | null;
 }
 
+export interface StoreFunnelPageRange {
+  from: string;
+  to: string;
+}
+
 export interface StoreFunnelReport {
   appId: string;
   store: Store;
@@ -87,6 +92,7 @@ export interface StoreFunnelReport {
   points: StoreFunnelPoint[];
   windows: StoreFunnelWindow[];
   pages?: StoreFunnelPage[];
+  pagesRange?: StoreFunnelPageRange;
   noSearchTermsMonth?: string;
 }
 
